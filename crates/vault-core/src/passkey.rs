@@ -11,12 +11,10 @@ use zeroize::Zeroizing;
 use crate::error::{Error, Result};
 use crate::model::Passkey;
 
-/// WebAuthn authenticatorData flags for synced / multi-device passkeys:
-/// UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) | AT (0x40) = 0x5D.
-const FLAGS_ATTESTED_CREDENTIAL: u8 = 0x01 | 0x04 | 0x08 | 0x10 | 0x40;
-/// WebAuthn authenticatorData flags for assertions:
-/// UP (0x01) | UV (0x04) | BE (0x08) | BS (0x10) = 0x1D.
-const FLAGS_ASSERTION: u8 = 0x01 | 0x04 | 0x08 | 0x10;
+// A user gesture establishes presence. Only a separate local check establishes verification.
+const FLAG_VERIFIED: u8 = 0x04;
+const FLAGS_ASSERTION: u8 = 0x01 | 0x08 | 0x10;
+const FLAGS_ATTESTED_CREDENTIAL: u8 = FLAGS_ASSERTION | 0x40;
 /// Zero AAGUID for "none" attestation (universally accepted without MDS lookup).
 const AAGUID_NONE: [u8; 16] = [0u8; 16];
 /// COSE algorithm identifier for ES256 (ECDSA w/ SHA-256 on P-256).
@@ -24,6 +22,8 @@ pub const COSE_ALG_ES256: i32 = -7;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PasskeyCreateRequest {
+    #[serde(skip)]
+    pub user_verified: bool,
     pub rp_id: String,
     #[serde(default)]
     pub rp_name: String,
@@ -58,6 +58,8 @@ pub struct PasskeyRegistrationOutput {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PasskeyAssertRequest {
+    #[serde(skip)]
+    pub user_verified: bool,
     pub rp_id: String,
     #[serde(default)]
     pub challenge_b64: String,
@@ -168,7 +170,7 @@ pub fn generate_passkey(req: &PasskeyCreateRequest) -> Result<(Passkey, PasskeyR
     let rp_id_hash: [u8; 32] = Sha256::digest(rp_id.as_bytes()).into();
     let mut auth_data = Vec::with_capacity(37 + 16 + 2 + credential_id.len() + cose_pub_key.len());
     auth_data.extend_from_slice(&rp_id_hash);
-    auth_data.push(FLAGS_ATTESTED_CREDENTIAL);
+    auth_data.push(FLAGS_ATTESTED_CREDENTIAL | if req.user_verified { FLAG_VERIFIED } else { 0 });
     auth_data.extend_from_slice(&0u32.to_be_bytes());
     auth_data.extend_from_slice(&AAGUID_NONE);
     auth_data.extend_from_slice(&(credential_id.len() as u16).to_be_bytes());
@@ -290,7 +292,7 @@ pub fn sign_assertion(
     let rp_id_hash: [u8; 32] = Sha256::digest(rp_id.as_bytes()).into();
     let mut auth_data = Vec::with_capacity(37);
     auth_data.extend_from_slice(&rp_id_hash);
-    auth_data.push(FLAGS_ASSERTION);
+    auth_data.push(FLAGS_ASSERTION | if req.user_verified { FLAG_VERIFIED } else { 0 });
     auth_data.extend_from_slice(&next_sign_count.to_be_bytes());
 
     let mut signed_payload = Vec::with_capacity(auth_data.len() + client_data_hash.len());

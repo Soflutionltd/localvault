@@ -647,7 +647,7 @@ function armNativeAnswerTimer(entry) {
 const SCOPE_KEY = "lv_suggestion_scope";
 const scopedCommands = new Set([
   "matches", "list_items", "search", "autofill_profiles", "autofill_fill", "reveal", "totp",
-  "passkey_list", "passkey_assert",
+  "passkey_list", "passkey_sign", "passkey_register", "passkey_vaults",
 ]);
 let scopeGeneration = 0;
 chrome.storage.onChanged?.addListener((changes, area) => {
@@ -682,15 +682,23 @@ async function sendNative(command, backgroundMatch = false) {
           (enabled.length && !enabled.includes(vaultId))) return empty;
       ids = [vaultId];
     }
-    const stale = () => generation !== scopeGeneration || (command.cmd === "matches" && lock !== lockGeneration);
+    const passkey = command.cmd.startsWith("passkey_");
+    if (passkey && selection && command.account_id && command.account_id !== selection.accountId) return empty;
+    if (command.cmd === "passkey_register" && ids.length && !ids.includes(command.vault_id)) return empty;
+    const stale = () => generation !== scopeGeneration || ((passkey || command.cmd === "matches") && lock !== lockGeneration);
     if (stale()) return empty;
-    const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId }, backgroundMatch);
+    const cmd = command.cmd === "passkey_vaults" ? "vaults" : command.cmd;
+    const answer = await queueNative({ ...command, cmd, vault_ids: ids, scope_account_id: selection?.accountId }, backgroundMatch);
     if (stale()) return empty;
     if (command.cmd === "matches" && Array.isArray(answer?.matches)) {
       const project = LocalVaultDetect.localProject(command.url);
       if (project) answer.matches = answer.matches.filter(item => LocalVaultDetect.matchesProject(item, project));
     }
     if (ids.length && answer) {
+      if (command.cmd === "passkey_vaults" && Array.isArray(answer.vaults)) {
+        answer.vaults = answer.vaults.filter(vault => ids.includes(vault.id) &&
+          (!selection || vault.account_id === selection.accountId));
+      }
       for (const key of ["matches", "items", "identities", "cards", "passkeys"]) {
         if (Array.isArray(answer[key])) {
           answer[key] = answer[key].filter((item) => ids.includes(item?.vault_id) &&
@@ -2001,6 +2009,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (
+    message.cmd === "passkey_verify" ||
+    message.cmd === "passkey_vaults" ||
     message.cmd === "passkey_list" ||
     message.cmd === "passkey_create" ||
     message.cmd === "passkey_assert"
@@ -2008,31 +2018,54 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, fallback: true, error: "Extension verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const prefs = await getPrefs();
       if (!prefs.desktopIntegration) {
-        sendResponse({ ok: false, fallback: true, error: "Intégration desktop désactivée." });
+        sendResponse({ ok: false, error: "Intégration desktop désactivée." });
         return;
       }
-      let trustedOrigin = "";
-      if (typeof sender.origin === "string" && sender.origin && sender.origin !== "null") {
-        trustedOrigin = sender.origin;
-      } else if (sender.tab?.url) {
-        try {
-          trustedOrigin = new URL(sender.tab.url).origin;
-        } catch {
-          trustedOrigin = "";
+      const trustedOrigin = sender.origin;
+      if (sender.frameId !== 0 || !sender.tab?.url || !trustedOrigin || trustedOrigin === "null" ||
+          trustedOrigin !== new URL(sender.tab.url).origin || trustedOrigin !== new URL(sender.url).origin) {
+        sendResponse({ok:false});
+        return;
+      }
+      const page = new URL(trustedOrigin);
+      const rp = String(message.rpId || "").toLowerCase();
+      if (!rp || (page.protocol !== "https:" && page.hostname !== "localhost") ||
+          prefs.excludedDomains?.includes(page.hostname.replace(/^www\./, "")) ||
+          (page.hostname !== rp && !page.hostname.endsWith("." + rp))) {
+        sendResponse({ok:false});
+        return;
+      }
+      if (page.hostname !== rp) {
+        const suffixes = await fetch(chrome.runtime.getURL("public_suffix_list.dat")).then(res => res.text());
+        if (!suffixes || LocalVaultDetect.registrableDomain(page.hostname, suffixes) !==
+            LocalVaultDetect.registrableDomain(rp, suffixes)) {
+          sendResponse({ok:false});
+          return;
         }
       }
-      if (!trustedOrigin) {
-        sendResponse({ ok: false, fallback: true, error: "Origine introuvable." });
+      if (message.cmd === "passkey_verify") {
+        if (!message.accountId) return sendResponse({ok:false});
+        const approval = await sendNative({cmd:"unlock_via_app", account_id:message.accountId});
+        sendResponse(approval);
+        return;
+      }
+      const create = message.cmd === "passkey_create";
+      if (create && (!message.vaultId || Boolean(message.newItem) === Boolean(message.itemId))) {
+        sendResponse({ok:false});
         return;
       }
       const command = {
         id: Date.now(),
-        cmd: message.cmd,
+        // An older host must reject registration instead of silently merging by username.
+        cmd: create ? "passkey_register" : message.cmd === "passkey_assert" ? "passkey_sign" : message.cmd,
+        verification_required: message.verificationRequired === true,
+        verification_id: message.verificationId,
+        new_item: create && message.newItem === true,
         vault_ids: prefs.enabledVaultIds,
         origin: trustedOrigin,
         rp_id: message.rpId || "",
@@ -2059,7 +2092,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       }
       sendResponse(response);
-    })();
+    })().catch(() => sendResponse({ok:false}));
     return true;
   }
 

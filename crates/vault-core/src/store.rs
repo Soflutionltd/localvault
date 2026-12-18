@@ -3324,6 +3324,24 @@ impl Store {
         item_id: Option<uuid::Uuid>,
         req: PasskeyCreateRequest,
     ) -> Result<(Item, Passkey, PasskeyRegistrationOutput)> {
+        self.register_passkey(vault_id, item_id, true, req)
+    }
+
+    pub fn create_passkey_in_new_login(
+        &mut self,
+        vault_id: uuid::Uuid,
+        req: PasskeyCreateRequest,
+    ) -> Result<(Item, Passkey, PasskeyRegistrationOutput)> {
+        self.register_passkey(Some(vault_id), None, false, req)
+    }
+
+    fn register_passkey(
+        &mut self,
+        vault_id: Option<uuid::Uuid>,
+        item_id: Option<uuid::Uuid>,
+        match_existing: bool,
+        req: PasskeyCreateRequest,
+    ) -> Result<(Item, Passkey, PasskeyRegistrationOutput)> {
         if !req.exclude_credential_ids.is_empty() {
             let existing = self.find_passkeys_for_rp(&req.rp_id, &req.exclude_credential_ids)?;
             if !existing.is_empty() {
@@ -3336,15 +3354,25 @@ impl Store {
         let (passkey, output) = generate_passkey(&req)?;
 
         if let Some(target_item_id) = item_id {
+            let target = self.get_item(target_item_id)?;
+            if target.archived
+                || target.kind != ItemKind::Login
+                || vault_id.is_some_and(|id| id != target.vault_id)
+                || !(target.urls.iter().any(|url| hosts_match(url, &passkey.rp_id))
+                    || target.passkeys.iter().any(|key| normalize_rp_id(&key.rp_id) == passkey.rp_id))
+            {
+                return Err(Error::AccessDenied);
+            }
             let saved = self.add_passkey(target_item_id, passkey.clone())?;
             return Ok((saved, passkey, output));
         }
 
         let target_rp = normalize_rp_id(&passkey.rp_id);
         let target_user = passkey.user_name.trim().to_ascii_lowercase();
-        let search_vaults: Vec<uuid::Uuid> = match vault_id {
-            Some(vid) => vec![vid],
-            None => self.list_vaults()?.into_iter().map(|v| v.id).collect(),
+        let search_vaults: Vec<uuid::Uuid> = match (match_existing, vault_id) {
+            (false, _) => Vec::new(),
+            (true, Some(vid)) => vec![vid],
+            (true, None) => self.list_vaults()?.into_iter().map(|v| v.id).collect(),
         };
         let mut all_items = Vec::new();
         for vid in search_vaults {

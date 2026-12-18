@@ -5263,6 +5263,39 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
     if scope.is_some_and(str::is_empty) {
         return Err("Compte indisponible.".into());
     }
+    // A shared vault can have different permissions in two unlocked accounts.
+    let scope = if matches!(cmd, "passkey_register" | "passkey_assert" | "passkey_sign") {
+        let account = request["account_id"].as_str().filter(|id| !id.is_empty());
+        if (matches!(cmd, "passkey_register" | "passkey_sign") && account.is_none())
+            || (account.is_some() && scope.is_some() && account != scope)
+        {
+            return Ok(json!({ "id": id, "ok": false, "error": "invalid passkey account" }));
+        }
+        account.or(scope)
+    } else {
+        scope
+    };
+    // Consume a desktop approval once, for the exact account being used. Never trust a
+    // "verified" flag sent by the browser or infer verification from an unlocked session.
+    let mut user_verified = false;
+    if !is_mcp && matches!(cmd, "passkey_register" | "passkey_sign")
+        && request["verification_required"] == true
+    {
+        let verification = request["verification_id"].as_str().unwrap_or_default();
+        let mut requests = state.browser_unlocks.lock().unwrap_or_else(|err| err.into_inner());
+        if requests.get(verification).is_some_and(|entry| {
+            entry.needs_verify && Some(entry.account_id.as_str()) == scope
+        }) {
+            match poll_browser_unlock(&mut requests, verification, Instant::now(), |_| false) {
+                BrowserUnlockPoll::Pending => return Ok(json!({ "id": id, "ok": true, "pending": true })),
+                BrowserUnlockPoll::Unlocked(_) => user_verified = true,
+                _ => {}
+            }
+        }
+        if !user_verified {
+            return Ok(json!({ "id": id, "ok": false, "verification_failed": true }));
+        }
+    }
     let admitted = vaults_admitted_to_client(state, is_mcp, scope);
     let mut vault_ids = Some(match vault_ids {
         Some(chosen) => chosen.intersection(&admitted).copied().collect(),
@@ -6053,7 +6086,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             }
             Ok(json!({ "passkeys": results }))
         }
-        "passkey_create" => {
+        "passkey_create" | "passkey_register" => {
             if is_mcp {
                 return Err("passkeys réservées au navigateur".into());
             }
@@ -6130,6 +6163,12 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 .filter(|s| !s.is_empty())
                 .map(parse_uuid)
                 .transpose()?;
+            let create_new = cmd == "passkey_register" && request["new_item"].as_bool() == Some(true);
+            if cmd == "passkey_register"
+                && (requested_vault_id.is_none() || create_new == requested_item_id.is_some())
+            {
+                return Err("invalid passkey destination".into());
+            }
             if let Some(vid) = requested_vault_id
                 && !vault_allowed(vid, vault_ids.as_ref())
             {
@@ -6140,7 +6179,9 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
 
-            let target_acc_id = if let Some(item_uuid) = requested_item_id {
+            let target_acc_id = if let Some(account) = scope {
+                account.to_owned()
+            } else if let Some(item_uuid) = requested_item_id {
                 find_account_for_item(state, item_uuid)?
             } else if let Some(vid) = requested_vault_id {
                 find_account_for_vault(state, vid)?
@@ -6149,6 +6190,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             };
 
             let req = PasskeyCreateRequest {
+                user_verified,
                 rp_id,
                 rp_name,
                 user_name,
@@ -6183,8 +6225,14 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 {
                     return Err("aucun coffre inscriptible autorisé pour ce navigateur".into());
                 }
-                let (saved_item, passkey, output) =
-                    ui(store.with_origin(writer, |store| store.create_passkey_and_save(effective_vault_id, requested_item_id, req)))?;
+                let (saved_item, passkey, output) = if create_new {
+                    let vault = requested_vault_id.ok_or("coffre requis")?;
+                    ui(store.with_origin(writer, |store| store.create_passkey_in_new_login(vault, req)))?
+                } else {
+                    ui(store.with_origin(writer, |store| {
+                        store.create_passkey_and_save(effective_vault_id, requested_item_id, req)
+                    }))?
+                };
                 Ok(json!({
                     "account_id": target_acc_id,
                     "item_id": saved_item.id,
@@ -6204,7 +6252,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 sync_macos_autofill_from_sessions(state);
             })
         }
-        "passkey_assert" => {
+        "passkey_assert" | "passkey_sign" => {
             if is_mcp {
                 return Err("passkeys réservées au navigateur".into());
             }
@@ -6245,6 +6293,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 .map(|s| s.trim().to_string());
 
             let req = PasskeyAssertRequest {
+                user_verified,
                 rp_id,
                 challenge_b64,
                 origin,
@@ -10216,6 +10265,73 @@ mod tests {
         .unwrap();
         assert_eq!(closed["error"], "coffre verrouillé");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn browser_registers_and_signs_in_the_selected_vault() {
+        let dir = std::env::temp_dir().join(format!("lv-passkey-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db");
+        let mut store = Store::create(&db, &Uuid::new_v4().to_string(), &KdfParams::default()).unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let shared = store.create_vault("Demo", VaultKind::Shared).unwrap();
+        let mut opts = NodeOptions::new("mac-test", dir.join("peers.db"));
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+        let state = test_state(Settings::default());
+        state.sessions.lock().unwrap().insert(
+            PRIMARY_ACCOUNT_ID.into(), Session { node, path: db },
+        );
+        let mut request = json!({
+            "cmd":"passkey_register", "account_id":PRIMARY_ACCOUNT_ID,
+            "rp_id":"monapp.example", "origin":"https://accounts.monapp.example",
+            "rp_name":"MonApp", "user_name":"member@example.org",
+            "user_handle_b64":"AQ", "challenge_b64":"Ag", "new_item":true,
+            "vault_id":shared, "vault_ids":[personal]
+        });
+        assert_eq!(handle_ipc(&state, request.clone()).unwrap()["ok"], false);
+        request["vault_ids"] = json!([shared]);
+        request["scope_account_id"] = json!("unrelated");
+        assert_eq!(handle_ipc(&state, request.clone()).unwrap()["ok"], false);
+        request["scope_account_id"] = json!(PRIMARY_ACCOUNT_ID);
+        let first = handle_ipc(&state, request.clone()).unwrap();
+        assert_eq!(first["ok"], true);
+        assert_eq!(first["vault_id"], json!(shared));
+        request["item_id"] = first["item_id"].clone();
+        assert_eq!(handle_ipc(&state, request.clone()).unwrap()["ok"], false);
+        request["new_item"] = json!(false);
+        let second = handle_ipc(&state, request.clone()).unwrap();
+        assert_eq!(second["ok"], true);
+        assert_eq!(second["item_id"], first["item_id"]);
+        assert_ne!(second["credential_id_b64"], first["credential_id_b64"]);
+        request["cmd"] = json!("passkey_list");
+        let list = handle_ipc(&state, request.clone()).unwrap();
+        assert_eq!(list["passkeys"].as_array().unwrap().len(), 2);
+        let flags = |response: &Value| {
+            vault_core::decode_b64_flexible(response["authenticator_data_b64"].as_str().unwrap()).unwrap()[32]
+        };
+        assert_eq!(flags(&first) & 0x04, 0);
+        request["cmd"] = json!("passkey_sign");
+        request["credential_id"] = second["credential_id_b64"].clone();
+        request["verification_required"] = json!(true);
+        request["verification_id"] = json!("demo");
+        request["user_verified"] = json!(true);
+        assert_eq!(handle_ipc(&state, request.clone()).unwrap()["ok"], false);
+        state.browser_unlocks.lock().unwrap().insert("demo".into(), BrowserUnlock {
+            account_id: PRIMARY_ACCOUNT_ID.into(),
+            created: Instant::now(),
+            needs_verify: true,
+            approved: None,
+        });
+        assert_eq!(handle_ipc(&state, request.clone()).unwrap()["pending"], true);
+        approve_browser_unlock(&state, "demo").unwrap();
+        let signed = handle_ipc(&state, request.clone()).unwrap();
+        assert_ne!(flags(&signed) & 0x04, 0);
+        assert_eq!(handle_ipc(&state, request).unwrap()["ok"], false);
+        assert_eq!(signed["ok"], true);
+        assert_eq!(signed["credential_id_b64"], second["credential_id_b64"]);
+        lock_account(&state, None).await;
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

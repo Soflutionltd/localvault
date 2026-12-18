@@ -4,6 +4,7 @@
 
   let blockConditional = true;
   let passkeyInterceptionEnabled = true;
+  let configured = false;
 
   function toUint8Array(input) {
     if (!input) return new Uint8Array(0);
@@ -62,7 +63,7 @@
     const detail = event && event.detail;
     if (!detail || !detail.reqId) return;
     const entry = pendingRequests.get(detail.reqId);
-    if (!entry) return;
+    if (!entry || detail.action === "empty") return;
     pendingRequests.delete(detail.reqId);
     clearTimeout(entry.timer);
     entry.resolve(detail);
@@ -86,11 +87,22 @@
         if (!pendingRequests.has(reqId)) return;
         pendingRequests.delete(reqId);
         if (signal) signal.removeEventListener("abort", onAbort);
-        resolve({ action: "fallback" });
+        window.dispatchEvent(new CustomEvent("lv-passkey-cancel", { detail: { reqId } }));
+        resolve({ action: "cancel" });
       }, 180_000);
 
+      const dispatch = () => {
+        if (!passkeyInterceptionEnabled || (payload.conditional && !blockConditional)) {
+          pendingRequests.delete(reqId);
+          clearTimeout(timer);
+          signal?.removeEventListener("abort", onAbort);
+          resolve({ action: "fallback" });
+          return;
+        }
+        window.dispatchEvent(new CustomEvent("lv-passkey-request", { detail: { ...payload, reqId } }));
+      };
       pendingRequests.set(reqId, {
-        timer,
+        timer, dispatch,
         resolve: (res) => {
           if (signal) signal.removeEventListener("abort", onAbort);
           resolve(res);
@@ -99,11 +111,8 @@
       if (signal) {
         signal.addEventListener("abort", onAbort, { once: true });
       }
-      window.dispatchEvent(
-        new CustomEvent("lv-passkey-request", {
-          detail: { ...payload, reqId },
-        }),
-      );
+      // MAIN starts before the isolated script. Do not lose early registrations.
+      if (configured) dispatch();
     });
   }
 
@@ -214,7 +223,7 @@
     return credential;
   }
 
-  // 1. Report conditional mediation unavailable so sites don't trigger Chromium's native passkey dropdown
+  // Offer LocalVault's non-modal picker when a site requests conditional sign-in.
   if (
     typeof PublicKeyCredential === "function" &&
     typeof PublicKeyCredential.isConditionalMediationAvailable === "function"
@@ -226,7 +235,7 @@
         configurable: true,
         writable: true,
         value: function isConditionalMediationAvailable() {
-          if (blockConditional) return Promise.resolve(false);
+          if (blockConditional && passkeyInterceptionEnabled && window === window.top) return Promise.resolve(true);
           return origIsConditional();
         },
       });
@@ -245,16 +254,14 @@
         writable: true,
         value: async function create(options) {
           const pk = options && options.publicKey;
-          if (!passkeyInterceptionEnabled || !pk || !pk.challenge || !pk.user) {
+          if (!passkeyInterceptionEnabled || !pk || window !== window.top) {
             return origCreate(options);
           }
+          if (!pk.challenge || !pk.user?.id || !pk.rp) throw new TypeError("Invalid passkey request");
           // Check ES256 (-7) algorithm support
           const params = Array.isArray(pk.pubKeyCredParams) ? pk.pubKeyCredParams : [];
           const acceptsEs256 =
             params.length === 0 || params.some((p) => p && Number(p.alg) === -7);
-          if (!acceptsEs256) {
-            return origCreate(options);
-          }
 
           const rpId = (pk.rp && pk.rp.id) || location.hostname;
           const rpName = (pk.rp && pk.rp.name) || document.title || rpId;
@@ -269,6 +276,8 @@
           const reply = await sendPasskeyBridge(
             {
               kind: "create",
+              verificationRequired: pk.authenticatorSelection?.userVerification === "required",
+              unsupported: !acceptsEs256 || pk.authenticatorSelection?.authenticatorAttachment === "cross-platform",
               rpId,
               rpName,
               userName,
@@ -280,7 +289,7 @@
             options.signal,
           );
 
-          if (!reply || reply.action === "fallback") {
+          if (reply?.action === "fallback") {
             return origCreate(options);
           }
           if (reply.action === "aborted") {
@@ -307,7 +316,7 @@
           if (reply.action === "ok" && reply.data) {
             return buildAttestationCredential(reply.data);
           }
-          return origCreate(options);
+          throw new DOMException("LocalVault could not complete the request.", "NotAllowedError");
         },
       });
     } catch {
@@ -326,10 +335,8 @@
           if (!pk) {
             return origGet(options);
           }
-          if (blockConditional && options.mediation === "conditional") {
-            return null;
-          }
-          if (!passkeyInterceptionEnabled || !pk.challenge) {
+          const conditional = options.mediation === "conditional";
+          if (!passkeyInterceptionEnabled || window !== window.top || (conditional && !blockConditional)) {
             return origGet(options);
           }
 
@@ -342,6 +349,8 @@
           const reply = await sendPasskeyBridge(
             {
               kind: "get",
+              verificationRequired: pk.userVerification === "required",
+              conditional,
               rpId,
               challengeB64,
               allowCredentialIds,
@@ -349,7 +358,7 @@
             options.signal,
           );
 
-          if (!reply || reply.action === "fallback") {
+          if (reply?.action === "fallback") {
             return origGet(options);
           }
           if (reply.action === "aborted") {
@@ -370,7 +379,7 @@
           if (reply.action === "ok" && reply.data) {
             return buildAssertionCredential(reply.data);
           }
-          return origGet(options);
+          throw new DOMException("LocalVault could not complete the request.", "NotAllowedError");
         },
       });
     } catch {
@@ -430,6 +439,10 @@
     blockConditional = Boolean(detail.enabled);
     if (typeof detail.intercept === "boolean") {
       passkeyInterceptionEnabled = detail.intercept;
+    }
+    if (!configured) {
+      configured = true;
+      for (const entry of [...pendingRequests.values()]) entry.dispatch();
     }
     if (blockConditional) sweepInputs(document);
   });

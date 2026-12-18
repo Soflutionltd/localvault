@@ -48,11 +48,19 @@ before(async () => {
       window.lightweightBoot = !document.querySelector('script[src="popup.js"],script[src="detect.js"],link[href="popup.css"]');
     });\n`
     + readFileSync(file('popup-boot.js'), 'utf8'));
+  // Replace only the system authenticator in the throwaway copy.
+  writeFileSync(file('passkey-guard.js'), `
+    if (navigator.credentials && location.search === '?quick-fr') {
+      for (const method of ['create', 'get']) {
+        Object.defineProperty(navigator.credentials, method, {configurable:true, value:async () => ({id:'system'})});
+      }
+    }\n` + readFileSync(file('passkey-guard.js'), 'utf8'));
   writeFileSync(file('control.html'), '<!doctype html><title>Test</title>');
   writeFileSync(file('background.js'), readFileSync(file('background.js'), 'utf8')
     // Simulate browser-provided navigation metadata in the isolated test extension only.
     .replace('chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {', header => header + `
       const testURL = sender.tab && ({
+        '?quick-fr':message.cmd?.startsWith('passkey_') ? 'https://accounts.monapp.example/' : null,
         '?lv-start':'https://accounts.google.com/update',
         '?lv-check':'https://myaccount.google.com/u/3/security-checkup/1',
         '?lv-other':'https://myaccount.google.com.example.org/u/3/security-checkup/1',
@@ -101,6 +109,23 @@ before(async () => {
           }
           return {ok:true, identities:fixture.profiles || [], cards:[], ...fixture.profileStatus};
         }
+        if (command.cmd === "unlock_via_app" && fixture.verification) {
+          return {ok:true, pending:true, request_id:'verify-' + command.account_id};
+        }
+        if (command.cmd === "passkey_register" || command.cmd === "passkey_sign") {
+          if (fixture.verification && (!command.verification_required || command.verification_id !== 'verify-two' ||
+              fixture.verification === 'denied')) return {ok:false, verification_failed:true};
+        }
+        if (command.cmd === "passkey_register") {
+          if (fixture.registrationFailure) return {ok:false};
+          await chrome.storage.session.set({pkTest:{account:command.account_id, newItem:command.new_item, vault:command.vault_id, item:command.item_id || null}});
+          return {ok:true, credential_id_b64:'AQ', client_data_json_b64:'Ag', attestation_object_b64:'Aw',
+            authenticator_data_b64:'BA', public_key_spki_b64:'BQ', account_id:command.account_id, vault_id:command.vault_id, item_id:command.item_id || 'created'};
+        }
+        if (command.cmd === "passkey_list") return {ok:true, passkeys:[{item_id:'login-b', vault_id:'b', account_id:'two',
+          user_name:'member@example.org', credential_id:'AQ', title:'Demo'}]};
+        if (command.cmd === "passkey_sign") return {ok:true, credential_id_b64:command.credential_id,
+          client_data_json_b64:'Ag', authenticator_data_b64:'BA', signature_b64:'BQ', user_handle_b64:'Bg'};
         if (command.cmd === "save") {
           await chrome.storage.session.set({savedItem:command.item_id || null, savedOrigin:command.url, savedTest:{vault:command.vault_id,password:command.password}});
           return {ok:true};
@@ -175,6 +200,7 @@ before(async () => {
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8')
     .replace('ext.i18n?.getUILanguage?.()', '(location.search === "?quick-fr" ? "fr-FR" : ext.i18n?.getUILanguage?.())')
+    .replace('activePasskeyOverlay = host;', 'activePasskeyOverlay = host; globalThis.passkeyCard = card;')
     .replace(hook, hook + `
     globalThis.fieldMenu = {
       hasRedactedOffer() {
@@ -1678,7 +1704,7 @@ async function withSavePopup(testBody, initial = '22-admin-icon.html') {
     return saved;
   };
   try {
-    await testBody({run, root, trigger, click, saved, fixture});
+    await testBody({page, run, root, trigger, click, saved, fixture});
   } finally {
     await popup('view.close()');
     await page.close();
@@ -2534,4 +2560,148 @@ test('one localhost login still expands and manual search never grants another p
     await control.evaluate('return chrome.storage.local.remove("fixture")');
     await control.evaluate('return chrome.storage.local.set({lv_browser_locked:false})');
   }
+});
+
+test('passkey manager keeps the chosen destination and never silently falls back', async () => {
+  await withSavePopup(async ({run, page, fixture}) => {
+    fixture.vaults[0].role = 'owner';
+    fixture.vaults[1].role = 'editor';
+    fixture.siteItems = ['p', 'b', 'r'].map((vault, index) => ({
+      id:'login-' + vault, vault_id:vault, account_id:fixture.vaults[index].account_id,
+      kind:'login', title:'Demo', username:['other@example.org','member@example.org','hidden@example.org'][index],
+    }));
+    const apply = () => control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await apply();
+    const begin = async (method = 'create', rp = 'monapp.example', mediation = 'optional', verification = 'preferred') => {
+      await page.evaluate(`window.pkOutcome = null;
+        window.pkAbort = new AbortController();
+        navigator.credentials.${method}({signal:pkAbort.signal, mediation:"${mediation}", publicKey:{
+          authenticatorSelection:{userVerification:'${verification}'}, userVerification:'${verification}',
+          rp:{id:'${rp}',name:'Demo'}, rpId:'${rp}', user:{name:'member@example.org',displayName:'Member',id:new Uint8Array([1])},
+          challenge:new Uint8Array([2]), pubKeyCredParams:[{type:'public-key',alg:-7}]
+        }}).then(key => window.pkOutcome = key.id, err => window.pkOutcome = err.name);`);
+    };
+    const dialog = async label => {
+      let content = '';
+      for (let attempt=0; attempt<80; attempt++) {
+        content = await run("return globalThis.passkeyCard?.isConnected && !passkeyCard.inert ? passkeyCard.innerText : ''");
+        if (content.includes(label)) return content;
+        await wait(25);
+      }
+      assert.fail('Expected ' + label + ' in synthetic passkey dialog, got ' + content);
+    };
+    const clickButton = label => run(`Array.from(passkeyCard.querySelectorAll('button')).find(b =>
+      b.textContent.trim()===${JSON.stringify(label)} || b.title===${JSON.stringify(label)}).click()`);
+    const outcome = async expected => {
+      let state;
+      for (let attempt=0; attempt<80 && !state; attempt++) {
+        state = await page.evaluate('return window.pkOutcome');
+        if (!state) await wait(25);
+      }
+      assert.equal(state, expected);
+    };
+    const recorded = () => control.evaluate("return chrome.storage.session.get('pkTest').then(s=>s.pkTest)");
+    await begin();
+    const choices = await dialog('Enregistrer');
+    assert.match(choices, /other@example.org/);
+    assert.doesNotMatch(choices, /hidden@example.org/);
+    await clickButton('Enregistrer');
+    await outcome('AQ');
+    assert.deepEqual(await recorded(), {account:'two', newItem:false, vault:'b', item:'login-b'});
+    await begin();
+    await dialog('Nouvel élément');
+    await clickButton('Nouvel élément');
+    await dialog('Enregistrer');
+    await clickButton('Enregistrer');
+    await outcome('AQ');
+    assert.deepEqual(await recorded(), {account:'two', newItem:true, vault:'b', item:null});
+    await begin('get');
+    await dialog('member@example.org');
+    await run("passkeyCard.querySelector('.pk-item').click()");
+    await outcome('AQ');
+    await begin();
+    await dialog('Nouvel élément');
+    await clickButton('Annuler');
+    await outcome('NotAllowedError');
+    await begin();
+    await dialog('Nouvel élément');
+    await page.evaluate('window.pkAbort.abort()');
+    await outcome('AbortError');
+    await begin('get', 'monapp.example', 'conditional');
+    await dialog('Autres options');
+    await clickButton('Utiliser une clé d’accès');
+    await outcome('AQ');
+    fixture.verification = 'approved';
+    await apply();
+    await begin('get', 'monapp.example', 'optional', 'required');
+    await dialog('member@example.org');
+    await run("passkeyCard.querySelector('.pk-item').click()");
+    await outcome('AQ');
+    fixture.verification = 'denied';
+    await apply();
+    await begin('create', 'monapp.example', 'optional', 'required');
+    await dialog('Nouvel élément');
+    await clickButton('Enregistrer');
+    await dialog('vérification');
+    await clickButton('Annuler');
+    await outcome('NotAllowedError');
+    delete fixture.verification;
+    fixture.registrationFailure = true;
+    await apply();
+    await begin();
+    await dialog('Nouvel élément');
+    await clickButton('Enregistrer');
+    await dialog('indisponible');
+    assert.equal(await page.evaluate('return window.pkOutcome'), null);
+    await clickButton('Annuler');
+    await outcome('NotAllowedError');
+    await begin('create', 'other.example');
+    await dialog('indisponible');
+    assert.equal(await page.evaluate('return window.pkOutcome'), null);
+    await clickButton('Utiliser une clé de sécurité ou un autre gestionnaire');
+    await outcome('system');
+    delete fixture.registrationFailure;
+    fixture.vaults.push({...fixture.vaults[1], account_id:'one', account_name:'Demo'});
+    fixture.siteItems.push({...fixture.siteItems[1], account_id:'one', username:'second@example.org'});
+    await apply();
+    await begin();
+    await dialog('second@example.org');
+    await run("Array.from(passkeyCard.querySelectorAll('button')).find(b => b.textContent.includes('second@example.org')).click()");
+    await clickButton('Enregistrer');
+    await outcome('AQ');
+    assert.equal((await recorded()).account, 'one');
+  }, '22-admin-icon.html?quick-fr');
+});
+
+test('passkey manager queues early registrations and cancels timeouts without the system', async () => {
+  const page = new EventTarget();
+  page.top = page;
+  const timers = new Set();
+  const requests = [];
+  let systemCalls = 0;
+  let cancelled;
+  const credentials = {create:async () => { systemCalls++; }};
+  page.addEventListener('lv-passkey-request', event => requests.push(event.detail.reqId));
+  page.addEventListener('lv-passkey-cancel', event => { cancelled = event.detail.reqId; });
+  runInNewContext(readFileSync(new URL('../chrome-extension/passkey-guard.js', import.meta.url), 'utf8'), {
+    window:page, document:new EventTarget(), navigator:{credentials}, location:{hostname:'monapp.example'},
+    MutationObserver:class {}, DOMException, CustomEvent, Uint8Array, btoa,
+    setTimeout(callback) { timers.add(callback); return callback; },
+    clearTimeout(callback) { timers.delete(callback); },
+  });
+  const register = () => credentials.create({publicKey:{
+    rp:{name:'Demo'}, user:{id:new Uint8Array([1]), name:'member@example.org'}, challenge:new Uint8Array([2]),
+  }});
+  const first = register();
+  assert.equal(requests.length, 0);
+  page.dispatchEvent(new CustomEvent('lv-passkey-guard-config', {detail:{enabled:true, intercept:true}}));
+  assert.equal(requests.length, 1);
+  const [expire] = timers;
+  expire();
+  await assert.rejects(first, {name:'NotAllowedError'});
+  assert.equal(cancelled, requests[0]);
+  const second = register();
+  page.dispatchEvent(new CustomEvent('lv-passkey-response', {detail:{reqId:requests[1], action:'error'}}));
+  await assert.rejects(second, {name:'NotAllowedError'});
+  assert.equal(systemCalls, 0);
 });

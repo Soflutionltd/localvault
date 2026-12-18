@@ -1584,6 +1584,7 @@ fn passkey_registration_preserves_every_credential_returned_to_the_site() {
     let (_directory, mut store) = fresh("passkey-registration.db");
     let vault = store.ensure_personal_vault().unwrap();
     let request = crate::PasskeyCreateRequest {
+        user_verified: false,
         rp_id: "monapp.example".into(),
         rp_name: "MonApp".into(),
         user_name: "member@monapp.example".into(),
@@ -1604,6 +1605,12 @@ fn passkey_registration_preserves_every_credential_returned_to_the_site() {
     assert_eq!(registration.credential_id_b64, second.credential_id);
     let stored = store.get_item(login.id).unwrap();
     assert_eq!(stored.passkeys.len(), 2);
+    let (separate, _, _) = store.create_passkey_in_new_login(vault, request.clone()).unwrap();
+    assert_ne!(separate.id, login.id);
+    assert_eq!(separate.passkeys.len(), 1);
+    let unrelated = store.put_item(vault, self::login("Other", "https://other.example", "")).unwrap();
+    assert!(store.create_passkey_and_save(Some(vault), Some(unrelated.id), request).is_err());
+    assert!(store.get_item(unrelated.id).unwrap().passkeys.is_empty());
     for credential in [first, second] {
         assert!(stored.passkeys.iter().any(|key| key.credential_id == credential.credential_id));
         assert_eq!(store.add_passkey(login.id, credential).unwrap().passkeys.len(), 2);
@@ -1657,6 +1664,7 @@ fn webauthn_passkey_create_and_verify_assertion_roundtrip() {
             Some(personal),
             None,
             crate::PasskeyCreateRequest {
+                user_verified: true,
                 rp_id: "monapp.example".into(),
                 rp_name: "MonApp".into(),
                 user_name: "alice@monapp.example".into(),
@@ -1687,6 +1695,7 @@ fn webauthn_passkey_create_and_verify_assertion_roundtrip() {
         Some(personal),
         None,
         crate::PasskeyCreateRequest {
+            user_verified: true,
             rp_id: "monapp.example".into(),
             rp_name: "MonApp".into(),
             user_name: "alice@monapp.example".into(),
@@ -1711,6 +1720,7 @@ fn webauthn_passkey_create_and_verify_assertion_roundtrip() {
             existing.id,
             &passkey.credential_id,
             crate::PasskeyAssertRequest {
+                user_verified: true,
                 rp_id: "monapp.example".into(),
                 challenge_b64: assert_challenge,
                 origin: "https://accounts.monapp.example".into(),
@@ -1742,6 +1752,7 @@ fn webauthn_passkey_create_and_verify_assertion_roundtrip() {
             existing.id,
             &passkey.credential_id,
             crate::PasskeyAssertRequest {
+                user_verified: true,
                 rp_id: "monapp.example".into(),
                 challenge_b64: String::new(),
                 origin: String::new(),
@@ -2119,6 +2130,7 @@ fn export_cxf_roundtrip_preserves_passkeys_passwords_totp_vaults_and_lvbk_backup
 
     // Create a login with password, TOTP, custom field, note, and a real generated WebAuthn passkey
     let (generated_pk, _reg) = crate::generate_passkey(&crate::PasskeyCreateRequest {
+        user_verified: true,
         rp_id: "monapp.example".into(),
         rp_name: "MonApp".into(),
         user_name: "alice@example.com".into(),

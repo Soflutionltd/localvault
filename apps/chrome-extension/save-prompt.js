@@ -1,7 +1,7 @@
 // The action popup and its in-page fallback use the same editor.
 // The caller owns the live password and validates the destination before saving.
 globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar = false) {
-  const { candidate, existingItem, vaults, domainMatches, note } = model;
+  const { candidate, existingItem, vaults, domainMatches, note, passkey } = model;
   const ACCENT = "#1A6DFF";
   const ICON_URL = chrome.runtime.getURL("icons/icon-32.png");
   const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -98,7 +98,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       vault: v,
       accountName: v?.account_name || fallbackAccName || "LocalVault",
       accountColor: v?.account_color || fallbackAccColor || ACCENT,
-      vaultName: v?.name || "Personnel",
+      vaultName: v?.name || passkey?.personal || "Personnel",
       isPersonal: !v || v.kind === "personal",
     };
   };
@@ -141,7 +141,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     const list = document.createElement("div");
     list.id = "lv-destinations";
     list.setAttribute("role", "listbox");
-    list.setAttribute("aria-label", "Coffre de destination");
+    list.setAttribute("aria-label", passkey?.destination || "Coffre de destination");
     list.style.cssText = `box-sizing:border-box;width:100%;margin-top:5px;border:1px solid ${border};border-radius:11px;padding:4px;background:${bg};max-height:222px;overflow:auto;overscroll-behavior:contain;box-shadow:0 3px 12px rgba(0,0,0,.08)`;
     const options = [];
     const groups = new Map();
@@ -154,7 +154,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       const meta = getVaultLabelParts(selectedVaultId);
       trigger.replaceChildren(buildAccountVaultBadge(meta), arrow);
       trigger.title = meta.accountName + " · " + meta.vaultName;
-      trigger.setAttribute("aria-label", "Coffre de destination, " + trigger.title);
+      trigger.setAttribute("aria-label", (passkey?.destination || "Coffre de destination") + ", " + trigger.title);
       for (const option of options) {
         const selected = option.value === selectedVaultId;
         option.setAttribute("aria-selected", String(selected));
@@ -238,6 +238,10 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
   const performSave = (mode) => {
     const target = mode === "update" ? selectedUpdateTarget() : null;
     if (mode === "update" && !target) return;
+    if (passkey) {
+      emit({type:"register", vaultId:target?.vault_id || selectedVaultId, itemId:target?.id});
+      return;
+    }
     // An existing entry never loses its password to an empty one.
     if (mode === "update" && !draftPassword && !candidate.redirected) return;
 
@@ -284,7 +288,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     logo.alt = "LocalVault";
     logo.style.cssText = "width:22px;height:22px;border-radius:6px;flex:0 0 auto;";
     const heading = document.createElement("div");
-    heading.textContent = "Enregistrer cette connexion ?";
+    heading.textContent = passkey?.saveTitle || "Enregistrer cette connexion ?";
     heading.style.cssText = "font-weight:700;font-size:14.5px;flex:1;min-width:0;";
     const xBtn = document.createElement("button");
     xBtn.type = "button";
@@ -292,7 +296,20 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     xBtn.title = "Fermer";
     xBtn.style.cssText = `border:0;background:transparent;color:${sub};font-size:19px;line-height:1;width:26px;height:26px;border-radius:999px;cursor:pointer;display:flex;align-items:center;justify-content:center;flex:0 0 auto;`;
     xBtn.addEventListener("click", () => emit({type:"dismiss"}));
-    head.append(logo, heading, xBtn);
+    head.append(logo, heading);
+    if (passkey) {
+      const other = document.createElement("button");
+      other.type = "button";
+      other.title = passkey.other;
+      other.setAttribute("aria-label", passkey.other);
+      other.style.cssText = xBtn.style.cssText + ";display:grid;place-items:center;";
+      other.append(passkey.icon);
+      other.addEventListener("click", () => emit({type:"other"}));
+      head.append(other);
+      xBtn.title = passkey.cancel;
+      xBtn.setAttribute("aria-label", passkey.cancel);
+    }
+    head.append(xBtn);
     card.append(head);
     if (note) {
       const noteLine = document.createElement("div");
@@ -342,8 +359,8 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       };
 
       seg.append(
-        makeSegBtn("new", "Nouvel élément"),
-        makeSegBtn("update", "Mettre à jour l'élément existant"),
+        makeSegBtn("new", passkey?.newItem || "Nouvel élément"),
+        makeSegBtn("update", passkey?.updateItem || "Mettre à jour l'élément existant"),
       );
       card.append(seg);
     }
@@ -435,7 +452,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       tEl.textContent = draftTitle || defaultHost;
       tEl.style.cssText = "font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
       const uEl = document.createElement("div");
-      uEl.textContent = draftUsername || "Sans identifiant";
+      uEl.textContent = draftUsername || passkey?.noUsername || "Sans identifiant";
       uEl.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
       info.append(tEl, uEl);
 
@@ -455,7 +472,8 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
         renderBannerContent();
       });
 
-      previewCard.append(siteIcon, info, editBtn);
+      previewCard.append(siteIcon, info);
+      if (!passkey) previewCard.append(editBtn);
       card.append(previewCard);
 
       // No vault list: the app is locked or not reached, so the destination cannot be chosen.
@@ -472,9 +490,10 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       footer.style.cssText = "display:flex;align-items:center;justify-content:flex-start;gap:8px;";
       const saveBtn = document.createElement("button");
       saveBtn.type = "button";
-      saveBtn.textContent = "Enregistrer";
+      saveBtn.textContent = passkey?.save || "Enregistrer";
       saveBtn.style.cssText = `border:0;border-radius:9px;padding:8px 16px;background:${ACCENT};color:#fff;font-weight:600;font-size:13px;cursor:pointer;`;
       saveBtn.addEventListener("click", () => performSave("new"));
+      if (passkey) footer.style.justifyContent = "flex-end";
       footer.append(saveBtn);
       card.append(footer);
       return;
@@ -547,7 +566,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
         titleEl.style.cssText =
           "font-weight:600;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
         const userEl = document.createElement("span");
-        userEl.textContent = item.username || "Sans identifiant";
+        userEl.textContent = item.username || passkey?.noUsername || "Sans identifiant";
         userEl.style.cssText = `font-size:11.5px;color:${sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
         meta.append(titleEl, userEl);
 
@@ -598,12 +617,13 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
 
     const updateBtn = document.createElement("button");
     updateBtn.type = "button";
-    updateBtn.textContent = "Mettre à jour";
+    updateBtn.textContent = passkey?.save || "Mettre à jour";
     updateBtn.disabled = !hasSelection;
     updateBtn.style.cssText = `border:0;border-radius:9px;padding:7px 14px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:${hasSelection ? "pointer" : "default"};opacity:${hasSelection ? "1" : "0.45"};`;
     updateBtn.addEventListener("click", () => performSave("update"));
 
-    updateFooter.append(editUpdateBtn, updateBtn);
+    if (!passkey) updateFooter.append(editUpdateBtn);
+    updateFooter.append(updateBtn);
     card.append(updateFooter);
   };
 
