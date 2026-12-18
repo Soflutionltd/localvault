@@ -2245,8 +2245,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       force_verify: message.cmd === "unlock_password" && browserLocked ? true : undefined,
       request_id: message.requestId,
     };
-    if (message.cmd === "browser_unlock_cancel") {
-      await chrome.storage.session.remove(APP_UNLOCK_KEY).catch(() => {});
+    if (message.cmd === "browser_unlock_cancel" && message.requestId) {
+      const stored = await chrome.storage.session.get(APP_UNLOCK_KEY);
+      if (stored[APP_UNLOCK_KEY]?.requestId === message.requestId) {
+        await chrome.storage.session.remove(APP_UNLOCK_KEY);
+      }
     }
     if (touch) {
       const generation = lockGeneration;

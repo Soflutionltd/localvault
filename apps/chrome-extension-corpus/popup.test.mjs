@@ -109,10 +109,15 @@ before(async () => {
           }
           return {ok:true, identities:fixture.profiles || [], cards:[], ...fixture.profileStatus};
         }
+        if (command.cmd === "browser_unlock_cancel" && fixture.verification) {
+          await chrome.storage.session.set({cancelledApproval:command.request_id});
+          return {ok:true};
+        }
         if (command.cmd === "unlock_via_app" && fixture.verification) {
           return {ok:true, pending:true, request_id:'verify-' + command.account_id};
         }
         if (command.cmd === "passkey_register" || command.cmd === "passkey_sign") {
+          if (fixture.verification === 'pending') return {ok:true, pending:true};
           if (fixture.verification && (!command.verification_required || command.verification_id !== 'verify-two' ||
               fixture.verification === 'denied')) return {ok:false, verification_failed:true};
         }
@@ -2645,6 +2650,23 @@ test('passkey manager keeps the chosen destination and never silently falls back
     await dialog('vérification');
     await clickButton('Annuler');
     await outcome('NotAllowedError');
+    fixture.verification = 'pending';
+    await apply();
+    await control.evaluate("return chrome.storage.session.set({lv_app_unlock:{requestId:'another-tab', state:'pending'}})");
+    await begin('get', 'monapp.example', 'optional', 'required');
+    await dialog('member@example.org');
+    await run("passkeyCard.querySelector('.pk-item').click()");
+    await page.evaluate('window.pkAbort.abort()');
+    await outcome('AbortError');
+    let sessionState;
+    for (let attempt=0; attempt<60; attempt++) {
+      sessionState = await control.evaluate("return chrome.storage.session.get(['lv_app_unlock','cancelledApproval'])");
+      if (sessionState.cancelledApproval) break;
+      await wait(25);
+    }
+    assert.equal(sessionState.cancelledApproval, 'verify-two');
+    assert.equal(sessionState.lv_app_unlock.requestId, 'another-tab');
+    await control.evaluate("return chrome.storage.session.remove('lv_app_unlock')");
     delete fixture.verification;
     fixture.registrationFailure = true;
     await apply();
