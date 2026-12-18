@@ -203,9 +203,9 @@ pub fn peek_pending_macos_passkeys() -> Option<String> {
     macos_autofill_bridge::peek_pending().filter(|json| !json.trim().is_empty())
 }
 
-pub fn clear_pending_macos_passkeys() {
-    if macos_autofill_available() {
-        macos_autofill_bridge::clear_pending();
+pub fn acknowledge_macos_passkeys(stored: &[(String, String)]) {
+    if macos_autofill_available() && let Ok(keys) = serde_json::to_string(stored) {
+        macos_autofill_bridge::acknowledge_pending(&keys);
     }
 }
 

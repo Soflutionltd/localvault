@@ -17,6 +17,13 @@ struct PasskeyRegistrationTest {
         precondition(MacAutofillStore.takeImportBatch(in: dir))
         let first = try Data(contentsOf: batch)
         precondition(first == Data([1]))
+        func key(_ id: String, _ domain: String) -> MacAutofillPasskey {
+            MacAutofillPasskey(itemId: "", title: "", credentialId: id, rpId: domain, rpName: "",
+                userName: "", userDisplayName: "", userHandleB64: "", privateKeyPkcs8B64: "", signCount: 0)
+        }
+        let mixed = [key("saved", "one.example"), key("saved", "other.example"), key("later", "one.example")]
+        let kept = MacAutofillStore.unacknowledged(mixed, stored: [["one.example", "saved"]])
+        precondition(kept.count == 2 && kept[0].rpId == "other.example" && kept[1].credentialId == "later")
         try FileManager.default.removeItem(at: batch)
         precondition(MacAutofillStore.takeImportBatch(in: dir))
         let second = try Data(contentsOf: batch)

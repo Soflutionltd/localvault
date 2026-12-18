@@ -4224,7 +4224,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_file(path)?;
-        self.apply_parsed_cxf(parsed, target_vault_id, false)
+        self.apply_parsed_cxf(parsed, target_vault_id, false, None)
     }
 
     pub fn import_cxf_json(
@@ -4233,7 +4233,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_json(json_str)?;
-        self.apply_parsed_cxf(parsed, target_vault_id, false)
+        self.apply_parsed_cxf(parsed, target_vault_id, false, None)
     }
 
     pub fn export_cxf_json(
@@ -4275,7 +4275,16 @@ impl Store {
         if parsed.source_accounts != 1 {
             return Err(Error::Message("Select one source account".into()));
         }
-        self.apply_parsed_cxf(parsed, None, true)
+        self.apply_parsed_cxf(parsed, None, true, None)
+    }
+
+    /// Return only the provider keys persisted or already present. A deferred
+    /// item stays in the provider queue and is never acknowledged by mistake.
+    pub fn import_provider_passkeys(&mut self, payload: &str) -> Result<Vec<(String, String)>> {
+        let parsed = parse_cxf_json(payload)?;
+        let mut stored = Vec::new();
+        self.apply_parsed_cxf(parsed, None, false, Some(&mut stored))?;
+        Ok(stored)
     }
 
     fn apply_parsed_cxf(
@@ -4283,6 +4292,7 @@ impl Store {
         parsed: ParsedCxf,
         target_vault_id: Option<uuid::Uuid>,
         transfer: bool,
+        mut provider_keys: Option<&mut Vec<(String, String)>>,
     ) -> Result<CxfImportReport> {
         let default_vault = match (target_vault_id, transfer) {
             (Some(id), _) => Some(id),
@@ -4349,6 +4359,25 @@ impl Store {
                 }
             };
 
+            // The provider emits one complete key per entry. Never acknowledge
+            // metadata alone, or a duplicate with different signing material.
+            if let Some(keys) = provider_keys.as_deref_mut() {
+                let [key] = draft.passkeys.as_slice() else { continue };
+                if key.rp_id.is_empty() || key.credential_id.is_empty() || key.private_key_pkcs8_b64.is_empty() {
+                    continue;
+                }
+                if let Some(index) = matched_idx
+                    && all_existing[index].passkeys.iter().any(|known| {
+                        known.rp_id.eq_ignore_ascii_case(&key.rp_id)
+                            && normalize_b64url_str(&known.credential_id) == normalize_b64url_str(&key.credential_id)
+                            && known.private_key_pkcs8_b64 != key.private_key_pkcs8_b64
+                    })
+                {
+                    continue;
+                }
+                // The caller receives identifiers only if all writes succeed.
+                keys.push((key.rp_id.clone(), key.credential_id.clone()));
+            }
             if let Some(idx) = matched_idx {
                 let mut existing = all_existing[idx].clone();
                 let mut changed = false;

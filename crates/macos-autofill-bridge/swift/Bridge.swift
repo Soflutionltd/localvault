@@ -34,9 +34,10 @@ public func lvAutofillFree(_ pointer: UnsafeMutablePointer<CChar>?) {
     free(pointer)
 }
 
-@_cdecl("lv_autofill_clear_pending")
-public func lvAutofillClearPending() {
-    MacAutofillStore.clearPendingPasskeys()
+@_cdecl("lv_autofill_acknowledge_pending")
+public func lvAutofillAcknowledgePending(_ json: UnsafePointer<CChar>) {
+    guard let stored = try? JSONDecoder().decode([[String]].self, from: Data(String(cString: json).utf8)) else { return }
+    MacAutofillStore.acknowledgePendingPasskeys(Set(stored))
 }
 
 /// Opens System Settings at the AutoFill providers. Returns 0, or 1 before macOS 14.

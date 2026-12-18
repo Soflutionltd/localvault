@@ -156,8 +156,10 @@ enum MacAutofillStore {
 
     static func peekPendingPasskeysCxfJson() -> String? {
         guard let dir = containerDirectory(), takeImportBatch(in: dir),
-              let pending: [MacAutofillPasskey] = readEncrypted(fileName: importingFileName, aad: pendingAad),
-              !pending.isEmpty else { return nil }
+              let batch: [MacAutofillPasskey] = readEncrypted(fileName: importingFileName, aad: pendingAad) else { return nil }
+        // A deferred batch must not hide newer registrations.
+        let pending = batch + loadPendingPasskeys()
+        guard !pending.isEmpty else { return nil }
         let items: [[String: Any]] = pending.map { pk in
             let now = pk.createdAtUnix ?? Int64(Date().timeIntervalSince1970)
             let cred: [String: Any] = [
@@ -198,9 +200,26 @@ enum MacAutofillStore {
         return String(decoding: data, as: UTF8.self)
     }
 
-    static func clearPendingPasskeys() {
-        if let dir = containerDirectory() {
-            try? FileManager.default.removeItem(at: dir.appendingPathComponent(importingFileName))
+    static func unacknowledged(_ batch: [MacAutofillPasskey], stored: Set<[String]>) -> [MacAutofillPasskey] {
+        batch.filter { !stored.contains([$0.rpId, $0.credentialId]) }
+    }
+
+    static func acknowledgePendingPasskeys(_ stored: Set<[String]>) {
+        guard !stored.isEmpty, let dir = containerDirectory() else { return }
+        // Re-read both files under the writer lock. A registration that arrived
+        // after the snapshot, or a key with an ambiguous destination, survives.
+        _ = withQueueLock(in: dir) {
+            for name in [importingFileName, pendingPasskeysFileName] {
+                guard let batch: [MacAutofillPasskey] = readEncrypted(fileName: name, aad: pendingAad) else { continue }
+                let remaining = unacknowledged(batch, stored: stored)
+                guard remaining.count != batch.count else { continue }
+                if remaining.isEmpty {
+                    try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+                } else {
+                    _ = writeEncrypted(remaining, fileName: name, aad: pendingAad)
+                }
+            }
+            return true
         }
     }
 

@@ -175,6 +175,27 @@ impl AppState {
         Ok(())
     }
 
+    /// The macOS provider has no account selector. A passive window activation
+    /// must never direct its queue to an arbitrary open account.
+    pub fn collect_pending_macos_passkeys(&self, account_id: &str) {
+        if self.accepts_provider_queue(account_id) {
+            import_pending_for_account(self, account_id);
+        }
+    }
+
+    fn accepts_provider_queue(&self, account_id: &str) -> bool {
+        if self.agents_suspended() {
+            return false;
+        }
+        let settings = self.settings.lock().unwrap_or_else(|err| err.into_inner());
+        if !matches!(settings.accounts.as_slice(), [only] if only.id == account_id) {
+            return false;
+        }
+        drop(settings);
+        let sessions = self.sessions.lock().unwrap_or_else(|err| err.into_inner());
+        sessions.len() == 1 && sessions.contains_key(account_id)
+    }
+
     /// Trusted desktop UI only, never exposed through the extension or MCP protocol.
     pub fn security_activity(&self) -> Result<Vec<SecurityActivity>, String> {
         let mut rows = Vec::new();
@@ -6640,20 +6661,27 @@ async fn bind_account_store(
 }
 
 fn import_pending_macos_passkeys(state: &AppState) {
-    // Serialize the browser lookup and the ordinary macOS sync.
+    state.collect_pending_macos_passkeys(&resolve_account_id(state, None));
+}
+
+fn import_pending_for_account(state: &AppState, account_id: &str) {
+    // Serialize browser lookups, window activations and macOS sync.
     static IMPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = IMPORT.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(pending_cxf) = macos::peek_pending_macos_passkeys() {
-        let primary_id = resolve_account_id(state, None);
-        let imported = with_account_store_mut(state, &primary_id, |store| {
-            store
-                .import_cxf_json(&pending_cxf, None)
-                .map_err(|err| err.to_string())
-        });
-        if imported.is_ok() {
-            macos::clear_pending_macos_passkeys();
+        let pending_cxf = Zeroizing::new(pending_cxf);
+        if let Ok(stored) = apply_provider_batch(state, account_id, &pending_cxf)
+            && !stored.is_empty()
+        {
+            macos::acknowledge_macos_passkeys(&stored);
         }
     }
+}
+
+fn apply_provider_batch(state: &AppState, account_id: &str, pending_cxf: &str) -> Result<Vec<(String, String)>, String> {
+    with_account_store_mut(state, account_id, |store| {
+        store.import_provider_passkeys(pending_cxf).map_err(|err| err.to_string())
+    })
 }
 
 fn sync_macos_autofill_from_sessions(state: &AppState) -> usize {
@@ -10265,6 +10293,71 @@ mod tests {
         .unwrap();
         assert_eq!(closed["error"], "coffre verrouillé");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn provider_batch_updates_the_login_and_keeps_unresolved_keys_for_retry() {
+        let dir = std::env::temp_dir().join(format!("lv-provider-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db");
+        let mut store = Store::create(&db, &Uuid::new_v4().to_string(), &KdfParams::default()).unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let login = ItemDraft {
+            id: None, kind: ItemKind::Login, title: "MonApp".into(),
+            urls: vec!["https://accounts.monapp.example".into()], username: "member@example.org".into(),
+            password: Zeroizing::new(Uuid::new_v4().to_string()), totp_uri: None, notes: Default::default(),
+            custom_fields: Vec::new(), tags: Vec::new(), favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
+        };
+        let item = store.put_item(personal, login.clone()).unwrap();
+        let mut opts = NodeOptions::new("provider-test", dir.join("peers.db"));
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+        let state = test_state(Settings::default());
+        let id = PRIMARY_ACCOUNT_ID;
+        assert!(!state.accepts_provider_queue(id));
+        state.sessions.lock().unwrap().insert(id.into(), Session { node, path: db });
+        assert!(state.accepts_provider_queue(id));
+        assert!(!state.accepts_provider_queue("another"));
+        let material = Uuid::new_v4().simple().to_string();
+        let batch = |credential: &str| json!({
+            "version": {"major": 1, "minor": 0}, "exporter": "LocalVault macOS AutoFill",
+            "accounts": [{"id": "localvault-macos-autofill", "items": [{
+                "id": credential, "title": "MonApp", "scope": {"urls": ["https://monapp.example"]},
+                "credentials": [{"type":"passkey", "rpId":"monapp.example", "rpName":"MonApp",
+                    "userName":"member@example.org", "credentialId":credential, "key":material}]
+            }]}]
+        }).to_string();
+        assert!(apply_provider_batch(&state, "another", &batch("AQ")).is_err());
+        assert!(apply_provider_batch(&state, id, "invalid").is_err());
+        let metadata = batch("AQ").replace(&material, "");
+        assert!(apply_provider_batch(&state, id, &metadata).unwrap().is_empty());
+        let known = vec![("monapp.example".to_owned(), "AQ".to_owned())];
+        assert_eq!(apply_provider_batch(&state, id, &batch("AQ")).unwrap(), known);
+        assert_eq!(apply_provider_batch(&state, id, &batch("AQ")).unwrap(), known);
+        let conflict = batch("AQ").replace(&material, &Uuid::new_v4().simple().to_string());
+        assert!(apply_provider_batch(&state, id, &conflict).unwrap().is_empty());
+        with_account_store_mut(&state, id, |store| {
+            let saved = store.get_item(item.id).unwrap();
+            assert_eq!(saved.passkeys.len(), 1);
+            assert!(saved.password == item.password);
+            store.put_item(personal, login).unwrap();
+            Ok(())
+        }).unwrap();
+        assert!(apply_provider_batch(&state, id, &batch("Ag")).unwrap().is_empty());
+        let mut mixed: Value = serde_json::from_str(&batch("Ag")).unwrap();
+        let other: Value = serde_json::from_str(&batch("Aw").replace("member@", "other@")).unwrap();
+        mixed["accounts"][0]["items"].as_array_mut().unwrap().push(other["accounts"][0]["items"][0].clone());
+        let accepted = apply_provider_batch(&state, id, &mixed.to_string()).unwrap();
+        assert_eq!(accepted, vec![("monapp.example".to_owned(), "Aw".to_owned())]);
+        {
+            let mut settings = state.settings.lock().unwrap();
+            let mut other = settings.accounts[0].clone();
+            other.id = "another".into();
+            settings.accounts.push(other);
+        }
+        assert!(!state.accepts_provider_queue(id));
+        lock_account(&state, None).await;
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

@@ -10,7 +10,7 @@ mod imp {
         fn lv_autofill_sync(json: *const c_char) -> i32;
         fn lv_autofill_peek_pending() -> *mut c_char;
         fn lv_autofill_free(pointer: *mut c_char);
-        fn lv_autofill_clear_pending();
+        fn lv_autofill_acknowledge_pending(json: *const c_char);
         fn lv_autofill_open_settings() -> i32;
         fn lv_autofill_is_enabled() -> i32;
         fn lv_autofill_request_enable() -> i32;
@@ -62,9 +62,11 @@ mod imp {
         }
     }
 
-    pub fn clear_pending() {
-        // SAFETY: no arguments; the bridge only touches its own files.
-        unsafe { lv_autofill_clear_pending() }
+    pub fn acknowledge_pending(keys: &str) {
+        if let Ok(json) = CString::new(keys) {
+            // SAFETY: the JSON is NUL-terminated and lives for the synchronous call.
+            unsafe { lv_autofill_acknowledge_pending(json.as_ptr()) }
+        }
     }
 
     pub fn open_settings() -> Result<(), String> {
@@ -88,7 +90,7 @@ mod imp {
         None
     }
 
-    pub fn clear_pending() {}
+    pub fn acknowledge_pending(_keys: &str) {}
 
     pub fn open_settings() -> Result<(), String> {
         Err(UNAVAILABLE.into())
@@ -103,7 +105,7 @@ mod imp {
     }
 }
 
-pub use imp::{clear_pending, is_enabled, open_settings, peek_pending, request_enable, sync};
+pub use imp::{acknowledge_pending, is_enabled, open_settings, peek_pending, request_enable, sync};
 
 /// System services through Apple's APIs (ServiceManagement, NSWorkspace, IOKit, security-scoped
 /// bookmarks), usable inside the App Sandbox of the Mac App Store edition.

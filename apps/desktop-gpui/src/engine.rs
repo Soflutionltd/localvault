@@ -218,6 +218,11 @@ impl Engine {
         self.state.agents_suspended()
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn collect_pending_passkeys(&self, account_id: &str) {
+        self.state.collect_pending_macos_passkeys(account_id);
+    }
+
     pub fn lock_all(&self) {
         self.close_sessions(None);
     }

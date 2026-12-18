@@ -208,6 +208,8 @@ impl UnlockScreen {
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
                 this.schedule_touch(window, cx);
+                #[cfg(target_os = "macos")]
+                this.collect_pending_passkeys(cx);
             } else {
                 this.stop_touch();
                 cx.notify();
@@ -725,12 +727,29 @@ impl UnlockScreen {
                     screen.update(cx, |screen, cx| screen.start_welcome(offer_import, window, cx));
                 }
                 self.phase = Phase::Open(screen);
+                #[cfg(target_os = "macos")]
+                self.collect_pending_passkeys(cx);
                 self.refresh_menu(cx);
                 self.deliver_external(window, cx);
             }
             Err(message) => self.use_password(Some(message.into()), window, cx),
         }
         cx.notify();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn collect_pending_passkeys(&self, cx: &mut Context<Self>) {
+        let (Phase::Open(_), Target::Account(account), Some(engine), [only]) =
+            (&self.phase, &self.target, &self.engine, self.choices.as_slice())
+        else {
+            return;
+        };
+        if only.id != account.id {
+            return;
+        }
+        let account_id = account.id.clone();
+        let engine = engine.clone();
+        cx.background_spawn(async move { engine.collect_pending_passkeys(&account_id) }).detach();
     }
 
     /// Present once a password is remembered for Touch ID, so nothing has to read the Keychain
