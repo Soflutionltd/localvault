@@ -117,6 +117,19 @@ test("fills a combined French name in given-name then family-name order", () => 
   assert.equal(detect.classifyDetailedField({ label: "Nom de l’entreprise" }), "organization");
 });
 
+test("signature titles are not names or email addresses", () => {
+  for (const field of [
+    { id: "name", ariaLabel: "Nom de la signature", autocomplete: "off" },
+    { label: "Nom de votre signature e-mail" },
+    { id: "signatureName", label: "Nom" },
+    { name: "signature_name", placeholder: "Email signature name" },
+  ]) {
+    assert.equal(detect.classifyDetailedField(field), "ignore");
+  }
+  assert.equal(detect.classifyDetailedField({ id: "signature-author", label: "Nom de famille" }), "family-name");
+  assert.equal(detect.classifyDetailedField({ label: "E-mail du signataire", type: "email" }), "email");
+});
+
 test("classifies French & English identity fields without confusing prenom and nom", () => {
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Prénom", name: "first_name" }), "given-name");
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom", name: "last_name" }), "family-name");

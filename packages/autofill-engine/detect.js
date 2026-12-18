@@ -364,6 +364,13 @@
       return "cc-name";
     }
 
+    // A signature title can mention both "nom" and "email". Match a single
+    // field hint so the editor's presence cannot suppress a contact form.
+    if (type === "text" && blob.includes("signature") &&
+      [field.label, field.ariaLabel, field.placeholder, field.name, field.id, field.dataTestId].some(hint =>
+        hint && /\b(?:nom (?:de (?:la |votre |ma )?)?signature|signature ?name)\b/.test(norm(hint).replace(/[\s_-]+/g, " "))
+      )) return "ignore";
+
     // 5. Email & Username
     if (type === "text" && isPublicHandle(field)) return "username";
     if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
