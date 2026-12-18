@@ -2132,8 +2132,11 @@ impl MainScreen {
     // ---- Top bar ---------------------------------------------------------------------------
 
     fn topbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Only empty space can move the window. An input may consume the press
+        // itself and keep receiving mouse moves outside the field.
+        let drag_space = || div().on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move());
         let focused = self.search.focus_handle(cx).is_focused(window);
-        let mut field = div()
+        let mut field = div().debug_selector(|| "main-search".to_string())
             .relative()
             .w_full()
             .h(px(32.))
@@ -2179,14 +2182,15 @@ impl MainScreen {
             .bg(rgb(crate::ui::panel_color()))
             .border_b_1()
             .border_color(neutral_tint(BORDER_ALPHA))
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .child(self.arrows(cx))
             .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .child(div().w_full().max_w(px(440.)).child(field)),
+                div().flex_1().min_w_0().h_full().flex().flex_col()
+                    .child(drag_space().flex_1())
+                    .child(div().w_full().flex()
+                        .child(drag_space().flex_1().h(px(32.)))
+                        .child(div().w(px(440.)).max_w_full().min_w_0().child(field))
+                        .child(drag_space().flex_1().h(px(32.))))
+                    .child(drag_space().flex_1()),
             )
             .child(
                 div()
@@ -4101,6 +4105,38 @@ mod tests {
         MONOGRAM_PALETTES, days_left_in_trash, fold, format_totp, hash_string, initials,
         monogram_letters, month_bucket, password_strength,
     };
+
+    #[gpui_kit::test]
+    fn dragging_in_search_selects_text(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::*;
+        cx.update(gpui_kit::component::init);
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::demo::open_demo_vault(&dir.path().join("vault.db"), "correct horse").unwrap();
+        let snapshot = super::Snapshot::read(store).unwrap();
+        let slot = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let capture = slot.clone();
+        let (_root, cx) = cx.add_window_view(move |window, cx| {
+            let screen = cx.new(|cx| super::MainScreen::new(snapshot, window, cx));
+            *capture.borrow_mut() = Some(screen.clone());
+            gpui_kit::component::Root::new(screen, window, cx)
+        });
+        let screen = slot.borrow().clone().unwrap();
+        let query = "abcdefghijklmno";
+        screen.update_in(cx, |screen, window, cx| {
+            screen.search.update(cx, |search, cx| search.set_value(query, window, cx));
+        });
+        cx.run_until_parked();
+        let field = cx.debug_bounds("main-search").unwrap();
+        let start = point(field.origin.x + px(42.), field.center().y);
+        let end = start + point(px(48.), px(0.));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        let text = screen.read_with(cx, |s, cx| s.search.read(cx).value().to_string());
+        assert!(text.starts_with('a') && text.ends_with('o') && text.len() < query.len() - 1);
+    }
 
     #[gpui_kit::test]
     fn the_lists_follow_the_sidebar_the_search_and_the_selection(cx: &mut gpui_kit::TestAppContext) {
