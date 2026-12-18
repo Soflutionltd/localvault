@@ -41,6 +41,21 @@ pub(super) fn run() {
     let insights = std::env::args().nth(2).as_deref() == Some("--insights");
     let dark = std::env::args().nth(2).as_deref() == Some("--dark");
     let logos = dark || std::env::args().nth(2).as_deref() == Some("--logos");
+    let passkeys = std::env::args().nth(2).as_deref() == Some("--passkeys");
+    if passkeys {
+        let vault = store.list_vaults().unwrap()[0].id;
+        let item = store.put_item(vault, vault_core::ItemDraft {
+            id: None, kind: vault_core::ItemKind::Login, title: "00 MonApp".into(), username: "member@example.org".into(),
+            urls: vec!["https://accounts.monapp.example".into()], password: "demo".to_owned().into(),
+            totp_uri: None, notes: String::new().into(), custom_fields: Vec::new(), tags: Vec::new(),
+            favorite: false, attachments: Vec::new(), passkeys: Vec::new(),
+        }).unwrap();
+        store.add_passkey(item.id, vault_core::Passkey {
+            credential_id: "synthetic".into(), rp_id: "monapp.example".into(), rp_name: "MonApp".into(),
+            user_name: item.username.clone(), user_display_name: String::new(), user_handle_b64: String::new(),
+            private_key_pkcs8_b64: Default::default(), created_at_unix: Some(1772542800), sign_count: 0,
+        }).unwrap();
+    }
     if insights || logos {
         let title = if logos { "Gmail" } else { "Forum" };
         let vault = store.list_vaults().unwrap()[0].id;
@@ -77,7 +92,7 @@ pub(super) fn run() {
     let shortcuts = std::env::args().nth(2).as_deref() == Some("--shortcuts");
     let item_menu = std::env::args().nth(2).as_deref() == Some("--item-menu");
     let move_item = std::env::args().nth(2).as_deref() == Some("--move-item");
-    if insights || cards || shortcuts || item_menu || move_item {
+    if insights || cards || shortcuts || item_menu || move_item || passkeys {
         localvault_gpui::language::apply("fr");
     }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
@@ -117,6 +132,14 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if passkeys {
+        settle(&mut cx);
+        click(&mut cx, 382., 159.);
+        shoot(&mut cx, "first.png");
+        click(&mut cx, 382., 209.);
+        shoot(&mut cx, "second.png");
+        return;
+    }
     if move_item {
         settle(&mut cx);
         let start = point(px(382.), px(159.));

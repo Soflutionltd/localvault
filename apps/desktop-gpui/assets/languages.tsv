@@ -397,3 +397,9 @@ Item saved.	Élément enregistré.	Elemento guardado.	Elemento salvato.	Eintrag 
 Item updated.	Élément mis à jour.	Elemento actualizado.	Elemento aggiornato.	Eintrag aktualisiert.	Item atualizado.
 Item unavailable.	Fiche indisponible.	Elemento no disponible.	Elemento non disponibile.	Eintrag nicht verfügbar.	Item indisponível.
 Linked copies stay connected and can receive your changes.	Les copies liées restent synchronisées et peuvent recevoir vos modifications.	Las copias vinculadas siguen conectadas y pueden recibir los cambios.	Le copie collegate restano sincronizzate e possono ricevere le modifiche.	Verknüpfte Kopien bleiben verbunden und können Ihre Änderungen übernehmen.	As cópias associadas mantêm-se ligadas e podem receber as suas alterações.
+No passkey saved on this item	Aucune clé d’accès enregistrée sur cette fiche	No hay ninguna clave de acceso guardada en este elemento	Nessuna chiave di accesso salvata in questa voce	Für diesen Eintrag ist kein Passkey gespeichert	Nenhuma chave de acesso guardada neste item
+Remove this passkey?	Retirer cette clé d’accès ?	¿Quitar esta clave de acceso?	Rimuovere questa chiave di accesso?	Diesen Passkey entfernen?	Remover esta chave de acesso?
+Remove	Retirer	Quitar	Rimuovi	Entfernen	Remover
+Passkeys cannot be removed from this vault.	Impossible de retirer les clés d’accès de ce coffre.	No se pueden quitar las claves de acceso de esta bóveda.	Impossibile rimuovere le chiavi di accesso da questa cassaforte.	Aus diesem Tresor können keine Passkeys entfernt werden.	Não é possível remover chaves de acesso deste cofre.
+Saved in LocalVault	Enregistrée dans LocalVault	Guardada en LocalVault	Salvata in LocalVault	In LocalVault gespeichert	Guardada no LocalVault
+Could not remove the passkey.	Impossible de retirer la clé d’accès.	No se pudo quitar la clave de acceso.	Impossibile rimuovere la chiave di accesso.	Der Passkey konnte nicht entfernt werden.	Não foi possível remover a chave de acesso.

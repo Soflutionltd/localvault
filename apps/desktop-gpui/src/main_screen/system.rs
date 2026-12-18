@@ -440,6 +440,7 @@ mod tests {
             deleted_at: None,
             updated_at: 0,
             created_at: 0,
+            has_passkey: false,
             has_totp: false,
         }
     }

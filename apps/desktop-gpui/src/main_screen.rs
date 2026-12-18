@@ -499,6 +499,7 @@ struct ItemRow {
     updated_at: u64,
     /// When the entry was first written; the date of its last change when the vault does not say.
     created_at: u64,
+    has_passkey: bool,
     has_totp: bool,
 }
 
@@ -3090,6 +3091,10 @@ impl MainScreen {
             trailing = trailing.child(icon(paths::STAR, 13., if active { 0xfde68a } else { AMBER }));
             has_trailing = true;
         }
+        if row.has_passkey && !in_trash {
+            trailing = trailing.child(crate::ui::passkey_glyph(17., if active { 0xffffff } else { passkeys::VIOLET }));
+            has_trailing = true;
+        }
         if row.has_totp && !in_trash {
             trailing = trailing.child(
                 div()
@@ -3216,6 +3221,16 @@ impl MainScreen {
         }
         if !item.username.is_empty() || template == Template::Native(ItemKind::Login) {
             card.push(self.value_row("username", "Nom d'utilisateur", &item.username, RowKind::Plain, cx));
+        }
+        if template == Template::Native(ItemKind::Login) && item.passkeys.is_empty() {
+            card.push(
+                div()
+                    .px(px(16.))
+                    .py(px(10.))
+                    .text_size(px(12.))
+                    .text_color(rgb(secondary_color()))
+                    .child(crate::language::tr("No passkey saved on this item")),
+            );
         }
         for (index, passkey) in item.passkeys.iter().enumerate() {
             card.push(self.passkey_row(item, index, passkey, cx));
@@ -4069,6 +4084,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
         id: item.id,
         vault_id: item.vault_id,
         kind: item.kind,
+        has_passkey: !item.passkeys.is_empty(),
         has_totp: item.totp_uri.is_some(),
         title: item.title,
         first_url,

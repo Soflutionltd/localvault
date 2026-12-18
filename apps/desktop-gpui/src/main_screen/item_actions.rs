@@ -790,7 +790,10 @@ impl Render for Detached {
             field(tr("Attachment"), &file.name, false);
         }
         for key in &item.passkeys {
-            field(tr("Passkey"), &key.rp_id, false);
+            let identity = passkeys::passkey_identity(key);
+            let date = passkeys::passkey_date(key.created_at_unix);
+            let description = if identity.is_empty() { date } else { format!("{identity}\n{date}") };
+            field(tr("Passkey"), &description, false);
         }
         body = body.child(content.children(rows));
         body

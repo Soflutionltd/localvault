@@ -5,34 +5,52 @@ use vault_core::Passkey;
 use vault_desktop_engine::Command;
 
 use super::*;
+use crate::language::tr;
 
-const VIOLET: u32 = 0x6852d6;
+pub(super) const VIOLET: u32 = 0x6852d6;
 
 const MONTH_NAMES: [&str; 12] = [
     "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
     "décembre",
 ];
 
-/// `formatPasskeyCreatedLabel()`: "créé le 3 mars 2026", in this computer's time zone. Old
+/// `formatPasskeyCreatedLabel()`: "créée le 3 mars 2026", in this computer's time zone. Old
 /// keys carry no date, and some carry milliseconds.
 pub(super) fn created_label(created_at_unix: Option<u64>) -> String {
     const UNDATED: &str = "Clé d'accès enregistrée";
-    let Some(stamp) = created_at_unix.filter(|&stamp| stamp > 0) else {
-        return UNDATED.to_string();
-    };
-    let milliseconds = if stamp > 100_000_000_000 { stamp } else { stamp.saturating_mul(1000) };
-    let date = i64::try_from(milliseconds).ok().and_then(|ms| Local.timestamp_millis_opt(ms).single());
-    match date {
-        Some(date) => format!("créé le {} {} {}", date.day(), MONTH_NAMES[date.month0() as usize], date.year()),
+    match passkey_timestamp(created_at_unix) {
+        Some(date) => format!("créée le {} {} {}", date.day(), MONTH_NAMES[date.month0() as usize], date.year()),
         None => UNDATED.to_string(),
     }
+}
+
+fn passkey_timestamp(created_at_unix: Option<u64>) -> Option<chrono::DateTime<Local>> {
+    let stamp = created_at_unix.filter(|&stamp| stamp > 0)?;
+    let milliseconds = if stamp > 100_000_000_000 { stamp } else { stamp.saturating_mul(1000) };
+    i64::try_from(milliseconds).ok().and_then(|ms| Local.timestamp_millis_opt(ms).single())
+}
+
+pub(super) fn passkey_date(stamp: Option<u64>) -> String {
+    let Some(date) = passkey_timestamp(stamp) else {
+        return tr("Saved in LocalVault").into();
+    };
+    if crate::language::code() == "fr" {
+        format!("{} · {}", created_label(stamp), date.format("%H:%M"))
+    } else {
+        format!("{} · {}", tr("Created"), date.format("%Y-%m-%d %H:%M"))
+    }
+}
+
+pub(super) fn passkey_identity(passkey: &Passkey) -> String {
+    let account = if passkey.user_name.trim().is_empty() { &passkey.user_display_name } else { &passkey.user_name };
+    [passkey.rp_id.trim(), account.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
 impl MainScreen {
     fn remove_passkey(&mut self, item_id: Uuid, credential_id: String, cx: &mut Context<Self>) {
         self.passkey_to_remove = None;
         let Some(engine) = self.item_engine(item_id) else {
-            return self.show_toast("Les clés d'accès ne se retirent pas dans ce coffre.".into(), cx);
+            return self.show_toast(tr("Passkeys cannot be removed from this vault.").into(), cx);
         };
         let removing = cx.background_spawn(async move {
             engine.run(Command::RemovePasskey { item_id: item_id.to_string(), credential_id })
@@ -43,9 +61,9 @@ impl MainScreen {
                 Ok(_) => {
                     this.notify_item(item_id);
                     this.reload(cx);
-                    this.show_toast("Passkey supprimée.".into(), cx);
+                    this.show_toast(tr("Passkey removed").into(), cx);
                 }
-                Err(message) => this.show_toast(message.into(), cx),
+                Err(_) => this.show_toast(tr("Could not remove the passkey.").into(), cx),
             })
         })
         .detach();
@@ -56,17 +74,18 @@ impl MainScreen {
     pub(super) fn passkey_row(&self, item: &Item, index: usize, passkey: &Passkey, cx: &mut Context<Self>) -> Div {
         let item_id = item.id;
         let credential_id = passkey.credential_id.clone();
-        let asking = self.passkey_to_remove.as_deref() == Some(credential_id.as_str());
-        let can_remove = !item.deleted && !item.archived && !credential_id.is_empty();
+        let can_remove = !item.deleted && !item.archived && !credential_id.is_empty()
+            && self.vaults.iter().any(|vault| vault.id == item.vault_id && vault.writable);
+        let asking = can_remove && self.passkey_to_remove.as_deref() == Some(credential_id.as_str());
         let mut right = div().flex_none().flex().items_center().gap(px(6.));
         if asking {
             let confirmed = credential_id.clone();
             right = right
                 .child(
-                    small_button(("passkey-remove", index), "Supprimer", ButtonTone::Danger)
+                    small_button(("passkey-remove", index), tr("Remove"), ButtonTone::Danger)
                         .on_click(cx.listener(move |this, _, _, cx| this.remove_passkey(item_id, confirmed.clone(), cx))),
                 )
-                .child(small_button(("passkey-keep", index), "Annuler", ButtonTone::Secondary).on_click(cx.listener(
+                .child(small_button(("passkey-keep", index), tr("Cancel"), ButtonTone::Secondary).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.passkey_to_remove = None;
                         cx.notify();
@@ -81,15 +100,7 @@ impl MainScreen {
                 },
             )));
         }
-        let detail = if asking {
-            if passkey.rp_id.is_empty() {
-                "La clé d'accès sera retirée de cette fiche.".to_string()
-            } else {
-                format!("La clé d'accès pour {} sera retirée de cette fiche.", passkey.rp_id)
-            }
-        } else {
-            created_label(passkey.created_at_unix)
-        };
+        let identity = passkey_identity(passkey);
         div()
             .py(px(13.))
             .px(px(16.))
@@ -110,9 +121,10 @@ impl MainScreen {
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(VIOLET))
-                            .child(if asking { "supprimer cette passkey ?" } else { "passkey" }),
+                            .child(if asking { tr("Remove this passkey?") } else { tr("Passkey") }),
                     )
-                    .child(div().truncate().text_size(px(13.5)).text_color(rgb(secondary_color())).child(detail)),
+                    .when(!identity.is_empty(), |column| column.child(div().truncate().text_size(px(13.5)).child(identity)))
+                    .child(div().truncate().text_size(px(12.)).text_color(rgb(secondary_color())).child(passkey_date(passkey.created_at_unix))),
             )
             .child(right.child(crate::ui::passkey_glyph(21., 0x5b46c4)))
     }
@@ -120,8 +132,25 @@ impl MainScreen {
 
 #[cfg(test)]
 mod tests {
-    use super::created_label;
+    use super::{created_label, passkey_identity};
+    use vault_core::Passkey;
     use chrono::{Local, TimeZone};
+
+    #[test]
+    fn only_display_metadata_identifies_a_passkey() {
+        let mut key = Passkey {
+            credential_id: "credential".into(), rp_id: "monapp.example".into(), rp_name: "MonApp".into(),
+            user_name: "member@example.org".into(), user_display_name: "Member".into(), user_handle_b64: "handle".into(),
+            private_key_pkcs8_b64: "excluded".to_owned().into(), created_at_unix: None, sign_count: 0,
+        };
+        assert_eq!(passkey_identity(&key), "monapp.example · member@example.org");
+        key.user_name.clear();
+        assert_eq!(passkey_identity(&key), "monapp.example · Member");
+        key.rp_id.clear();
+        assert_eq!(passkey_identity(&key), "Member");
+        key.user_display_name.clear();
+        assert!(passkey_identity(&key).is_empty());
+    }
 
     #[test]
     fn a_passkey_says_the_day_it_was_made_or_only_that_it_exists() {
@@ -129,7 +158,7 @@ mod tests {
         assert_eq!(created_label(Some(0)), "Clé d'accès enregistrée");
         let noon = Local.with_ymd_and_hms(2026, 3, 3, 12, 0, 0).single().unwrap().timestamp();
         let seconds = u64::try_from(noon).unwrap();
-        assert_eq!(created_label(Some(seconds)), "créé le 3 mars 2026");
-        assert_eq!(created_label(Some(seconds * 1000)), "créé le 3 mars 2026", "milliseconds read the same");
+        assert_eq!(created_label(Some(seconds)), "créée le 3 mars 2026");
+        assert_eq!(created_label(Some(seconds * 1000)), "créée le 3 mars 2026", "milliseconds read the same");
     }
 }
