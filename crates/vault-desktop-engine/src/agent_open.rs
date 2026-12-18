@@ -349,7 +349,11 @@ pub(crate) fn after_unlock(state: &AppState, account_id: &str) {
 
 /// True for the MCP read commands this module answers while the app is locked.
 pub(crate) fn serves(state: &AppState, cmd: &str) -> bool {
-    matches!(cmd, "vaults" | "list_items" | "search" | "reveal" | "totp") && !entries(state).is_empty()
+    if !matches!(cmd, "vaults" | "list_items" | "search" | "reveal" | "totp") {
+        return false;
+    }
+    let settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+    !settings.mcp_block_when_locked && !settings.agent_open_vaults.is_empty()
 }
 
 struct OpenVault {

@@ -49,6 +49,12 @@ fn the_settings_of_an_open_account_go_through_the_backend() {
     // Older preferences have no vault order. It survives a fresh read and unrelated edits.
     let before = engine.run(Command::GetSettings).unwrap();
     assert_eq!(before["sidebar_vault_order"], json!([]));
+    assert_eq!(before["mcp_block_when_locked"], false);
+    for block in [true, false] {
+        let next = merged(engine.run(Command::GetSettings).unwrap(), &json!({ "mcp_block_when_locked": block })).unwrap();
+        engine.run(Command::SaveSettings { settings: Box::new(next) }).unwrap();
+        assert_eq!(localvault_gpui::settings::Settings::load().mcp_block_when_locked, block);
+    }
     let order = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
     localvault_gpui::settings_page::edit_settings(&engine, |settings| {
         settings.sidebar_vault_order = order.to_vec();

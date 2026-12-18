@@ -283,6 +283,8 @@ pub struct Settings {
     #[serde(default = "default_true")]
     pub show_developer: bool,
     pub mcp_enabled: bool,
+    /// Pause locked reads without changing the vaults explicitly enrolled on this device.
+    pub mcp_block_when_locked: bool,
     pub activity_retention_days: u8,
     pub agent_read_threshold: usize,
     pub agent_auto_lock: bool,
@@ -385,6 +387,7 @@ impl Default for Settings {
             browser_show_badge: true,
             show_developer: true,
             mcp_enabled: false,
+            mcp_block_when_locked: false,
             activity_retention_days: 14,
             agent_read_threshold: 10,
             agent_auto_lock: true,

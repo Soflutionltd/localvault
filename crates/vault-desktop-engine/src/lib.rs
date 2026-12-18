@@ -10166,7 +10166,16 @@ mod tests {
         check_code_only(&open_reply);
         assert!(agent_open::set_open(&state, personal, true).is_err());
         agent_open::set_open(&state, agents, true).unwrap();
+        state.settings.lock().unwrap().mcp_block_when_locked = true;
+        missing_code(); // The switch does not affect an unlocked session.
         lock_account(&state, None).await;
+        for cmd in ["vaults", "list_items", "search", "reveal", "totp"] {
+            let denied = agent_call(&state, json!({ "cmd": cmd, "item_id": shared.id }));
+            assert_eq!(denied["ok"], false, "{cmd}");
+            assert_eq!(denied["error"], "coffre verrouillé");
+        }
+        assert!(state.locked_agent_reads.lock().unwrap().is_empty());
+        state.settings.lock().unwrap().mcp_block_when_locked = false;
         missing_code();
         assert!(state.locked_agent_reads.lock().unwrap().is_empty());
 

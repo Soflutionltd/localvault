@@ -400,11 +400,65 @@ impl SettingsPage {
                 .child(step(
                     "3",
                     div().child(strong("Redémarrez le client et approuvez la première connexion")).child(note(
-                        "LocalVault demande une confirmation la première fois qu'un client se connecte. Quand l’application est verrouillée, seuls les coffres explicitement ouverts aux agents restent accessibles en lecture.",
+                        crate::language::tr("Approve each client on its first connection. Set access while locked below."),
                     )),
                 ))
                 .into_any_element(),
         );
+
+        let open_vaults = self.account.as_ref().map(|account| logic::agent_vaults(&self.engine_vaults, &account.id, &self.values)).unwrap_or_default();
+        blocks.push(heading(crate::language::tr("MCP access while locked")).into_any_element());
+        blocks.push(card().child(self.toggle_row(
+            "mcp_block_when_locked",
+            "Block MCP reads when locked",
+            "When off, authorized agents can read only the vaults you select below while LocalVault is locked. Changes still require unlocking.",
+            cx,
+        )).into_any_element());
+        if open_vaults.is_empty() {
+            blocks.push(note(crate::language::tr("No eligible vaults in this account. Personal vaults stay locked.")).into_any_element());
+        } else {
+            blocks.push(note(crate::language::tr("Select vaults for this device. Each read is logged. Blocking access preserves your selection.")).into_any_element());
+            if !mcp_on {
+                blocks.push(
+                    note("Les agents IA sont désactivés sur cet ordinateur : aucun agent ne voit ce coffre pour l'instant. Activez-les dans la section Développeur de la barre latérale.")
+                        .into_any_element(),
+                );
+            }
+            let mut list = card();
+            for (index, vault) in open_vaults.into_iter().enumerate() {
+                let (vault_id, open) = (vault.id, vault.open);
+                list = list.when(index > 0, |list| list.child(divider())).child(self.armed(
+                    div()
+                        .id(("agent-vault", index))
+                        .px(px(16.))
+                        .py(px(11.))
+                        .gap(px(14.))
+                        .flex()
+                        .items_center()
+                        .child(labels(vault.name, ""))
+                        .child(switch(open)),
+                    true,
+                    cx,
+                    move |this, window, cx| {
+                        let vault_id = vault_id.clone();
+                        this.run(
+                            "agent-vault",
+                            move |engine| engine.run(Command::SetAgentOpenVault { vault_id, open: !open }),
+                            move |this, answer, window, cx| match answer {
+                                Ok(_) => {
+                                    this.say(crate::language::tr("Vault selection saved."), cx);
+                                    this.load(window, cx);
+                                }
+                                Err(message) => this.problem = Some(message.into()),
+                            },
+                            window,
+                            cx,
+                        );
+                    },
+                ));
+            }
+            blocks.push(list.into_any_element());
+        }
 
         blocks.push(heading("Autorisations MCP").into_any_element());
         blocks.push(self.permission_card(cx).into_any_element());
@@ -460,61 +514,6 @@ impl SettingsPage {
                 .into_any_element(),
         );
 
-        let open_vaults = self.account.as_ref().map(|account| logic::agent_vaults(&self.engine_vaults, &account.id, &self.values)).unwrap_or_default();
-        if !open_vaults.is_empty() {
-            blocks.push(heading("Lisible par les agents même quand LocalVault est verrouillé").into_any_element());
-            blocks.push(
-                note("Sur cet ordinateur, les agents peuvent lire les coffres sélectionnés après verrouillage. Les autorisations MCP continuent de s’appliquer. Chaque lecture est consignée. Pour modifier une fiche, déverrouillez LocalVault.")
-                    .into_any_element(),
-            );
-            if !mcp_on {
-                blocks.push(
-                    note("Les agents IA sont désactivés sur cet ordinateur : aucun agent ne voit ce coffre pour l'instant. Activez-les dans la section Développeur de la barre latérale.")
-                        .into_any_element(),
-                );
-            }
-            let mut list = card();
-            for (index, vault) in open_vaults.into_iter().enumerate() {
-                let (vault_id, name, open) = (vault.id.clone(), vault.name.clone(), vault.open);
-                list = list.when(index > 0, |list| list.child(divider())).child(self.armed(
-                    div()
-                        .id(("agent-vault", index))
-                        .px(px(16.))
-                        .py(px(11.))
-                        .gap(px(14.))
-                        .flex()
-                        .items_center()
-                        .child(labels(vault.name, ""))
-                        .child(switch(open)),
-                    true,
-                    cx,
-                    move |this, window, cx| {
-                        let (vault_id, name) = (vault_id.clone(), name.clone());
-                        this.run(
-                            "agent-vault",
-                            move |engine| engine.run(Command::SetAgentOpenVault { vault_id, open: !open }),
-                            move |this, answer, window, cx| match answer {
-                                Ok(_) => {
-                                    this.say(
-                                        if open {
-                                            format!("« {name} » se ferme aux agents avec le reste de LocalVault.")
-                                        } else {
-                                            format!("« {name} » reste lisible par les agents quand LocalVault est verrouillé.")
-                                        },
-                                        cx,
-                                    );
-                                    this.load(window, cx);
-                                }
-                                Err(message) => this.problem = Some(message.into()),
-                            },
-                            window,
-                            cx,
-                        );
-                    },
-                ));
-            }
-            blocks.push(list.into_any_element());
-        }
         blocks
     }
 }
