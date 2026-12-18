@@ -49,6 +49,7 @@ function isForeignFrame(rulesText = "") {
       popupHost.remove();
       badgesHost.remove();
       bannerHost.remove();
+      noticeHost.remove();
       quickVisibilityObserver.disconnect();
       quickIntersectionObserver?.disconnect();
       quickAccountObserver.disconnect();
@@ -2677,13 +2678,12 @@ function isForeignFrame(rulesText = "") {
             protectAutofillPasswordField(passwordTarget);
             if (shouldHideEye) hideAdjacentPasswordToggle(passwordTarget);
           }
-        } else if (passwordTarget && !item.password) {
-          const itemLabel = item.title || item.username || "cet identifiant";
-          showSaveToast(
-            item.has_passkey
-              ? `« ${itemLabel} » utilise une clé d'accès (aucun mot de passe enregistré).`
-              : `Aucun mot de passe enregistré pour « ${itemLabel} » dans LocalVault.`,
-          );
+        } else if (passwordTarget) {
+          // A login may intentionally contain only an address or a passkey.
+          // Leave manual entry available and never submit a pre-existing password.
+          closePopup();
+          closeQuickSignIn(true);
+          return;
         }
         if (item.totp && requestedAt === inputRevision && !hasEnteredCode(structured.login)) {
           filledTotp = fillTotpIntoStructured(structured, item.totp);
@@ -3332,24 +3332,33 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
+  // Status messages must not replace a pending save or OTP confirmation.
+  const noticeHost = document.createElement("div");
+  noticeHost.style.cssText =
+    "all:initial;position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:2147483647;pointer-events:none;";
+  const noticeShadow = noticeHost.attachShadow({ mode: "closed" });
+
   function showSaveToast(message) {
     const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
     const toast = document.createElement("div");
-    toast.textContent = message;
+    toast.setAttribute("role", "status");
     toast.style.cssText = [
-      `background:${dark ? "#1c1c1e" : "#1d1d1f"}`,
-      "color:#ffffff",
-      "border-radius:10px",
-      "padding:10px 14px",
-      "font:600 12.5px/1.35 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
-      "box-shadow:0 12px 28px rgba(0,0,0,0.28)",
+      "display:flex;align-items:center;gap:10px",
+      "box-sizing:border-box;max-width:min(386px, calc(100vw - 24px));overflow-wrap:anywhere",
+      `background:${dark ? "#253550" : "#ffffff"}`,
+      `color:${dark ? "#f5f5f7" : "#1d1d1f"}`,
+      "border:1px solid rgba(26,109,255,0.45);border-radius:16px",
+      "padding:13px 16px",
+      "font:500 13px/1.4 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
+      "box-shadow:0 10px 28px rgba(0,0,0,0.14)",
     ].join(";");
-    bannerShadow.replaceChildren(toast);
-    if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+    toast.append(vaultMark(22, "LocalVault"), document.createTextNode(message));
+    noticeShadow.replaceChildren(toast);
+    if (!noticeHost.isConnected) document.documentElement.append(noticeHost);
     setTimeout(() => {
-      if (bannerShadow.firstChild === toast) {
-        bannerShadow.replaceChildren();
-        if (bannerHost.isConnected) bannerHost.remove();
+      if (noticeShadow.firstChild === toast) {
+        noticeShadow.replaceChildren();
+        noticeHost.remove();
       }
     }, 2400);
   }

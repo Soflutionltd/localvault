@@ -104,7 +104,7 @@ before(async () => {
         if (command.cmd === "autofill_fill") {
           if (fixture.fillDelay) await new Promise(resolve => setTimeout(resolve, fixture.fillDelay));
           const item = items.find(row => row.id === command.item_id);
-          return {ok:true, username:item.username, password:item.password, totp:'123456'};
+          return {ok:true, username:item.username, password:item.password, has_passkey:item.has_passkey, totp:'123456'};
         }
         if (command.cmd === "reveal" && fixture.preview) {
           const item = items.find(row => row.id === command.item_id);
@@ -181,7 +181,14 @@ before(async () => {
       async flowActive() {
         return !!(await sendRuntimeMessageAsync({cmd:'get-login-flow',url:location.href})).flow;
       },
-      notice() { return bannerShadow.textContent; },
+      notice() { return bannerShadow.textContent + noticeShadow.textContent; },
+      showStatus() {
+        showSaveToast('Example');
+        const status = noticeShadow.querySelector('[role=status]');
+        const bounds = status.getBoundingClientRect();
+        return [status.textContent, Math.abs(bounds.left + bounds.width/2 - innerWidth/2) < 1,
+          bounds.bottom < innerHeight, getComputedStyle(status).backgroundColor, bannerHost.isConnected];
+      },
       clickExample() {
         const row = [...popupShadow.querySelectorAll('button')].find(btn => btn.textContent.includes('Example'));
         if (!row || !popupHost.isConnected || popupHost.getBoundingClientRect().top < currentField.getBoundingClientRect().bottom) return false;
@@ -232,7 +239,7 @@ before(async () => {
       hasSaveCandidate() { return !!lastTypedSaveCandidate; },
       badge(id) { openSuggestionsForField(document.getElementById(id), {quickFillIfSingle:true,userAsked:true,forceOpen:true}); },
       fillProfile(id) { revealAndFillIdentity('profile', document.getElementById(id)); },
-      fillLogin(id) { revealAndFillLogin('login', document.getElementById(id), false); },
+      fillLogin(id, options) { revealAndFillLogin('login', document.getElementById(id), false, options); },
       startLogin() {
         openSuggestionsForField(document.querySelector('[name=password]'), {userAsked:true, forceOpen:true});
         scheduleQuickSignInCheck();
@@ -1143,6 +1150,48 @@ test('field logos survive unavailable extension images on both login fields', as
     await page.close();
   }
 });
+
+test('status messages stay centered and separate from save prompts', async () => {
+  const page = await session.open('30-returned-login.html?status');
+  try {
+    const info = await page.inExtension('LocalVault', 'return fieldMenu.showStatus()', 8000);
+    assert.deepEqual(info.slice(0,3), ['Example', true, true]);
+    assert.ok(['rgb(255, 255, 255)', 'rgb(37, 53, 80)'].includes(info[3]));
+    assert.equal(info[4], false);
+  } finally {
+    await page.close();
+  }
+});
+
+for (const scenario of ['empty', 'passkey', 'prefilled']) {
+  test(`an email-only login stops silently at a password field (${scenario})`, async () => {
+    const passkey = scenario === 'passkey';
+    const original = scenario === 'prefilled' ? 'typed-by-user' : '';
+    const item = {id:'login', kind:'login', username:'demo@example.org', password:'', has_password:false, has_passkey:passkey};
+    const fixture = {accounts:[], vaults:[], items:[item]};
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+    const page = await session.open('30-returned-login.html?email-only=' + scenario);
+    const run = code => page.inExtension('LocalVault',code,8000);
+    try {
+      await page.evaluate(`window.submissions = 0;
+        document.querySelector('form').onsubmit = event => { event.preventDefault(); window.submissions++; };`);
+      for (let i=0; i<60 && await run('return fieldMenu.badges()')!==2; i++) await wait(35);
+      if (original) await page.evaluate(`document.getElementById("password").value = '${original}'`);
+      if (passkey) await run('return fieldMenu.returnToPassword(false)');
+      else await run("fieldMenu.fillLogin('password', {startFlow:true,forceSubmit:true})");
+      for (let i=0; i<60 && !await page.evaluate('document.querySelector("[name=username]").value'); i++) await wait(35);
+      assert.equal(await page.evaluate('document.querySelector("[name=username]").value'), item.username);
+      assert.equal(await run('return fieldMenu.notice()'), '');
+      await wait(350);
+      assert.equal(await run('return fieldMenu.flowActive()'), false);
+      assert.deepEqual(await page.evaluate('[document.getElementById("password").value,window.submissions]'), [original,0]);
+      assert.equal(await run('return fieldMenu.badges()'), 2);
+    } finally {
+      await page.close();
+      await control.evaluate("return chrome.storage.local.remove('fixture')");
+    }
+  });
+}
 
 test('a returned password field stops silently and still allows manual selection', async () => {
   const item = {id:'login', kind:'login', username:'demo@example.org', password:'example', has_password:true};
