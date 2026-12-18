@@ -977,8 +977,8 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     ]);
     session = fetchedSession || {};
   }
-  const pending = session.pendingSave;
-  pendingSave = pending?.tabId === activeTabId && pending.expiresAt > Date.now() &&
+  const pending = session.pendingSave?.[activeTabId] || session.pendingSave;
+  pendingSave = pending?.tabId === activeTabId && (pending.expiresAt === null || pending.expiresAt > Date.now()) &&
     pageInfo.url && new URL(pending.url).origin === new URL(pageInfo.url).origin ? pending : null;
   if (session.openCreateKind) {
     createKind = session.openCreateKind;
@@ -1857,8 +1857,9 @@ function renderDetailPane(right) {
     const saveBtn = el("button", "Enregistrer", "btn btn-sm");
     saveBtn.type = "button";
     saveBtn.addEventListener("click", async () => {
-      await send({ cmd: "save", kind: "login", ...pendingSave });
-      await ext.storage.session.remove("pendingSave");
+      const saved = await send({ cmd: "save", kind: "login", ...pendingSave });
+      if (!saved || saved.ok === false) return showToast(saved?.error || "Impossible d'enregistrer dans LocalVault.");
+      await send({cmd:"clear-pending-save", tabId:activeTabId, pendingId:pendingSave.pendingId});
       pendingSave = null;
       showToast("Enregistré dans LocalVault");
       await loadState();
@@ -1867,7 +1868,7 @@ function renderDetailPane(right) {
     const skipBtn = el("button", "Ignorer", "btn btn-secondary btn-sm");
     skipBtn.type = "button";
     skipBtn.addEventListener("click", async () => {
-      await ext.storage.session.remove("pendingSave");
+      await send({cmd:"clear-pending-save", tabId:activeTabId, pendingId:pendingSave.pendingId});
       pendingSave = null;
       renderPanesOnly();
     });

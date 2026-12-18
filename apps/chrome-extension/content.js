@@ -2585,7 +2585,7 @@ function isForeignFrame(rulesText = "") {
     }
     const candidate = {
       title: document.title || location.hostname,
-      username: extractUsernameFromScope(scope),
+      username: extractUsernameFromScope(scope) || detectDisplayedAccountEmail(targetField),
       password: passwordValue,
       url: location.href,
     };
@@ -2599,6 +2599,7 @@ function isForeignFrame(rulesText = "") {
       candidate.awaitsSubmit = true;
       return;
     }
+    candidate.pendingId = newPendingId();
     sendRuntimeMessage({ cmd: "save-candidate", ...candidate });
     if (!foreign && prefs.showSaveBanner) {
       maybePromptSaveOrUpdate(candidate);
@@ -3340,7 +3341,12 @@ function isForeignFrame(rulesText = "") {
     });
   });
 
+  function newPendingId() {
+    return Array.from(crypto.getRandomValues(new Uint32Array(4)), word => word.toString(16)).join("-");
+  }
+
   function dismissSaveFloatingBanner(clearPending = true) {
+    const pendingId = lastTypedSaveCandidate?.pendingId || activeSaveCandidate?.pendingId;
     saveErrorObserver.disconnect();
     cancelAnimationFrame(saveErrorFrame);
     saveErrorFrame = 0;
@@ -3362,7 +3368,7 @@ function isForeignFrame(rulesText = "") {
       if (bannerHost.isConnected) bannerHost.remove();
     }
     if (clearPending) {
-      sendRuntimeMessage({ cmd: "clear-pending-save" });
+      sendRuntimeMessage({ cmd: "clear-pending-save", pendingId });
     }
   }
 
@@ -3397,20 +3403,27 @@ function isForeignFrame(rulesText = "") {
     }, 2400);
   }
 
-  function checkPendingSaveForTab() {
+  function checkPendingSaveForTab(attempt = 0) {
     if (foreign || !prefs.showSaveBanner || hostStatus.browser_autofill_only) return;
+    // A late startup status must not replay this document's own submission before navigation.
+    if (!attempt && lastTypedSaveCandidate?.submitted) return;
     const sequence = submitSequence;
-    sendRuntimeMessage({ cmd: "get-pending-save" }, (res) => {
+    sendRuntimeMessage({ cmd: "get-pending-save", forPrompt:true }, (res) => {
       if (sequence !== submitSequence || activeSaveCandidate) return;
       const pending = res && res.pending;
-      if (!pending || !pending.password) return;
-      maybePromptSaveOrUpdate(pending);
+      if (pending?.password || pending?.redirected) return maybePromptSaveOrUpdate(pending, attempt);
+      // A very fast navigation may run before the previous document's pagehide message.
+      if (!attempt && !res?.locked && ["myaccount.google.com", "mail.google.com"].includes(location.hostname)) {
+        setTimeout(() => {
+          if (sequence === submitSequence && !activeSaveCandidate) checkPendingSaveForTab(1);
+        }, 500);
+      }
     });
   }
 
-  function maybePromptSaveOrUpdate(candidate) {
+  function maybePromptSaveOrUpdate(candidate, attempt = 0) {
     if (foreign || !candidate || hostStatus.browser_autofill_only) return;
-    if (!candidate.password && !(candidate.passwordless && candidate.username)) return;
+    if (!candidate.password && !candidate.redirected && !(candidate.passwordless && candidate.username)) return;
     if (otpQrBannerActive) return;
     const targetUrl = candidate.url || location.href;
     if (pageExcluded || !prefs.showSaveBanner || !prefs.desktopIntegration) return;
@@ -3432,13 +3445,16 @@ function isForeignFrame(rulesText = "") {
       }
     }
     clearTimeout(saveExpiryTimer);
-    const expiresAt = candidate.expiresAt || Date.now() + 180_000;
-    saveExpiryTimer = setTimeout(() => {
-      if (candidate === activeSaveCandidate) dismissSaveFloatingBanner();
-    }, Math.max(0, expiresAt - Date.now()));
+    if (!candidate.submitted || candidate.expiresAt) {
+      const expiresAt = candidate.expiresAt || Date.now() + 180_000;
+      saveExpiryTimer = setTimeout(() => {
+        if (candidate === activeSaveCandidate && (!candidate.submitted || candidate.expiresAt)) dismissSaveFloatingBanner();
+      }, Math.max(0, expiresAt - Date.now()));
+    }
 
     sendRuntimeMessage({
-      cmd: "matches", url: targetUrl, saveCheckUsername: candidate.username, saveCheckPassword: candidate.password,
+      cmd: "matches", url: targetUrl, continuationId: candidate.redirected ? candidate.pendingId : undefined,
+      saveCheckUsername: candidate.username, saveCheckPassword: candidate.password,
     }, (matchRes) => {
       if (candidate !== activeSaveCandidate) return;
       // Locked (the extension or LocalVault), not connected, or accounts still opening: what is
@@ -3455,10 +3471,16 @@ function isForeignFrame(rulesText = "") {
         matchRes.accounts_opening === true
       ) {
         dismissSaveFloatingBanner(false);
+        if (candidate.submitted && matchRes?.accounts_opening && attempt < 10) {
+          const sequence = submitSequence;
+          setTimeout(() => {
+            if (sequence === submitSequence && !activeSaveCandidate) checkPendingSaveForTab(attempt + 1);
+          }, 500);
+        }
         return;
       }
       const currentHost = location.hostname.toLowerCase().replace(/^www\./, "");
-      if (candidate.password) {
+      if (candidate.password || candidate.redirected) {
         const matchedId = matchRes.saveCheck?.matchedId;
         if (matchedId) {
           lastFilledLogin = {itemId:matchedId, host:currentHost, at:Date.now()};
@@ -3503,7 +3525,7 @@ function isForeignFrame(rulesText = "") {
         const inferredMatch =
           exactMatch ||
           recentFilled ||
-          (!candidate.username ? matchProfileHeadingToEntry(writableMatches) : null) ||
+          (!candidate.username && !candidate.redirected ? matchProfileHeadingToEntry(writableMatches) : null) ||
           (!candidate.username && writableMatches.length === 1 ? writableMatches[0] : null);
 
         // A sign-up without password: new unless this site already has that identifier.
@@ -3565,7 +3587,9 @@ function isForeignFrame(rulesText = "") {
         port.sender.url !== ext.runtime.getURL("popup.html")) return;
     savePort = port;
     port.onDisconnect.addListener(() => {
-      if (port === savePort) savePort = null;
+      if (port !== savePort) return;
+      savePort = null;
+      if (saveOffer?.presented && !saveOffer.saving) showInlineSave(saveOffer);
     });
     port.onMessage.addListener((event) => {
       if (port === savePort && saveOffer && event.id === saveOffer.id) handleSaveEvent(saveOffer, event);
@@ -3583,7 +3607,7 @@ function isForeignFrame(rulesText = "") {
       destination = { vaultId:vault.id, username:candidate.username, origin:cleanLoginUrl(candidate.url),
         field:sourceFields.get(candidate) };
       candidate.vaultId = vault.id;
-      sendRuntimeMessage({cmd:"choose-save-vault", vaultId:vault.id});
+      sendRuntimeMessage({cmd:"choose-save-vault", vaultId:vault.id, pendingId:candidate.pendingId});
       return;
     }
     if (event.type !== "save") return;
@@ -3591,14 +3615,32 @@ function isForeignFrame(rulesText = "") {
     const payload = event.payload;
     if (payload.vaultId && vaults.length && !vaults.some(v => v.id === payload.vaultId)) return;
     const password = payload.password ?? draftPassword(offer);
-    if (!password && !candidate.passwordless) return;
+    if (!password && !candidate.passwordless && !candidate.redirected) return;
     offer.saving = true;
-    sendRuntimeMessage({...payload, cmd:"save", url:cleanLoginUrl(candidate.url), password}, (res) => {
+    const continuationId = candidate.redirected ? candidate.pendingId : undefined;
+    sendRuntimeMessage({...payload, cmd:"save", url:cleanLoginUrl(candidate.url), password, continuationId, savePendingId:candidate.pendingId}, (res) => {
       if (saveOffer !== offer) return;
+      if (!res || res.ok === false) {
+        offer.saving = false;
+        if (!savePort && offer.presented) showInlineSave(offer);
+        showSaveToast(res?.error || "Impossible d'enregistrer dans LocalVault.");
+        return;
+      }
       dismissSaveFloatingBanner();
-      showSaveToast(res && res.ok !== false ? event.success :
-        res?.error || "Impossible d'enregistrer dans LocalVault.");
+      showSaveToast(event.success);
     });
+  }
+
+  function showInlineSave(offer) {
+    if (offer !== saveOffer || offer.saving || otpQrBannerActive || savePort || pageExcluded) return;
+    const card = LocalVaultSavePrompt(offer.model, event => handleSaveEvent(offer, event));
+    offer.inline = card;
+    bannerShadow.replaceChildren(card);
+    bannerHost.style.top = "0";
+    if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
+    if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      card.animate([{transform:"translateY(-100%)"}, {transform:"translateY(0)"}], {duration:185,easing:"ease-out"});
+    }
   }
 
   function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = [], note = "") {
@@ -3626,15 +3668,7 @@ function isForeignFrame(rulesText = "") {
     closeQuickSignIn(false);
     if (postOffer()) return;
     const fallback = () => {
-      if (offer !== saveOffer || offer.presented || otpQrBannerActive || savePort || pageExcluded) return;
-      const card = LocalVaultSavePrompt(offer.model, event => handleSaveEvent(offer, event));
-      offer.inline = card;
-      bannerShadow.replaceChildren(card);
-      bannerHost.style.top = "0";
-      if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
-      if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        card.animate([{transform:"translateY(-100%)"}, {transform:"translateY(0)"}], {duration:185,easing:"ease-out"});
-      }
+      if (!offer.presented) showInlineSave(offer);
     };
     sendRuntimeMessage({cmd:"open-save-popup"}, res => {
       if (res?.ok) setTimeout(fallback, 800);
@@ -4583,7 +4617,7 @@ function isForeignFrame(rulesText = "") {
 
         if (isNew) {
           lastTypedSaveCandidate = null;
-          sendRuntimeMessage({ cmd: "clear-pending-save" });
+          sendRuntimeMessage({ cmd: "clear-pending-save", pendingId:pendingSave?.pendingId });
         }
         const code = res.totp || "";
         const savedItemId = res.item_id || payload.itemId || null;
@@ -6039,7 +6073,7 @@ function isForeignFrame(rulesText = "") {
       const pwEl = newPwEl || (confirmation && passwords[passwords.indexOf(confirmation) - 1]) ||
         (passwords.includes(original) && original) || passwords[passwords.length - 1];
       if (!(pwEl instanceof HTMLInputElement) || !pwEl.value) return null;
-      const username = extractUsernameFromScope(pwEl.form || root);
+      const username = extractUsernameFromScope(pwEl.form || root) || detectDisplayedAccountEmail(pwEl);
       const candidate = {
         title: document.title || location.hostname,
         username,
@@ -6105,12 +6139,15 @@ function isForeignFrame(rulesText = "") {
     }
 
     function commitSaveCandidate(candidate, promptIfNoRedirect) {
-      if (foreign || !candidate || !candidate.password || hostStatus.browser_autofill_only) return;
+      if (foreign || pageExcluded || !prefs.desktopIntegration || !prefs.showSaveBanner ||
+          !candidate?.password || hostStatus.browser_autofill_only) return;
       if (Date.now() - loginAutofilledAt < 1800) return;
       const sequence = ++submitSequence;
       clearTimeout(samePagePromptTimer);
       candidate.vaultId = selectedDestination(candidate) || candidate.vaultId;
       candidate.submitted = true;
+      candidate.inferred = !promptIfNoRedirect;
+      candidate.pendingId = newPendingId();
       lastTypedSaveCandidate = candidate;
       const field = sourceFields.get(candidate);
       if (saveOffer && activeSaveCandidate && (field === sourceFields.get(activeSaveCandidate) ||
@@ -6118,6 +6155,9 @@ function isForeignFrame(rulesText = "") {
         // A click can be followed immediately by submit, before the delayed duplicate check.
         saveOffer.submitted = true;
         activeSaveCandidate.password = candidate.password;
+        activeSaveCandidate.pendingId = candidate.pendingId;
+        activeSaveCandidate.submitted = true;
+        activeSaveCandidate.expiresAt = null;
       }
       sendRuntimeMessage({ cmd: "save-candidate", ...candidate }, (res) => {
         if (sequence !== submitSequence || res?.locked) return;
@@ -6241,6 +6281,17 @@ function isForeignFrame(rulesText = "") {
       },
       true,
     );
+
+    window.addEventListener("pageshow", (event) => {
+      if (!event.persisted || foreign) return;
+      // A cached document can still hold an offer resolved on a later page.
+      submitSequence++;
+      clearTimeout(samePagePromptTimer);
+      lastTypedSaveCandidate = null;
+      destination = null;
+      if (activeSaveCandidate || saveOffer) dismissSaveFloatingBanner(false);
+      syncHostStatusAndPendingSave();
+    });
 
     window.addEventListener("pagehide", () => {
       if (foreign) return;

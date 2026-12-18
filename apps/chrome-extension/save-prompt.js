@@ -239,7 +239,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     const target = mode === "update" ? selectedUpdateTarget() : null;
     if (mode === "update" && !target) return;
     // An existing entry never loses its password to an empty one.
-    if (mode === "update" && !draftPassword) return;
+    if (mode === "update" && !draftPassword && !candidate.redirected) return;
 
     const targetVaultId = target ? target.vault_id : selectedVaultId;
     const vMeta = getVaultLabelParts(targetVaultId, target?.account_name, target?.account_color);
@@ -395,7 +395,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       formBox.append(
         makeFieldRow("Titre", titleInput),
         makeFieldRow("Identifiant", userInput),
-        makeFieldRow("Mot de passe", pwWrap),
+        ...(candidate.redirected ? [] : [makeFieldRow("Mot de passe", pwWrap)]),
       );
 
       if (activeTab === "new" && vaults.length > 0) {

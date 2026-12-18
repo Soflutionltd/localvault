@@ -69,10 +69,10 @@ function setActionLockIcon(state) {
   if (normalized !== "unlocked") {
     // A locked page can report its state once per field and frame.
     if (changed) clearAllTabBadges();
-    if (typeof tabPendingSaves !== "undefined") tabPendingSaves.clear();
+    queuePending(() => chrome.storage.session.remove("pendingSave"));
     if (typeof tabDraftUsernames !== "undefined") tabDraftUsernames.clear();
     if (typeof loginFlows !== "undefined") loginFlows.clear();
-    chrome.storage?.session?.remove?.(["lv_popup_snapshot", "pendingSave"])?.catch?.(() => {});
+    chrome.storage?.session?.remove?.(["lv_popup_snapshot"])?.catch?.(() => {});
   }
 }
 
@@ -368,15 +368,13 @@ const MAX_RECENT_DOMAINS = 200;
 const loginFlows = new Map();
 /** @type {Map<number, { username: string, host: string, expiresAt: number }>} */
 const tabDraftUsernames = new Map();
-/** @type {Map<number, { title: string, username: string, password: string, url: string, host: string, createdAt: number, expiresAt: number }>} */
-const tabPendingSaves = new Map();
 /** @type {Map<number, { itemId: string, host: string, at: number }>} */
 const tabRecentItems = new Map();
 
 chrome.tabs.onRemoved?.addListener((tabId) => {
   loginFlows.delete(tabId);
   tabDraftUsernames.delete(tabId);
-  tabPendingSaves.delete(tabId);
+  queuePending(() => forgetPending(tabId));
   tabRecentItems.delete(tabId);
 });
 
@@ -1302,45 +1300,99 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 let pendingQueue = Promise.resolve();
-async function pendingForTab(message, sender) {
-  const tabId = sender.tab?.id;
-  if (!tabId) return {pending:null};
-  if (message.cmd === "clear-pending-save") {
-    tabPendingSaves.delete(tabId);
-    tabDraftUsernames.delete(tabId);
-    const {pendingSave} = await chrome.storage.session.get("pendingSave");
-    if (pendingSave?.tabId === tabId) await chrome.storage.session.remove("pendingSave");
+function queuePending(operation) {
+  const request = pendingQueue.then(operation);
+  pendingQueue = request.catch(() => {});
+  return request;
+}
+
+// A submission survives a document replacement and a worker restart, never a tab close or lock.
+// Session storage is extension-only. Never relax the origin check to a whole registrable domain.
+async function pendingByTab() {
+  const {pendingSave} = await chrome.storage.session.get("pendingSave");
+  if (pendingSave?.tabId) return {[pendingSave.tabId]:pendingSave};
+  return pendingSave || {};
+}
+
+async function storePending(entries) {
+  if (Object.keys(entries).length) await chrome.storage.session.set({pendingSave:entries});
+  else await chrome.storage.session.remove("pendingSave");
+}
+
+async function forgetPending(tabId, pendingId) {
+  const entries = await pendingByTab();
+  if (!entries[tabId] || (pendingId && entries[tabId].pendingId !== pendingId)) return;
+  delete entries[tabId];
+  tabDraftUsernames.delete(tabId);
+  await storePending(entries);
+}
+
+function googlePasswordContinuation(source, destination) {
+  return source === "https://accounts.google.com" &&
+    ((destination.origin === "https://myaccount.google.com" &&
+      /^\/(?:u\/\d+\/)?(?:security-checkup|security)(?:\/|$)/.test(destination.pathname)) ||
+     (destination.origin === "https://mail.google.com" && destination.pathname.startsWith("/mail/")));
+}
+
+async function pendingForTab(message, sender, resolveInWorker = false) {
+  const popup = !sender.tab && sender.url === chrome.runtime.getURL("popup.html");
+  if (popup && message.cmd === "clear-pending-save" && message.pendingId) {
+    await forgetPending(message.tabId, message.pendingId);
     return {ok:true};
   }
+  const tabId = sender.tab?.id;
+  if (!tabId || sender.frameId !== 0 || !sender.origin || sender.origin === "null") return {pending:null};
+  const page = new URL(sender.url);
+  if (!/^https?:$/.test(page.protocol) || page.origin !== sender.origin) return {pending:null};
   if (await evaluateBrowserAutoLock()) return {locked:true, pending:null};
-  const origin = new URL(sender.tab.url).origin;
+  const entries = await pendingByTab();
+  const pending = entries[tabId];
   if (message.cmd === "save-candidate") {
-    const url = message.url || sender.tab.url;
-    if (new URL(url).origin !== origin) return {ok:false};
-    const host = baseHost(url);
+    const url = new URL(message.url || page.href);
+    if (url.origin !== page.origin || !message.password) return {ok:false};
+    const host = baseHost(url.href);
     const draft = tabDraftUsernames.get(tabId);
     const username = String(message.username || "").trim() ||
       (draft?.expiresAt > Date.now() && draft.host === host ? draft.username : "");
     const now = Date.now();
     const candidate = {
-      tabId, host, url, username, title:String(message.title || "").trim(),
-      password:String(message.password || ""), submitted:!!message.submitted,
-      vaultId:message.vaultId || "", createdAt:now, expiresAt:now + PENDING_SAVE_TTL_MS,
+      tabId, host, url:url.origin, username, title:String(message.title || "").trim(),
+      password:String(message.password), submitted:!!message.submitted,
+      pendingId:message.pendingId || crypto.randomUUID(),
+      vaultId:message.vaultId || "", createdAt:now,
+      // Only a confirmed submission in the Google account flow waits for an explicit decision.
+      expiresAt:message.submitted && !message.inferred && url.origin === "https://accounts.google.com"
+        ? null : now + PENDING_SAVE_TTL_MS,
     };
-    if (candidate.password) {
-      tabPendingSaves.set(tabId, candidate);
-      await chrome.storage.session.set({pendingSave:candidate});
-    }
+    entries[tabId] = candidate;
+    await storePending(entries);
     return {ok:true, candidate};
   }
-  const pending = tabPendingSaves.get(tabId) || (await chrome.storage.session.get("pendingSave")).pendingSave;
-  if (!pending || pending.tabId !== tabId || !(pending.expiresAt > Date.now()) ||
-      new URL(pending.url).origin !== origin) return {pending:null};
-  if (message.cmd === "choose-save-vault") {
-    pending.vaultId = message.vaultId;
-    tabPendingSaves.set(tabId, pending);
-    await chrome.storage.session.set({pendingSave:pending});
+  if (!pending || pending.tabId !== tabId || (message.pendingId && message.pendingId !== pending.pendingId)) {
+    return {pending:null};
+  }
+  if (pending.expiresAt !== null && !(pending.expiresAt > Date.now())) {
+    await forgetPending(tabId, pending.pendingId);
+    return {pending:null};
+  }
+  const origin = new URL(pending.url).origin;
+  const redirected = origin !== page.origin;
+  if (redirected && (!pending.submitted || !googlePasswordContinuation(origin, page))) return {pending:null};
+  if (message.cmd === "clear-pending-save") {
+    if (message.pendingId || !pending.pendingId) await forgetPending(tabId, message.pendingId);
     return {ok:true};
+  }
+  if (page.origin !== new URL(sender.tab.url).origin) return {pending:null};
+  if (message.cmd === "choose-save-vault") {
+    if (pending.pendingId !== message.pendingId) return {ok:false};
+    pending.vaultId = message.vaultId;
+    await storePending(entries);
+    return {ok:true};
+  }
+  if (redirected && !resolveInWorker) {
+    if (!message.forPrompt) return {pending:null};
+    const {pendingId, title, submitted, username, vaultId, expiresAt} = pending;
+    return {pending:{pendingId, title, submitted, username, vaultId, expiresAt, url:origin, redirected:true}};
   }
   return {pending};
 }
@@ -1603,7 +1655,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!tab?.active || sender.frameId !== 0 || !chrome.action.openPopup) return false;
       const window = await chrome.windows.get(tab.windowId);
       const [current] = await chrome.tabs.query({active:true, windowId:tab.windowId});
-      if (!window.focused || current?.id !== tab.id || await evaluateBrowserAutoLock()) return false;
+      if (!window.focused || current?.id !== tab.id || current.url !== sender.url ||
+          (current.pendingUrl && current.pendingUrl !== sender.url) || await evaluateBrowserAutoLock()) return false;
       // Do not focus another window or create a detached popup.
       await chrome.action.openPopup({windowId:tab.windowId});
       return true;
@@ -1613,7 +1666,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (["save-candidate", "get-pending-save", "clear-pending-save", "choose-save-vault"].includes(message.cmd)) {
     // Preserve click -> submit -> pagehide order even if the lock check is asynchronous.
-    pendingQueue = pendingQueue.then(() => pendingForTab(message, sender)).then(
+    queuePending(() => pendingForTab(message, sender)).then(
       sendResponse, () => sendResponse({ok:false}),
     ).catch(() => {});
     return true;
@@ -2120,6 +2173,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       Date.now() < resumePasswordUntil;
     if (resumePassword) resumePasswordUntil = 0;
 
+    // A redirected page only receives a reference. Resolve its secret here, even for
+    // duplicate detection. No password is sent to the security check or inbox document.
+    let continuation;
+    if (message.continuationId && ["matches", "save"].includes(message.cmd)) {
+      const resolved = await queuePending(() => pendingForTab({
+        cmd:"get-pending-save", pendingId:message.continuationId,
+      }, sender, true));
+      continuation = resolved.pending;
+      if (!continuation?.submitted || new URL(continuation.url).origin !== message.url ||
+          !googlePasswordContinuation(message.url, new URL(sender.url))) {
+        sendResponse({ok:false});
+        return;
+      }
+    }
     const command = {
       id: Date.now(),
       cmd: message.cmd,
@@ -2133,7 +2200,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       kind: message.kind,
       title: message.title,
       username: message.username,
-      password: message.password,
+      password: message.cmd === "save" && continuation ? continuation.password : message.password,
       totp_uri: message.totpUri,
       clear_totp: message.clearTotp,
       recovery_codes: message.recoveryCodes,
@@ -2222,7 +2289,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       let merged = response.matches;
       const frameUrl = message.url || "";
       const tabUrl = sender.tab?.url || "";
-      if (tabUrl && frameUrl && !LocalVaultDetect.localProject(tabUrl) && !LocalVaultDetect.localProject(frameUrl) &&
+      if (!continuation && tabUrl && frameUrl && !LocalVaultDetect.localProject(tabUrl) && !LocalVaultDetect.localProject(frameUrl) &&
           baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
         const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl }, backgroundMatch);
         if (discardStaleMatches()) return;
@@ -2250,11 +2317,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         item?.kind === "login" && String(item.username || "").trim().toLowerCase() === candidate &&
         !LocalVaultDetect.isLoginSuggestion(item));
       let saveCheck;
-      if (message.saveCheckPassword && !excludedLoginExists && !response.accounts_opening &&
+      const checkPassword = continuation?.password || message.saveCheckPassword;
+      if (checkPassword && !excludedLoginExists && !response.accounts_opening &&
           !response.locked && !response.browser_locked && response.ok !== false &&
           /^https?:\/\//i.test(frameUrl) && sender.tab?.url && sender.origin && sender.origin !== "null" &&
-          sender.origin === new URL(sender.tab.url).origin && sender.origin === new URL(frameUrl).origin) {
-        saveCheck = await compareSavedLogin(matches, candidate, message.saveCheckPassword, current);
+          sender.origin === new URL(sender.tab.url).origin && (continuation || sender.origin === new URL(frameUrl).origin)) {
+        saveCheck = await compareSavedLogin(matches, candidate, checkPassword, current);
       }
       if (!discardStaleMatches()) sendResponse({ ...response, matches, excludedLoginExists, saveCheck });
       return;
@@ -2265,6 +2333,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       response.ok !== false &&
       (response.item_id || message.itemId)
     ) {
+      if (sender.tab?.id && message.savePendingId) {
+        await queuePending(() => forgetPending(sender.tab.id, message.savePendingId));
+      }
       const savedId = response.item_id || message.itemId;
       const savedUrl = message.url || (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.url : "") || "";
       const savedTabId = (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.id : null) || message.tabId || null;

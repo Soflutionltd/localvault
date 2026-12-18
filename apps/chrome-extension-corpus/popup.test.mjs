@@ -49,7 +49,22 @@ before(async () => {
     });\n`
     + readFileSync(file('popup-boot.js'), 'utf8'));
   writeFileSync(file('control.html'), '<!doctype html><title>Test</title>');
-  writeFileSync(file('background.js'), readFileSync(file('background.js'), 'utf8') + `
+  writeFileSync(file('background.js'), readFileSync(file('background.js'), 'utf8')
+    // Simulate browser-provided navigation metadata in the isolated test extension only.
+    .replace('chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {', header => header + `
+      const testURL = sender.tab && ({
+        '?lv-start':'https://accounts.google.com/update',
+        '?lv-check':'https://myaccount.google.com/u/3/security-checkup/1',
+        '?lv-other':'https://myaccount.google.com.example.org/u/3/security-checkup/1',
+        '?lv-mail':'https://mail.google.com/mail/u/3/',
+      })[new URL(sender.url).search];
+      if (testURL && message.cmd !== 'open-save-popup') {
+        sender = {...sender, url:testURL, origin:new URL(testURL).origin, tab:{...sender.tab,url:testURL}};
+        if (message.cmd === 'save-candidate' || (message.cmd === 'matches' && !message.continuationId)) {
+          message.url = testURL;
+        }
+      }
+    `) + `
     // Keep the worker's real queue, port lifetime and timers in the test.
     // The test manifest has no nativeMessaging permission.
     chrome.runtime.connectNative = () => {
@@ -87,7 +102,7 @@ before(async () => {
           return {ok:true, identities:fixture.profiles || [], cards:[], ...fixture.profileStatus};
         }
         if (command.cmd === "save") {
-          await chrome.storage.session.set({savedTest:{vault:command.vault_id,password:command.password}});
+          await chrome.storage.session.set({savedItem:command.item_id || null, savedOrigin:command.url, savedTest:{vault:command.vault_id,password:command.password}});
           return {ok:true};
         }
         // An older host may ignore request filters. Never return an unrelated suggestion.
@@ -162,6 +177,10 @@ before(async () => {
     .replace('ext.i18n?.getUILanguage?.()', '(location.search === "?quick-fr" ? "fr-FR" : ext.i18n?.getUILanguage?.())')
     .replace(hook, hook + `
     globalThis.fieldMenu = {
+      hasRedactedOffer() {
+        const candidate = saveOffer?.model.candidate;
+        return !!candidate?.redirected && !candidate.password && candidate.url === 'https://accounts.google.com';
+      },
       moreEmails() { showEmailPicker(); },
       hasMoreEmails() { return !!popupShadow.querySelector("[data-lv-emails]"); },
       filterEmails(query) {
@@ -1631,7 +1650,7 @@ test('identity and login fill the email confirmation, never a separate contact',
   }
 });
 
-async function withSavePopup(testBody) {
+async function withSavePopup(testBody, initial = '22-admin-icon.html') {
   const fixture = {
     accounts: [{id:'one',name:'Demo',unlocked:true},{id:'two',name:'Studio',unlocked:true}],
     vaults: [
@@ -1645,7 +1664,7 @@ async function withSavePopup(testBody) {
   await popup('view.close()');
   await control.evaluate('return chrome.storage.session.clear()');
   await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
-  const page = await session.open('22-admin-icon.html');
+  const page = await session.open(initial);
   const run = code => page.inExtension('LocalVault', code, 8000);
   const root = 'view.document.querySelector("#save-view")?.shadowRoot';
   const trigger = root + '.querySelector("button[aria-haspopup]")';
@@ -1684,6 +1703,127 @@ async function expectPendingSave(expected) {
   }
   assert.fail(expected ? 'Submission not captured' : 'Unexpected pending save');
 }
+
+test('Google password save isolates tabs, frames, requests and stale dismissals', async () => {
+  const source = readFileSync(new URL('../chrome-extension/background.js', import.meta.url), 'utf8');
+  const storage = {};
+  const session = {
+    get: async () => structuredClone(storage),
+    set: async entries => Object.assign(storage, structuredClone(entries)),
+    remove: async key => { delete storage[key]; },
+  };
+  let locked = false;
+  const worker = {URL, chrome:{storage:{session},runtime:{getURL:name => 'chrome-extension://test/' + name}},
+    evaluateBrowserAutoLock:async () => locked, tabDraftUsernames:new Map(),
+    baseHost:url => new URL(url).hostname, PENDING_SAVE_TTL_MS:180000};
+  runInNewContext(source.slice(source.indexOf('let pendingQueue ='), source.indexOf('// Card values never travel')), worker);
+  const sender = (id, url) => ({url, origin:new URL(url).origin, frameId:0, tab:{id,url}});
+  const start = sender(1, 'https://accounts.google.com/password');
+  const check = sender(1, 'https://myaccount.google.com/security-checkup');
+  const request = {cmd:'get-pending-save',forPrompt:true};
+  const submission = {cmd:'save-candidate', password:'Test-Entry', submitted:true, pendingId:'first'};
+  await worker.pendingForTab(submission, start);
+  for (const blocked of [sender(2, check.url), {...check,frameId:2}, sender(1, 'http://myaccount.google.com/security'),
+    sender(1, 'https://myaccount.google.com/settings'), {...check,tab:start.tab}]) {
+    assert.equal((await worker.pendingForTab(request, blocked)).pending, null);
+  }
+  assert.equal((await worker.pendingForTab({cmd:'get-pending-save'},check)).pending,null);
+  await worker.pendingForTab({...submission,pendingId:'next'},start);
+  await worker.pendingForTab({cmd:'clear-pending-save',pendingId:'first'},check);
+  const {pending} = await worker.pendingForTab(request,check);
+  assert.equal(pending.pendingId,'next');
+  assert.equal('password' in pending,false);
+  locked = true;
+  assert.equal((await worker.pendingForTab(request,check)).pending,null);
+  locked = false;
+  await worker.pendingForTab({...submission,inferred:true},start);
+  assert.ok((await worker.pendingForTab(request,check)).pending.expiresAt > 0);
+  await worker.pendingForTab(submission,sender(2,'https://example.org/signin'));
+  await worker.forgetPending(1);
+  assert.equal((await worker.pendingForTab(request,check)).pending,null);
+  assert.ok(storage.pendingSave[2].expiresAt > 0);
+});
+
+test('Google password save follows security check and mail without giving either document the secret', async () => {
+  await withSavePopup(async ({run, trigger, click, saved}) => {
+    await submitTestLogin(run);
+    await expectPendingSave(true);
+    await control.evaluate(`return chrome.storage.session.get('pendingSave').then(({pendingSave}) => {
+      const entry = Object.values(pendingSave)[0];
+      if (entry.expiresAt !== null) throw new Error('Pending submission would expire');
+      entry.vaultId = 'b';
+      return chrome.storage.session.set({pendingSave});
+    })`);
+    await run("setTimeout(() => location.replace('?lv-check'), 10)");
+    await until(trigger);
+    assert.equal(await run('return fieldMenu.hasRedactedOffer()'), true);
+    assert.match(await popup(trigger+'.textContent'), /Studio/);
+    await popup('view.close()');
+    await wait(180);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'), true);
+    await run("setTimeout(() => location.replace('?lv-mail'), 10)");
+    await until(trigger);
+    assert.equal(await run('return fieldMenu.hasRedactedOffer()'), true);
+    await click('Enregistrer');
+    await expectPendingSave(false);
+    assert.deepEqual(await saved(), {vault:'b',password:'Test-Entry'});
+    assert.equal(await control.evaluate("return chrome.storage.session.get('savedOrigin').then(s=>s.savedOrigin)"),
+      'https://accounts.google.com');
+  }, '22-admin-icon.html?lv-start');
+});
+
+test('Google password save restores an already visible update and keeps the selected account', async () => {
+  await withSavePopup(async ({run, root, click, saved, fixture}) => {
+    await setupLoginHistory(fixture, [{password:'Outdated'}, {password:'Test-Entry',username:'other@example.org'}]);
+    await submitTestLogin(run);
+    await until(root + '?.textContent.includes("Mettre à jour")');
+    await run("setTimeout(() => location.replace('?lv-check'), 10)");
+    for (let attempt=0; attempt<80; attempt++) {
+      await wait(40);
+      if (await run('return fieldMenu.hasRedactedOffer()').catch(() => false)) break;
+    }
+    assert.equal(await run('return fieldMenu.hasRedactedOffer()'), true);
+    await until(root + '?.textContent.includes("Mettre à jour")');
+    await click('Mettre à jour');
+    await expectPendingSave(false);
+    assert.deepEqual(await saved(), {vault:'p',password:'Test-Entry'});
+    assert.equal(await control.evaluate("return chrome.storage.session.get('savedItem').then(s=>s.savedItem)"), 'login-0');
+  }, '22-admin-icon.html?lv-start');
+});
+
+test('Google password save keeps the draft timeout when leaving without submitting', async () => {
+  await withSavePopup(async ({run, trigger}) => {
+    await run("fieldMenu.generate('Draft-Only')");
+    await until(trigger);
+    await run("setTimeout(() => location.replace('?lv-other'), 10)");
+    await wait(550);
+    const limited = await control.evaluate(`return chrome.storage.session.get('pendingSave').then(({pendingSave}) => {
+      const entry = Object.values(pendingSave)[0];
+      return entry.submitted && entry.expiresAt > Date.now();
+    })`);
+    assert.equal(limited, true);
+  }, '22-admin-icon.html?lv-start');
+});
+
+test('Google password save excludes lookalikes and stays dismissed on the next page', async () => {
+  await withSavePopup(async ({run, trigger, click}) => {
+    await submitTestLogin(run);
+    await expectPendingSave(true);
+    await run("setTimeout(() => location.replace('?lv-other'), 10)");
+    await wait(750);
+    assert.equal(await popup('true'), null);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
+    await expectPendingSave(true);
+    await run("setTimeout(() => location.replace('?lv-check'), 10)");
+    await until(trigger);
+    await click('×');
+    await expectPendingSave(false);
+    await run("setTimeout(() => location.replace('?lv-mail'), 10)");
+    await wait(700);
+    assert.equal(await popup('true'), null);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
+  }, '22-admin-icon.html?lv-start');
+});
 
 test('save popup discards rejected submissions after navigation', async () => {
   await withSavePopup(async ({run}) => {
