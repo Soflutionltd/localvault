@@ -454,12 +454,26 @@ function isForeignFrame(rulesText = "") {
       /^(sign in|log in|login|connexion|se connecter)$/i.test((button.value || button.textContent || "").trim()));
   }
 
+  // Context can scroll above the viewport. It is never a fill target.
+  function renderedContext(element) {
+    if (element.closest('[aria-hidden="true"], [hidden], [inert]')) return false;
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return rect.width >= 4 && rect.height >= 4 && style.visibility === "visible" && Number(style.opacity) > 0.05;
+  }
+
   // Registration headings are often outside the form. Require a separate email, handle
   // and password owned by this form before using a nearby heading or a public handle hint.
   function isRegistrationWithHandle(target, controls) {
     const form = credentialForm(target);
     if (!form) return false;
     const owned = (controls || collectFormControls(form)).filter(c => credentialForm(c.element) === form);
+    // Scrolling can hide the email and username above the password field.
+    for (const input of form.querySelectorAll("input")) {
+      if (input.getBoundingClientRect().bottom > 0 || !renderedContext(input) ||
+          input.matches(":disabled, [readonly]") || credentialForm(input) !== form) continue;
+      owned.push(describeElement(input));
+    }
     const { identity, login } = detect.pickStructuredFields(owned);
     if (!identity.email || !identity.username || !login.password) return false;
     if (owned.some(c => c.autocomplete?.split(/\s+/).includes("current-password"))) return false;
@@ -475,7 +489,7 @@ function isForeignFrame(rulesText = "") {
         const selector = "h1, h2, [role=heading]";
         const headings = prev.matches(selector) ? [prev] : prev.querySelectorAll(selector);
         for (const heading of Array.from(headings).reverse()) {
-          if (!heading.closest("nav, aside, footer") && isElementVisible(heading)) return signup(heading.innerText);
+          if (!heading.closest("nav, aside, footer") && renderedContext(heading)) return signup(heading.innerText);
         }
       }
       if (node.matches("main, [role=main], dialog, [role=dialog]")) break;

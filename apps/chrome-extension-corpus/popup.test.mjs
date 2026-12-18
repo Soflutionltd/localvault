@@ -2083,6 +2083,8 @@ test('a nested French signup heading offers both password choices despite a sign
       '<label>Mot de passe<input name="password" type="password"></label>' +
       '<p>12 à 26 caractères</p><p>Un caractère spécial (!@#$%&*)</p>' +
       '<button>Continuer</button></form></section></main>';
+      document.querySelector('[name=username]').parentElement.style.cssText = "display:block;height:140vh";
+      document.querySelector('input[type=password]').scrollIntoView();
       document.querySelector('input[type=password]').focus();`);
     for (let i=0;i<60 && !/Camille/.test(await run('return fieldMenu.text()'));i++) await wait(25);
     assert.match(await run('return fieldMenu.text()'), /Générer un mot de passe fort.*Utiliser le mot de passe habituel.*Camille/);
