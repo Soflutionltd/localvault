@@ -7,7 +7,7 @@
     "test": "rocketwright test corpus.test.mjs popup.test.mjs && node payment.test.mjs"
   },
   "devDependencies": {
-    "playwright-core": "1.65.2",
+    "playwright-core": "1.66.1",
     "rocketwright": "github:Soflutionltd/rocketwright#2d489f1"
   }
 }
