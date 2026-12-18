@@ -2137,6 +2137,43 @@ test('new password refreshes incomplete identity suggestions on a single-field r
   }, true);
 });
 
+test('new password retries an empty first response without reading the identity secret', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    const profiles = fixture.profiles;
+    fixture.profiles = [];
+    await set();
+    assert.match(await openNew(), /Générer un mot de passe fort.*Rechercher le mot de passe habituel/);
+    fixture.profiles = profiles;
+    await set();
+    for (let attempt = 0; attempt < 50 && !/Camille/.test(await run('return fieldMenu.text()')); attempt++) {
+      await wait(40);
+    }
+    assert.match(await run('return fieldMenu.text()'), /Utiliser le mot de passe habituel.*Camille/);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get('profileRead')"), {});
+    assert.deepEqual(await values(), ['']);
+  }, true);
+});
+
+test('new password lets the user recheck after unlocking without filling automatically', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    const profiles = fixture.profiles;
+    fixture.profiles = [];
+    fixture.profileStatus = {has_locked_accounts:true};
+    await set();
+    assert.match(await openNew(), /Rechercher le mot de passe habituel.*Déverrouillez/);
+    fixture.profiles = profiles;
+    fixture.profileStatus = {};
+    await set();
+    await run('fieldMenu.pickPassword(1)');
+    for (let attempt = 0; attempt < 20 && !/Camille/.test(await run('return fieldMenu.text()')); attempt++) {
+      await wait(25);
+    }
+    assert.match(await run('return fieldMenu.text()'), /Utiliser le mot de passe habituel.*Camille/);
+    assert.deepEqual(await values(), ['']);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get('profileRead')"), {});
+  }, true);
+});
+
 test('new password never reopens after choosing the generator while accounts open', async () => {
   await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
     fixture.opening = true;

@@ -935,6 +935,14 @@ function isForeignFrame(rulesText = "") {
   };
   const quickLabel = key => quickText[key][Math.max(0, cardLocale)];
   const usualPasswordText = {
+    check: [
+      "Check for a usual password",
+      "Rechercher le mot de passe habituel",
+      "Buscar la contraseña habitual",
+      "Cerca la password abituale",
+      "Nach gewohntem Passwort suchen",
+      "Procurar a palavra-passe habitual",
+    ][Math.max(0, cardLocale)],
     setup: [
       "Set a usual password in a LocalVault identity to use it here.",
       "Renseignez « Mot de passe habituel » dans une identité LocalVault pour l’utiliser ici.",
@@ -1179,20 +1187,26 @@ function isForeignFrame(rulesText = "") {
           const unavailable = failed || response.profiles_unavailable || response.accounts_opening ||
             profiles.some(profile => typeof profile.has_usual_password !== "boolean");
           const selected = suggestions[activeIndex];
+          const reason = opening ? accountText.opening : unavailable ? usualPasswordText.unavailable
+            : response.has_locked_accounts ? usualPasswordText.locked : usualPasswordText.setup;
           suggestions = [
             { _type: "generate", title: "Générer un mot de passe fort", subtitle: "20 caractères" },
             ...usual,
           ];
-          activeIndex = selected?._type === "usual-password" ? Math.max(0, suggestions.findIndex(entry =>
-            entry.id === selected.id && entry.vault_id === selected.vault_id)) : 0;
-          suggestionsError = opening ? accountText.opening : usual.length ? ""
-            : unavailable ? usualPasswordText.unavailable
-            : response.has_locked_accounts ? usualPasswordText.locked : usualPasswordText.setup;
+          if (!usual.length) {
+            suggestions.push({ _type: "check-usual", title: usualPasswordText.check, subtitle: reason });
+          }
+          activeIndex = Math.max(0, suggestions.findIndex(entry => entry._type === selected?._type &&
+            entry.id === selected.id && entry.vault_id === selected.vault_id));
+          suggestionsError = opening && usual.length ? accountText.opening : "";
           if (popupViewMode === "list") {
             placePopup(target);
             paintPopup();
           }
-          if (opening) setTimeout(() => loadPasswords(attempt + 1), 500);
+          // An account can become available after an initially empty metadata response.
+          if (opening || (!usual.length && attempt < 3)) {
+            setTimeout(() => loadPasswords(attempt + 1), opening ? 500 : 600 * (attempt + 1));
+          }
         });
       };
       loadPasswords(0);
@@ -2150,7 +2164,7 @@ function isForeignFrame(rulesText = "") {
         "position:relative;width:32px;height:32px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;";
 
       let inner;
-      if (entry._type === "generate" || entry._type === "usual-password") {
+      if (entry._type === "generate" || entry._type === "usual-password" || entry._type === "check-usual") {
         const generate = entry._type === "generate";
         inner = document.createElement("div");
         inner.style.cssText = "width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:#fff";
@@ -2265,6 +2279,7 @@ function isForeignFrame(rulesText = "") {
           : entry.subtitle || (entry._type === "card" ? entry.brand || "Carte" : "Identité");
       detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.88)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
 
+      if (entry._type === "check-usual") detail.style.whiteSpace = "normal";
       meta.append(title);
       if (badge) {
         meta.append(detail);
@@ -2415,12 +2430,22 @@ function isForeignFrame(rulesText = "") {
     if (entry._type === "email") return chooseEmail(entry.title);
     if (emailPicker) return;
     if (entry._type === "generate") return fillGeneratedPassword();
+    if (entry._type === "check-usual") {
+      if (!foreign && newPasswordMenu && !hostStatus.browser_autofill_only) {
+        openSuggestionsForField(currentField, {forceOpen:true, userAsked:true});
+      }
+      return;
+    }
     if (entry._type === "usual-password") {
       const field = currentField;
+      const previousValue = field.value;
+      const url = location.href;
       if (foreign || hostStatus.browser_autofill_only || !newPasswordMenu) return;
       closePopup();
+      const generation = suggestionGeneration;
       sendRuntimeMessage({cmd: "reveal", itemId: entry.id}, item => {
-        if (!item || item.ok === false || item.kind !== "identity" || item.vault_id !== entry.vault_id ||
+        if (generation !== suggestionGeneration || field.value !== previousValue || location.href !== url ||
+            !prefs.desktopIntegration || !item || item.ok === false || item.kind !== "identity" || item.vault_id !== entry.vault_id ||
             currentField !== field || !field.isConnected || !isFieldVisible(field) || pageExcluded ||
             hostStatus.browser_autofill_only || !isNewPasswordContext(field, getFieldContext(field).detailedKind)) return;
         const {password} = detect.parseIdentityRecord(item);
