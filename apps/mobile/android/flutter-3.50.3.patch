@@ -27,8 +27,8 @@
 +                        pluginNdksMap[name] = ndkVersion
                      }
                  }
---- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerDelegate.kt
-+++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerDelegate.kt
+--- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.1/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerDelegate.kt
++++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.1/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerDelegate.kt
 @@ -80,5 +80,5 @@
          CoroutineScope(Dispatchers.IO).launch {
              try {
@@ -36,8 +36,8 @@
 +                val savedUri = FileUtils.writeBytesData(context = activity, uri, bytes)
                  val renamedUri = maybeRenameGenericMimeDuplicate(
                      context = activity,
---- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerPlugin.kt
-+++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerPlugin.kt
+--- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.1/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerPlugin.kt
++++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.1/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FilePickerPlugin.kt
 @@ -165,7 +165,7 @@
              "save" -> {
                  val type = resolveType(arguments?.get("fileType") as String)
@@ -65,8 +65,8 @@
 +                    getMimeTypes((arguments?.get("allowedExtensions") as List<*>?)?.mapTo(ArrayList()) { it as String })
                  val androidSafOptions = arguments?.get("androidSafOptions") as? java.util.HashMap<*, *>
                  delegate?.startFileExplorer(
---- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FileUtils.kt
-+++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.0/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FileUtils.kt
+--- a/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.1/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FileUtils.kt
++++ b/tmp/localvault-pub-cache/hosted/pub.dev/android_file_picker-2.4.1/android/src/main/kotlin/com/mr/flutter/plugin/filepicker/FileUtils.kt
 @@ -619,9 +619,13 @@
      }
 
