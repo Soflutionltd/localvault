@@ -403,3 +403,63 @@ Remove	Retirer	Quitar	Rimuovi	Entfernen	Remover
 Passkeys cannot be removed from this vault.	Impossible de retirer les clés d’accès de ce coffre.	No se pueden quitar las claves de acceso de esta bóveda.	Impossibile rimuovere le chiavi di accesso da questa cassaforte.	Aus diesem Tresor können keine Passkeys entfernt werden.	Não é possível remover chaves de acesso deste cofre.
 Saved in LocalVault	Enregistrée dans LocalVault	Guardada en LocalVault	Salvata in LocalVault	In LocalVault gespeichert	Guardada no LocalVault
 Could not remove the passkey.	Impossible de retirer la clé d’accès.	No se pudo quitar la clave de acceso.	Impossibile rimuovere la chiave di accesso.	Der Passkey konnte nicht entfernt werden.	Não foi possível remover a chave de acesso.
+Action name	Nom de l’action	Nombre de la acción	Nome azione	Aktionsname	Nome da ação
+Add	Ajouter	Añadir	Aggiungi	Hinzufügen	Adicionar
+Add action	Ajouter une action	Añadir acción	Aggiungi azione	Aktion hinzufügen	Adicionar ação
+Add an exception for an agent or project	Ajouter une exception pour un agent ou un projet	Añadir excepción para un agente o proyecto	Aggiungi eccezione per agente o progetto	Ausnahme für Agent oder Projekt hinzufügen	Adicionar exceção para agente ou projeto
+Agent name	Nom de l’agent	Nombre del agente	Nome agente	Agentenname	Nome do agente
+Agent permissions	Permissions des agents	Permisos de agentes	Permessi degli agenti	Agentenrechte	Permissões de agentes
+Agent profile	Profil d’agent	Perfil de agente	Profilo agente	Agentenprofil	Perfil de agente
+Agents	Agents	Agentes	Agenti	Agenten	Agentes
+All projects	Tous les projets	Todos los proyectos	Tutti i progetti	Alle Projekte	Todos os projetos
+All verified agents	Tous les agents vérifiés	Todos los agentes verificados	Tutti gli agenti verificati	Alle verifizierten Agenten	Todos os agentes verificados
+Allowed actions	Actions autorisées	Acciones permitidas	Azioni consentite	Erlaubte Aktionen	Ações permitidas
+Always allow	Toujours autoriser	Permitir siempre	Consenti sempre	Immer erlauben	Permitir sempre
+Approve agent	Autoriser l’agent	Aprobar agente	Approva agente	Agent zulassen	Aprovar agente
+Ask	Demander	Preguntar	Chiedi	Nachfragen	Perguntar
+Bearer token	Jeton d’accès Bearer	Token de acceso Bearer	Token di accesso Bearer	Bearer-Token	Token de acesso Bearer
+Blocked for agents	Interdit aux agents	Bloqueado para agentes	Vietato agli agenti	Für Agenten gesperrt	Bloqueado para agentes
+Check the names, HTTPS endpoint and key.	Vérifiez les noms, l’adresse HTTPS et la clé.	Comprueba los nombres, la URL HTTPS y la clave.	Verifica nomi, indirizzo HTTPS e chiave.	Namen, HTTPS-Adresse und Schlüssel prüfen.	Verifique os nomes, o endereço HTTPS e a chave.
+Compare	Comparer	Comparar	Confronta	Vergleichen	Comparar
+Denied	Refusé	Denegado	Negato	Abgelehnt	Recusado
+Deploy preview	Déployer la préversion	Desplegar versión previa	Distribuisci anteprima	Vorschau bereitstellen	Publicar prévia
+Development	Développement	Desarrollo	Sviluppo	Entwicklung	Desenvolvimento
+Each project uses its own keys. Agents only receive the outcome.	Chaque projet utilise ses propres clés. Les agents reçoivent uniquement le résultat.	Cada proyecto usa sus propias claves. Los agentes solo reciben el resultado.	Ogni progetto usa le proprie chiavi. Gli agenti ricevono solo l’esito.	Jedes Projekt nutzt eigene Schlüssel. Agenten erhalten nur das Ergebnis.	Cada projeto usa suas próprias chaves. Os agentes só recebem o resultado.
+Exceptions	Exceptions	Excepciones	Eccezioni	Ausnahmen	Exceções
+Failed	Échec	Error	Non riuscita	Fehlgeschlagen	Falha
+For separate permissions, use one isolated connector per agent.	Pour des droits distincts, utilisez une connexion isolée par agent.	Usa una conexión aislada por agente para separar permisos.	Usa una connessione isolata per agente per separare i permessi.	Für getrennte Rechte eine isolierte Verbindung pro Agent verwenden.	Use uma conexão isolada por agente para separar permissões.
+HTTPS endpoint	Adresse HTTPS	Dirección HTTPS	Indirizzo HTTPS	HTTPS-Adresse	Endereço HTTPS
+Inherit	Hériter	Heredar	Eredita	Standardregel übernehmen	Herdar
+Local to this Mac. Bind a key to a fixed HTTPS POST request. Only the success status is returned.	Sur ce Mac uniquement. Associez une clé à une requête HTTPS POST fixe. L’agent reçoit un succès ou un échec.	Solo en este Mac. Asocia una clave a una solicitud HTTPS POST fija. Solo se indica si tuvo éxito.	Solo su questo Mac. Associa una chiave a una richiesta HTTPS POST fissa. Si riceve solo l’esito.	Nur auf diesem Mac. Schlüssel mit einer festen HTTPS-POST-Anfrage verbinden. Nur der Erfolg wird gemeldet.	Apenas neste Mac. Associe uma chave a uma solicitação HTTPS POST fixa. Só é informado se houve sucesso.
+Manage agents	Gérer les agents	Gestionar agentes	Gestisci agenti	Agenten verwalten	Gerenciar agentes
+Missing variables	Variables manquantes	Variables faltantes	Variabili mancanti	Fehlende Variablen	Variáveis ausentes
+No activity yet	Aucune activité pour le moment	Aún no hay actividad	Nessuna attività	Noch keine Aktivität	Ainda sem atividade
+No project actions configured.	Aucune action configurée.	Sin acciones configuradas.	Nessuna azione configurata.	Keine Aktionen eingerichtet.	Nenhuma ação configurada.
+None	Aucune	Ninguna	Nessuna	Keine	Nenhuma
+One key per project action. Saving replaces the binding. One-time keys expire after two minutes or on lock.	Une clé par action et par projet. Enregistrer remplace la clé associée. Une clé à usage unique expire après deux minutes ou au verrouillage.	Una clave por acción y proyecto. Guardar sustituye la clave. Las de un solo uso caducan en dos minutos o al bloquear.	Una chiave per azione e progetto. Il salvataggio sostituisce la chiave. Le chiavi monouso scadono dopo due minuti o al blocco.	Ein Schlüssel je Projektaktion. Speichern ersetzt die Zuordnung. Einmalschlüssel verfallen nach zwei Minuten oder beim Sperren.	Uma chave por ação e projeto. Salvar substitui a chave. Chaves de uso único expiram em dois minutos ou ao bloquear.
+Preproduction	Préproduction	Preproducción	Preproduzione	Vorproduktion	Pré-produção
+Production	Production	Producción	Produzione	Produktion	Produção
+Project	Projet	Proyecto	Progetto	Projekt	Projeto
+Project history or settings could not be verified	Impossible de vérifier l’historique ou les réglages du projet	No se pudo verificar el historial o la configuración	Impossibile verificare cronologia o impostazioni	Verlauf oder Einstellungen nicht verifizierbar	Não foi possível verificar o histórico ou as configurações
+Project settings changed. Refresh and retry.	Les réglages ont changé. Actualisez puis réessayez.	La configuración cambió. Actualiza e inténtalo de nuevo.	Impostazioni cambiate. Aggiorna e riprova.	Einstellungen geändert. Aktualisieren und erneut versuchen.	Configurações alteradas. Atualize e tente novamente.
+Projects	Projets	Proyectos	Progetti	Projekte	Projetos
+Publish to production	Mettre en ligne	Publicar en producción	Pubblica in produzione	Produktiv veröffentlichen	Publicar em produção
+Read or copy keys	Lire ou copier les clés	Leer o copiar claves	Leggere o copiare le chiavi	Schlüssel lesen oder kopieren	Ler ou copiar chaves
+Request project actions from the connector, then refresh. A shared bridge counts as one agent.	Demandez la liste des actions depuis le connecteur, puis actualisez. Une connexion partagée compte pour un seul agent.	Solicita las acciones desde el conector y actualiza. Una conexión compartida cuenta como un agente.	Richiedi le azioni dal connettore e aggiorna. Una connessione condivisa conta come un agente.	Aktionen über den Konnektor anfordern und aktualisieren. Eine gemeinsame Verbindung zählt als ein Agent.	Solicite as ações pelo conector e atualize. Uma conexão compartilhada conta como um agente.
+Revoke	Révoquer	Revocar	Revoca	Widerrufen	Revogar
+Rules apply to current and future projects in this vault.	Ces règles s’appliquent aux projets actuels et futurs de ce coffre.	Estas reglas se aplican a los proyectos actuales y futuros de esta bóveda.	Le regole valgono per i progetti attuali e futuri di questa cassaforte.	Regeln gelten für bestehende und künftige Projekte in diesem Tresor.	As regras valem para projetos atuais e futuros deste cofre.
+Run tests	Lancer les tests	Ejecutar pruebas	Esegui test	Tests starten	Executar testes
+Saved	Enregistré	Guardado	Salvato	Gespeichert	Salvo
+Select an agent above or a project below, then change an action.	Choisissez un agent ci-dessus ou un projet ci-dessous, puis modifiez une action.	Elige un agente arriba o un proyecto abajo y cambia una acción.	Seleziona un agente sopra o un progetto sotto e modifica un’azione.	Oben Agent oder unten Projekt auswählen, dann Aktion ändern.	Escolha um agente acima ou um projeto abaixo e altere uma ação.
+Settings updated	Réglages mis à jour	Configuración actualizada	Impostazioni aggiornate	Einstellungen aktualisiert	Configurações atualizadas
+Shared bridge	Connexion partagée	Conexión compartida	Connessione condivisa	Gemeinsame Verbindung	Conexão compartilhada
+Started	Démarré	Iniciado	Avviato	Gestartet	Iniciado
+Succeeded	Réussite	Completado	Riuscito	Erfolgreich	Concluído
+Unable to open or update this vault. Check access and authentication.	Impossible d’ouvrir ou de modifier ce coffre. Vérifiez les accès et l’authentification.	No se puede abrir o modificar la bóveda. Comprueba el acceso y la autenticación.	Impossibile aprire o modificare la cassaforte. Verifica accesso e autenticazione.	Tresor nicht verfügbar. Zugriff und Authentifizierung prüfen.	Não foi possível abrir ou alterar o cofre. Verifique o acesso e a autenticação.
+Unlock a vault to continue.	Déverrouillez un coffre pour continuer.	Desbloquea una bóveda para continuar.	Sblocca una cassaforte per continuare.	Zum Fortfahren Tresor entsperren.	Desbloqueie um cofre para continuar.
+Use once	Utiliser une fois	Usar una vez	Usa una volta	Einmal verwenden	Usar uma vez
+Value hidden	Valeur masquée	Valor oculto	Valore nascosto	Wert verborgen	Valor oculto
+Variable name	Nom de la variable	Nombre de variable	Nome variabile	Variablenname	Nome da variável
+Copy vault ID	Copier l’identifiant du coffre	Copiar ID de bóveda	Copia ID cassaforte	Tresor-ID kopieren	Copiar ID do cofre
+Vault ID copied	Identifiant du coffre copié	ID de bóveda copiado	ID cassaforte copiato	Tresor-ID kopiert	ID do cofre copiado
+No verified agent yet. Use Manage agents to approve a connector.	Aucun agent vérifié. Ouvrez « Gérer les agents » pour autoriser une connexion.	No hay agentes verificados. Use Gestionar agentes para autorizar una conexión.	Nessun agente verificato. Usa Gestisci agenti per autorizzare una connessione.	Noch kein verifizierter Agent. Unter „Agenten verwalten“ eine Verbindung zulassen.	Nenhum agente verificado. Use Gerenciar agentes para autorizar uma conexão.

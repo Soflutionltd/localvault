@@ -187,6 +187,20 @@ pub(super) fn run() {
         }
         return;
     }
+    if option.as_deref() == Some("--projects") {
+        localvault_gpui::language::apply("fr");
+        show(&mut cx, Pane::Developer);
+        shoot(&mut cx, "general.png");
+        click(&mut cx, 255., 96.);
+        shoot(&mut cx, "agents.png");
+        click(&mut cx, 425., 96.);
+        shoot(&mut cx, "projects.png");
+        click(&mut cx, 450., 241.);
+        shoot(&mut cx, "project-form.png");
+        click(&mut cx, 595., 96.);
+        shoot(&mut cx, "activity.png");
+        return;
+    }
     if option.as_deref() == Some("--mcp") {
         show(&mut cx, Pane::Developer);
         scroll(&mut cx, 770.);

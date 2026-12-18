@@ -9,6 +9,7 @@ mod account;
 mod backup;
 mod browser;
 mod mcp;
+mod projects;
 pub mod logic;
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -651,6 +652,7 @@ pub struct SettingsPage {
     cloud: Value,
     /// The backend's `list_vaults`: who may read each vault.
     engine_vaults: Value,
+    projects: projects::Page,
     mcp_editor: Result<mcp::Editor, String>,
     watch_summary: Vec<String>,
     watch_busy: bool,
@@ -786,6 +788,7 @@ impl SettingsPage {
             backup: None,
             cloud: Value::Null,
             engine_vaults: Value::Null,
+            projects: projects::Page::new(window, cx),
             mcp_editor: mcp::Editor::load(),
             watch_summary: Vec::new(),
             watch_busy: false,
@@ -1629,10 +1632,12 @@ impl Render for SettingsPage {
                     blocks.push(self.preset_block(cx));
                     if self.engine.is_some() { blocks.push(self.activity_block(cx)); }
                 }
-                blocks.extend(self.section_blocks(pane, cx));
+                if pane != Pane::Developer {
+                    blocks.extend(self.section_blocks(pane, cx));
+                }
                 match pane {
                     Pane::Browser => blocks.extend(self.browser_blocks(cx)),
-                    Pane::Developer => blocks.extend(self.developer_blocks(cx)),
+                    Pane::Developer => blocks.extend(self.project_blocks(cx)),
                     Pane::Advanced => blocks.extend(self.advanced_blocks(cx)),
                     _ => {}
                 }

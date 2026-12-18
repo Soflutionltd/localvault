@@ -261,6 +261,14 @@ impl Engine {
         self.state.security_activity()
     }
 
+    pub(crate) fn project_settings(&self, account: String, vault: String, revision: u64,
+        edit: vault_desktop_engine::projects::Edit,
+    ) -> Result<vault_desktop_engine::projects::View, String> {
+        self.state.reload_settings();
+        let id = uuid::Uuid::parse_str(&vault).map_err(|_| "Invalid vault")?;
+        runtime()?.block_on(self.state.project_settings(account, id, revision, edit))
+    }
+
     pub fn run(&self, command: Command) -> Result<Value, String> {
         self.state.reload_settings();
         if let Some(id) = &self.account {
