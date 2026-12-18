@@ -11,6 +11,20 @@ github.io
 !www.ck
 `;
 
+test("masked API keys never take part in credential pairing", () => {
+  for (const hints of [{label:"Clé API"}, {ariaLabel:"API key"}, {name:"apiKey"}, {id:"access_token"},
+    {name:"client-secret"}, {placeholder:"sk-ant-…"}, {placeholder:"sk-..."}, {placeholder:"sk-…"}]) {
+    const key = {type:"password", autocomplete:"off", ...hints};
+    assert.equal(detect.classifyDetailedField(key), "ignore");
+    assert.equal(detect.classifyDetailedField({...key, type:"text"}), "ignore");
+    const password = {type:"password", autocomplete:"current-password", name:"password"};
+    assert.equal(detect.pickStructuredFields([key,password]).login.password, password);
+    assert.equal(detect.pickFields([key]).password, null);
+  }
+  assert.equal(detect.classifyDetailedField({type:"password", label:"Account password", autocomplete:"off"}), "password");
+  assert.equal(detect.classifyDetailedField({type:"text", name:"token", autocomplete:"one-time-code"}), "totp");
+});
+
 test("tells a sign-in-with-another-service button from a login submit", () => {
   for (const label of ["Se connecter avec OpenRouter", "Continue with Google", "Sign in with Apple", "Connexion via Microsoft"]) {
     assert.equal(detect.isThirdPartySignInLabel(label), true, label);
@@ -33,6 +47,40 @@ test("email login identifiers use the profile email while text usernames keep th
   assert.equal(detect.classifyDetailedField({ type: "text", autocomplete: "username" }), "username");
 });
 
+test("text login fields distinguish email-only prompts from aliases and mixed identifiers", () => {
+  const field = {type: "text", name: "username", autocomplete: "username webauthn"};
+  for (const hint of [{label: "E-mail *"}, {ariaLabel: "Adresse e‑mail"}, {inputMode: "email"},
+    {placeholder: "Business email"}, {id: "user_email"}, {name: "emailAddress"}]) {
+    const {identity} = detect.pickStructuredFields([{...field, ...hint}]);
+    assert.ok(identity.email, JSON.stringify(hint));
+    assert.equal(identity.username, undefined);
+  }
+  for (const label of ["Pseudo", "Email or Phone Number", "Identifiant ou e-mail", "Username / email"]) {
+    assert.equal(detect.classifyDetailedField({...field, label}), "username", label);
+  }
+});
+
+test("email hints do not expose an address as a public handle or overwrite a verification code", () => {
+  for (const autocomplete of ["username", "off"]) {
+    const handle = {type: "text", name: "username", autocomplete, inputMode: "email", placeholder: "Visible par tous les membres"};
+    assert.equal(detect.classifyDetailedField(handle), "username");
+  }
+  const code = {type: "text", name: "email_code", label: "Code", maxLength: 6};
+  assert.equal(detect.classifyDetailedField(code), "totp");
+  assert.equal(detect.classifyDetailedField({...code, deliveredCodeContext: true}), "ignore");
+});
+
+test("identity email ignores aliases and protected fields and preserves address casing", () => {
+  const identity = {username: "demo", custom_fields: [
+    {name: "E-mail", kind: "text", value: "  demo "},
+    {name: "Email", kind: "password", value: "hidden@example.org"},
+  ]};
+  assert.equal(detect.parseIdentityRecord(identity).email, "");
+  identity.custom_fields.push({name: "E-mail", kind: "text", value: "\u200B  Demo+Tag@example.org\u00a0 "});
+  assert.equal(detect.parseIdentityRecord(identity).email, "Demo+Tag@example.org");
+  assert.equal(detect.parseIdentityRecord({username: "  Team@example.org "}).email, "Team@example.org");
+});
+
 test("classifies login, password and totp fields", () => {
   const fields = [
     { type: "email", name: "user", autocomplete: "username" },
@@ -45,6 +93,41 @@ test("classifies login, password and totp fields", () => {
   assert.equal(picked.password.type, "password");
   assert.equal(picked.totp.name, "otp");
   assert.equal(detect.classifyField(fields[3]), "ignore");
+});
+
+test("fills a combined French name in given-name then family-name order", () => {
+  const identity = detect.parseIdentityRecord({ custom_fields: [
+    { name: "Prénom", value: "Anne Marie", kind: "text" },
+    { name: "Nom", value: "Du Pré", kind: "text" },
+  ] });
+  for (const field of [
+    { label: "Nom et prénom *", name: "name" },
+    { placeholder: "Prénom et nom" },
+    { ariaLabel: "NOM / PRÉNOM" },
+    { label: "Prénom Nom" },
+    { name: "nom_prenom" },
+    { id: "prenom-nom" },
+  ]) {
+    const kind = detect.classifyDetailedField(field);
+    assert.equal(kind, "full-name");
+    assert.equal(identity[kind], "Anne Marie Du Pré");
+  }
+  assert.equal(detect.classifyDetailedField({ id: "nom", label: "Prénom" }), "given-name");
+  assert.equal(detect.classifyDetailedField({ autocomplete: "family-name", label: "Nom et prénom" }), "family-name");
+  assert.equal(detect.classifyDetailedField({ label: "Nom de l’entreprise" }), "organization");
+});
+
+test("signature titles are not names or email addresses", () => {
+  for (const field of [
+    { id: "name", ariaLabel: "Nom de la signature", autocomplete: "off" },
+    { label: "Nom de votre signature e-mail" },
+    { id: "signatureName", label: "Nom" },
+    { name: "signature_name", placeholder: "Email signature name" },
+  ]) {
+    assert.equal(detect.classifyDetailedField(field), "ignore");
+  }
+  assert.equal(detect.classifyDetailedField({ id: "signature-author", label: "Nom de famille" }), "family-name");
+  assert.equal(detect.classifyDetailedField({ label: "E-mail du signataire", type: "email" }), "email");
 });
 
 test("classifies French & English identity fields without confusing prenom and nom", () => {
@@ -532,6 +615,26 @@ test("compareItemsAlphabetically groups domain variants and sorts usernames asce
   );
 });
 
+test("login suggestions rank saved pages before role hints, favorites and recency", () => {
+  const origin = "https://portal.example.org";
+  const recent = { id: "recent", username: "aaa@example.org", favorite: true, _recentScore: 2, urls: [origin] };
+  const hint = { id: "hint", username: "admin@example.org", urls: [origin + "/login"] };
+  const area = { id: "area", username: "owner", urls: ["invalid", origin + "/admin/"] };
+  const exact = { id: "exact", username: "user", urls: [origin + "/admin/login/?from=home"] };
+  const rank = (items, path, query = "", preferred = "") =>
+    detect.rankLoginMatchesForQuery(items, query, preferred, origin + path).map(row => row.id);
+  const items = [recent, hint, area, exact];
+  assert.deepEqual(rank(items, "/admin/login?next=/other#test"), ["exact", "area", "hint", "recent"]);
+  assert.deepEqual(rank(items, "/admin/login", "aaa"), ["recent"]);
+  assert.equal(rank(items, "/admin/login", "", recent.username)[0], "recent");
+  for (const path of ["/", "/administer", "/public?next=/admin", "/login#admin"]) {
+    assert.equal(rank([recent, area, exact], path)[0], "recent");
+  }
+  const unrelated = {...recent, urls: ["https://other.example.org/admin/login", origin + "/administer", "http://portal.example.org/admin"]};
+  assert.equal(rank([unrelated, hint], "/admin/login")[0], "hint");
+  assert.equal(rank([recent, {...area, title:"Site Admin", urls:[]}], "/admin/login")[0], "area");
+});
+
 test("rankLoginMatchesForQuery puts active-tab and domain-recent logins first", () => {
   const entries = [
     { id: "alpha", title: "www.example.com", username: "aaa@example.com", _recentScore: 0, _recentAt: 0 },
@@ -1000,6 +1103,21 @@ test("does not offer stored 2FA codes for a code sent by SMS or e-mail", () => {
   );
 });
 
+test("inbox and recovery instructions are distinct from authenticator codes", () => {
+  for (const prompt of [
+    "Consultez vos e-mails pour trouver un code de vérification.",
+    "Vérifiez votre boîte de réception pour obtenir le code.",
+    "Check your email for a verification code.",
+    "Check your inbox for the 6-digit code.",
+    "Saisissez le code de récupération.",
+    "Enter your backup code.",
+  ]) assert.equal(detect.hasDeliveredCodeContext(prompt), true, prompt);
+  assert.equal(detect.hasDeliveredCodeContext("Email or phone. Enter the code."), false);
+  assert.equal(detect.hasDeliveredCodeContext("Code à 6 chiffres. Utiliser un code de secours"), false);
+  assert.equal(detect.hasDeliveredCodeContext("6-digit code. Use a backup code instead"), false);
+  assert.equal(detect.hasDeliveredCodeContext("Enter a code from your authenticator app or use a backup code."), false);
+});
+
 test("reads an authenticator code typed into a number field as a 2FA code, not a phone number", () => {
   assert.equal(detect.classifyDetailedField({ type: "tel", name: "totpPin", id: "totpPin", label: "Enter code" }), "totp");
   assert.equal(detect.classifyDetailedField({ type: "tel", label: "Code", totpModalContext: true }), "totp");
@@ -1033,4 +1151,19 @@ test("webauthn is a modifier of the preceding autocomplete token", () => {
   const field = {type:"text", autocomplete:"username webauthn"};
   assert.equal(detect.classifyDetailedField(field), "username");
   assert.equal(detect.classifyDetailedField({...field, type:"password", autocomplete:"new-password webauthn"}), "new-password");
+});
+
+test("localhost suggestions require a matching project, including the default port", () => {
+  const project = detect.localProject("http://localhost:5173/login");
+  const matches = (...urls) => detect.matchesProject({urls}, project);
+  assert.equal(project, "http://localhost:5173");
+  assert.ok(matches("http://localhost:3000", "http://localhost:5173/admin"));
+  assert.ok(matches("localhost:5173/account"));
+  for (const other of ["localhost", "http://localhost:51730", "https://localhost:5173",
+    "http://example.org/localhost:5173", "http://localhost:5173@example.org", "http://app.localhost:5173"]) {
+    assert.equal(matches(other), false);
+  }
+  assert.equal(matches(), false);
+  assert.equal(detect.localProject("http://localhost:80"), detect.localProject("http://localhost"));
+  assert.equal(detect.localProject("https://example.org:5173"), "");
 });
