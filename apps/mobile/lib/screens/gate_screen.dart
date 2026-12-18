@@ -335,7 +335,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                               }
                             },
                       icon: const Icon(Icons.folder_open_rounded, size: 18),
-                      label: Text(pickedName ?? 'Choisir un fichier .lvbk (iCloud / Drive / Fichiers)'),
+                      label: Text(pickedName ?? _text('Choose a .lvbk file', 'Choisir un fichier .lvbk')),
                     ),
                   ] else ...[
                     Row(
@@ -556,11 +556,11 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
     }
     final password = _passwordCtrl.text;
     if (password.length < 10) {
-      setState(() => _error = 'Utilisez au moins 10 caractères pour votre mot de passe.');
+      setState(() => _error = _text('Use at least 10 characters for your password.', 'Utilisez au moins 10 caractères pour votre mot de passe.'));
       return;
     }
     if (password != _confirmCtrl.text) {
-      setState(() => _error = 'Les deux mots de passe ne correspondent pas.');
+      setState(() => _error = _text('The passwords do not match.', 'Les deux mots de passe ne correspondent pas.'));
       return;
     }
     setState(() {
@@ -799,7 +799,12 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
         iconColor: Color(0xFF064E3B),
         overline: '',
         title: _text('Link your devices', 'Synchro directe par QR code'),
-        subtitle: _text('On the same Wi-Fi, scan the QR code on your Mac with your iPhone and compare the codes.', 'Sur le même Wi-Fi, scannez le QR code de votre Mac avec votre iPhone et comparez les codes.'),
+        subtitle: Platform.isAndroid
+            ? _text(
+                'On the same Wi-Fi network, scan the QR code on your other device and compare the codes.',
+                'Sur le même réseau Wi-Fi, scannez le QR code de votre autre appareil et comparez les codes.',
+              )
+            : _text('On the same Wi-Fi, scan the QR code on your Mac with your iPhone and compare the codes.', 'Sur le même Wi-Fi, scannez le QR code de votre Mac avec votre iPhone et comparez les codes.'),
       ),
       (
         icon: Icons.verified_user_rounded,
@@ -807,7 +812,12 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
         iconColor: Color(0xFF451A03),
         overline: '',
         title: _text('Secure by design', 'Sécurisé par conception'),
-        subtitle: _text('Argon2id + XChaCha20-Poly1305, Face ID and built-in iOS AutoFill.', 'Argon2id + XChaCha20-Poly1305, Face ID et remplissage automatique natif iOS.'),
+        subtitle: Platform.isAndroid
+            ? _text(
+                'Local encryption and optional biometric unlock on supported devices.',
+                'Chiffrement local et déverrouillage biométrique facultatif sur les appareils compatibles.',
+              )
+            : _text('Argon2id + XChaCha20-Poly1305, Face ID and built-in iOS AutoFill.', 'Argon2id + XChaCha20-Poly1305, Face ID et remplissage automatique natif iOS.'),
       ),
     ];
 
@@ -1131,7 +1141,10 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                                 final err = BiometricStore.lastStorageError;
                                 setState(() {
                                   _error = err != null
-                                      ? 'Trousseau iOS indisponible ($err). Saisissez votre mot de passe.'
+                                      ? _text(
+                                          'Secure storage unavailable ($err). Enter your password.',
+                                          'Stockage sécurisé indisponible ($err). Saisissez votre mot de passe.',
+                                        )
                                       : 'Saisissez votre mot de passe une fois pour enregistrer $_biometricLabel sur cet appareil.';
                                 });
                               }
@@ -1298,7 +1311,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
           icon: const Icon(Icons.arrow_back_ios_new_rounded),
           onPressed: _busy ? null : () => setState(() => _flow = _GateFlow.welcome),
         ),
-        title: const Text('Créer un nouveau coffre', style: TextStyle(fontWeight: FontWeight.w700)),
+        title: Text(_text('Create a new vault', 'Créer un nouveau coffre'), style: const TextStyle(fontWeight: FontWeight.w700)),
       ),
       body: SafeArea(
         child: SingleChildScrollView(
@@ -1324,7 +1337,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                 controller: _passwordCtrl,
                 obscureText: _obscure,
                 decoration: InputDecoration(
-                  labelText: 'Mot de passe',
+                  labelText: _text('Password', 'Mot de passe'),
                   suffixIcon: IconButton(
                     icon: Icon(_obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                     onPressed: () => setState(() => _obscure = !_obscure),
@@ -1335,7 +1348,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
               TextField(
                 controller: _confirmCtrl,
                 obscureText: _obscure,
-                decoration: const InputDecoration(labelText: 'Confirmer le mot de passe'),
+                decoration: InputDecoration(labelText: _text('Confirm password', 'Confirmer le mot de passe')),
                 onSubmitted: (_) => _submitCreate(),
               ),
               if (_error != null) ...[
@@ -1351,13 +1364,13 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                         height: 18,
                         child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                       )
-                    : const Text('Créer mon coffre', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                    : Text(_text('Create my vault', 'Créer mon coffre'), style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
               ),
               const SizedBox(height: 12),
               TextButton.icon(
                 onPressed: _busy ? null : _handleSignInTap,
                 icon: const Icon(Icons.qr_code_scanner_rounded, size: 18),
-                label: const Text('Déjà sur Mac ? S\'identifier par QR code'),
+                label: Text(_text('Already using LocalVault? Scan a QR code', 'Déjà sur LocalVault ? Scanner un QR code')),
               ),
             ],
           ),
