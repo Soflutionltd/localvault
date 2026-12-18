@@ -138,6 +138,14 @@ function isForeignFrame(rulesText = "") {
     "all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;";
   const badgesShadow = badgesHost.attachShadow({ mode: "closed" });
 
+  // A dialog can treat the extension hosts as outside clicks and unmount
+  // the field before the asynchronous vault reply arrives.
+  for (const root of [badgesShadow, popupShadow]) {
+    for (const type of ["pointerdown", "mousedown", "click"]) {
+      root.addEventListener(type, event => event.stopPropagation());
+    }
+  }
+
   // Save/update floating banner (top frame only)
   const bannerHost = document.createElement("div");
   bannerHost.style.cssText =
@@ -5183,9 +5191,18 @@ function isForeignFrame(rulesText = "") {
     ? new IntersectionObserver(checkQuickTarget, { threshold: [0, 0.5, 1] }) : null;
 
   // A class mutation happens at the start of a fade, before opacity changes.
-  function onQuickAnimationEnd(event) {
-    if (quickTarget && event.target instanceof Element && event.target.contains(quickTarget)) {
-      checkQuickTarget();
+  function onFieldAnimationEnd(event) {
+    // A dialog can mount at opacity zero. Its final frame need not mutate the DOM.
+    const panel = event.target;
+    if (!(panel instanceof Element) || isLocalVaultOverlay(panel) || !isRuntimeAlive()) return;
+    if (quickTarget && panel.contains(quickTarget)) checkQuickTarget();
+    if (event.type === "transitionend" &&
+        !["opacity", "visibility", "transform", "translate", "scale", "height", "max-height"].includes(event.propertyName)) return;
+    if (panel.matches("input") || panel.querySelector("input")) {
+      scheduleScan();
+      if (currentField && popupHost.isConnected && composedContains(panel, currentField)) {
+        placePopup(currentField);
+      }
     }
   }
 
@@ -5827,8 +5844,8 @@ function isForeignFrame(rulesText = "") {
   // Listen during capture so validation widgets cannot swallow the field focus.
   document.addEventListener("focusin", (event) => {
     if (isProgrammaticFill) return;
-    if (event.composedPath()[0] !== event.target) scheduleScan();
     const target = event.composedPath()[0] || event.target;
+    if (target !== event.target || (target instanceof HTMLInputElement && !trackedFields.has(target))) scheduleScan();
     if (!(target instanceof HTMLInputElement)) return;
     openSuggestionsForField(target);
     if (quickHost.isConnected && !quickExpanded && quickMatches.length && !quickTypedQuery.trim()) {
@@ -6576,8 +6593,8 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
-  document.addEventListener("transitionend", onQuickAnimationEnd, true);
-  document.addEventListener("animationend", onQuickAnimationEnd, true);
+  document.addEventListener("transitionend", onFieldAnimationEnd, true);
+  document.addEventListener("animationend", onFieldAnimationEnd, true);
   window.addEventListener("scrollend", checkQuickTarget, true);
   window.addEventListener("resize", checkQuickTarget);
 

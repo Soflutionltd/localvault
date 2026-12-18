@@ -182,6 +182,13 @@ before(async () => {
         return !!(await sendRuntimeMessageAsync({cmd:'get-login-flow',url:location.href})).flow;
       },
       notice() { return bannerShadow.textContent; },
+      clickExample() {
+        const row = [...popupShadow.querySelectorAll('button')].find(btn => btn.textContent.includes('Example'));
+        if (!row || !popupHost.isConnected || popupHost.getBoundingClientRect().top < currentField.getBoundingClientRect().bottom) return false;
+        row.dispatchEvent(new PointerEvent('pointerdown', {bubbles:true, composed:true}));
+        row.dispatchEvent(new MouseEvent('mousedown', {bubbles:true, composed:true, cancelable:true}));
+        return true;
+      },
       fieldLogos() {
         return [...trackedFields.values()].filter(({btn}) => btn.isConnected).map(({btn}) => {
           const logo = btn.querySelector('button:first-child > :first-child');
@@ -1078,6 +1085,48 @@ test('typed login keeps Enter unless the user navigates the suggestions', async 
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('an animated email dialog gets a badge and keeps the selected address on the first click', async () => {
+  const profile = { id:'profile', account_id:'one', vault_id:'v', kind:'identity', title:'Example',
+    custom_fields:[{name:'Email', kind:'text', value:'demo@example.org'}] };
+  const fixture = { accounts:[{id:'one', name:'Demo', unlocked:true}], preview:true, siteItems:[],
+    vaults:[{id:'v', name:'Personal', account_id:'one'}], profiles:[profile], items:[profile] };
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)},
+    mode:'open',lv_browser_enrolled:true,lv_browser_locked:false})`);
+  const page = await session.open('30-returned-login.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`
+      document.body.innerHTML = '<input type="search" placeholder="Search">' +
+        '<div role="dialog" aria-modal="true" style="opacity:0"><form>' +
+        '<input type="email" placeholder="Email" required><button>Continue with email</button></form></div>';
+      const panel = document.querySelector('[role=dialog]');
+      panel.querySelector('form').onsubmit = e => { e.preventDefault(); window.submitted = true; };
+      for (const name of ['pointerdown','mousedown']) {
+        document.addEventListener(name, e => { if (!panel.contains(e.target)) panel.remove(); });
+      }
+    `);
+    await wait(180);
+    assert.equal(await run('return fieldMenu.badges()'), 0);
+    await page.evaluate(`
+      const panel = document.querySelector('[role=dialog]');
+      panel.style.transition = 'opacity 160ms';
+      panel.style.opacity = '1';
+    `);
+    for (let i=0; i<50 && await run('return fieldMenu.badges()')!==1; i++) await wait(30);
+    assert.equal(await run('return fieldMenu.badges()'), 1, 'visible without another DOM edit or click');
+    await page.evaluate('document.querySelector("input[type=email]").focus()');
+    for (let i=0; i<60 && !(await run('return fieldMenu.text().includes("Example")')); i++) await wait(30);
+    assert.equal(await run('return fieldMenu.clickExample()'), true);
+    for (let i=0; i<60 && !(await page.evaluate('return !!document.querySelector("input[type=email]")?.value')); i++) await wait(30);
+    assert.deepEqual(await page.evaluate(`return [document.querySelector('input[type=email]')?.value,
+      document.querySelector('input[type=search]').value, !!window.submitted]`), ['demo@example.org','',false]);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate('return chrome.storage.session.clear()');
   }
 });
 
