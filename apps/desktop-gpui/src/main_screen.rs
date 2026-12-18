@@ -3707,8 +3707,7 @@ impl Render for MainScreen {
 
 // ---- Pieces without state ------------------------------------------------------------------
 
-/// Puts a value in the clipboard marked as a secret, as the shipped app does: clipboard managers
-/// keep no history of it and macOS does not hand it to the other devices' history.
+/// Ask compatible clipboard managers to exclude sensitive copies from history.
 #[cfg(target_os = "macos")]
 fn copy_concealed(text: &str, _cx: &mut App) -> Result<(), String> {
     use objc2_app_kit::NSPasteboard;
@@ -3716,10 +3715,6 @@ fn copy_concealed(text: &str, _cx: &mut App) -> Result<(), String> {
 
     let pasteboard = NSPasteboard::generalPasteboard();
     pasteboard.clearContents();
-    let content = NSString::from_str(text);
-    if !pasteboard.setString_forType(&content, &NSString::from_str("public.utf8-plain-text")) {
-        return Err("Impossible d'écrire dans le presse-papiers.".into());
-    }
     let empty = NSData::new();
     for marker in [
         "org.nspasteboard.TransientType",
@@ -3729,6 +3724,11 @@ fn copy_concealed(text: &str, _cx: &mut App) -> Result<(), String> {
         if !pasteboard.setData_forType(Some(&empty), &NSString::from_str(marker)) {
             return Err("Impossible de marquer la copie comme secrète.".into());
         }
+    }
+    // Write the secret last so a failed marker never leaves it on the pasteboard.
+    let content = NSString::from_str(text);
+    if !pasteboard.setString_forType(&content, &NSString::from_str("public.utf8-plain-text")) {
+        return Err("Impossible d'écrire dans le presse-papiers.".into());
     }
     Ok(())
 }
