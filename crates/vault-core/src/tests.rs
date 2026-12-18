@@ -3236,3 +3236,47 @@ fn short_activity_retention_purges_on_change_and_on_the_next_read() {
     store.set_time_ms(now+1);
     assert!(store.list_activity(20).unwrap().is_empty());
 }
+
+#[test]
+fn moving_an_edit_is_atomic_and_preserves_attachments() {
+    let (dir, mut store) = fresh("move.db");
+    let origin = store.ensure_personal_vault().unwrap();
+    let destination = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let item = store.put_item(origin, login("Original", "https://example.test", "demo")).unwrap();
+    let attachment = crate::Attachment::from_bytes("example.txt", None, b"example").unwrap();
+    let original = store.add_attachment(item.id, attachment).unwrap();
+    let mut edit = login("Revised", "https://example.test", "updated");
+    edit.id = Some(item.id);
+    let db = rusqlite::Connection::open(dir.path().join("move.db")).unwrap();
+    db.execute_batch("CREATE TRIGGER reject_purge BEFORE INSERT ON ops_log
+        WHEN NEW.deleted = 1 BEGIN SELECT RAISE(ABORT, 'test interrupted move'); END;").unwrap();
+    let before = store.watermarks().unwrap();
+    assert!(store.move_edited_item(destination, edit.clone()).is_err());
+    assert_eq!(store.watermarks().unwrap(), before);
+    assert_eq!(store.list_all_items().unwrap().len(), 1);
+    assert_eq!(store.get_item(item.id).unwrap().title, "Original");
+    db.execute_batch("DROP TRIGGER reject_purge").unwrap();
+    let moved = store.move_edited_item(destination, edit).unwrap();
+    assert_eq!(moved.vault_id, destination);
+    assert_eq!(moved.title, "Revised");
+    assert!(moved.password.as_str() == "updated");
+    assert!(moved.attachments == original.attachments);
+    assert!(store.get_item(item.id).is_err());
+    assert_eq!(store.list_all_items().unwrap().len(), 1);
+}
+
+#[test]
+fn moving_an_edit_rejects_a_read_only_destination() {
+    let (_owner_dir, mut owner) = fresh("owner.db");
+    let (_member_dir, mut member) = fresh("member.db");
+    let origin = member.ensure_personal_vault().unwrap();
+    let destination = owner.create_vault("Read only", VaultKind::Shared).unwrap();
+    owner.invite(destination, &member.identity().unwrap(), Role::ReadOnly).unwrap();
+    sync(&mut owner, &mut member);
+    let mut edit = login("Original", "https://example.test", "demo");
+    let item = member.put_item(origin, edit.clone()).unwrap();
+    edit.id = Some(item.id);
+    edit.title = "Revised".into();
+    assert!(matches!(member.move_edited_item(destination, edit), Err(Error::AccessDenied)));
+    assert_eq!(member.get_item(item.id).unwrap().title, "Original");
+}

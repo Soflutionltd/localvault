@@ -3000,6 +3000,19 @@ impl Store {
     }
 
     pub fn put_item(&mut self, vault_id: uuid::Uuid, draft: ItemDraft) -> Result<Item> {
+        let (item, previous, action) = self.prepare_item(vault_id, draft)?;
+        self.commit_item(&item, item.updated.ts, item.updated.counter, action)?;
+        if item.link_id.is_some()
+            && let Some(previous) = previous.as_ref()
+            && !previous.same_linked_content(&item)
+        {
+            self.update_linked_copies(&item, Some(previous));
+        }
+        Ok(item)
+    }
+
+    // Validate edits without writing them to a vault the user is leaving.
+    fn prepare_item(&self, vault_id: uuid::Uuid, draft: ItemDraft) -> Result<(Item, Option<Item>, ItemAction)> {
         let role = self.role_of(vault_id)?;
         if !role.can_write() {
             return Err(Error::AccessDenied);
@@ -3080,14 +3093,7 @@ impl Store {
             Some(old) if old.password != item.password => ItemAction::PasswordChanged,
             _ => ItemAction::Edited,
         };
-        self.commit_item(&item, ts, counter, action)?;
-        if item.link_id.is_some()
-            && let Some(previous) = previous.as_ref()
-            && !previous.same_linked_content(&item)
-        {
-            self.update_linked_copies(&item, Some(previous));
-        }
-        Ok(item)
+        Ok((item, previous, action))
     }
 
     /// Writes the linked parts of `source` into its other copies that this device may write to.
@@ -3562,30 +3568,39 @@ impl Store {
         if source.vault_id == target_vault_id {
             return Ok(source);
         }
-        let draft = ItemDraft {
-            id: None,
-            kind: source.kind,
-            title: source.title.clone(),
-            urls: source.urls.clone(),
-            username: source.username.clone(),
-            password: source.password.clone(),
-            totp_uri: source.totp_uri.clone(),
-            notes: source.notes.clone(),
-            custom_fields: source.custom_fields.clone(),
-            tags: source.tags.clone(),
-            favorite: source.favorite,
-            attachments: source.attachments.clone(),
-            passkeys: source.passkeys.clone(),
-        };
-        let mut moved = self.put_item(target_vault_id, draft)?;
-        if source.link_id.is_some() {
-            moved.link_id = source.link_id;
-            moved = self.commit_updated_item(moved)?;
+        self.commit_move(source.clone(), source, target_vault_id)
+    }
+
+    /// Save an existing draft in another vault, preserving attachments and passkeys.
+    pub fn move_edited_item(&mut self, target_vault_id: uuid::Uuid, draft: ItemDraft) -> Result<Item> {
+        let id = draft.id.ok_or(Error::ItemNotFound)?;
+        let origin = self.get_item(id)?.vault_id;
+        if origin == target_vault_id || !self.role_of(target_vault_id)?.can_write() {
+            return Err(Error::AccessDenied);
         }
-        if source.archived {
-            moved = self.archive_item(moved.id, true)?;
+        let (edited, previous, _) = self.prepare_item(origin, draft)?;
+        self.commit_move(previous.ok_or(Error::ItemNotFound)?, edited, target_vault_id)
+    }
+
+    fn commit_move(&mut self, source: Item, mut moved: Item, destination: uuid::Uuid) -> Result<Item> {
+        let mut ts = self.hlc_ts;
+        let mut counter = self.hlc_counter;
+        let actor = self.actor()?;
+        moved.id = random_uuid();
+        moved.vault_id = destination;
+        moved.key_version = self.vault_version(destination)?;
+        moved.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+        let create = self.item_op(&moved, ItemAction::Created)?;
+        let mut removed = source.clone();
+        Self::clear_purged_item(&mut removed);
+        removed.key_version = self.vault_version(source.vault_id)?;
+        removed.updated = Hlc::tick(&mut ts, &mut counter, self.now(), actor);
+        let purge = self.item_op(&removed, ItemAction::Purged)?;
+        // Both vaults must commit together, including their sync operations and clock.
+        self.commit_ops(&[create, purge], ts, counter)?;
+        if moved.link_id.is_some() && !source.same_linked_content(&moved) {
+            self.update_linked_copies(&moved, Some(&source));
         }
-        self.purge_item(source.id)?;
         Ok(moved)
     }
 
@@ -3649,6 +3664,13 @@ impl Store {
         }
         let mut ts = self.hlc_ts;
         let mut counter = self.hlc_counter;
+        Self::clear_purged_item(&mut item);
+        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
+        item.key_version = self.vault_version(item.vault_id)?;
+        self.commit_item(&item, ts, counter, ItemAction::Purged)
+    }
+
+    fn clear_purged_item(item: &mut Item) {
         item.title.clear();
         item.urls.clear();
         item.username.clear();
@@ -3662,9 +3684,8 @@ impl Store {
         item.deleted = true;
         item.deleted_at = None;
         item.purged = true;
-        item.updated = Hlc::tick(&mut ts, &mut counter, self.now(), self.actor()?);
-        item.key_version = self.vault_version(item.vault_id)?;
-        self.commit_item(&item, ts, counter, ItemAction::Purged)
+        item.attachments.clear();
+        item.passkeys.clear();
     }
 
     pub fn empty_trash(&mut self) -> Result<u64> {
@@ -5012,13 +5033,23 @@ impl Store {
     }
 
     fn commit_item(&mut self, item: &Item, ts: u64, counter: u32, action: ItemAction) -> Result<()> {
+        let op = self.item_op(item, action)?;
+        self.commit_ops(&[op], ts, counter)
+    }
+
+    fn item_op(&self, item: &Item, action: ItemAction) -> Result<SignedOp> {
         self.require_open(item.vault_id)?;
         let dek = self.copy_dek(item.vault_id, item.key_version)?;
         let payload = seal_item(&dek, item, Stamp::new(self.write_origin(), action))?;
-        let op = self.sign_op(item, payload)?;
+        self.sign_op(item, payload)
+    }
+
+    fn commit_ops(&mut self, ops: &[SignedOp], ts: u64, counter: u32) -> Result<()> {
         let tx = self.conn.transaction()?;
-        insert_op(&tx, &op)?;
-        force_item(&tx, &op)?;
+        for op in ops {
+            insert_op(&tx, op)?;
+            force_item(&tx, op)?;
+        }
         write_clock(&tx, ts, counter)?;
         tx.commit()?;
         self.hlc_ts = ts;
