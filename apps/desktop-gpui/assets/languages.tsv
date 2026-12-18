@@ -391,3 +391,9 @@ Share…	Partager…	Compartir…	Condividi…	Teilen…	Partilhar…
 Edit item	Modifier	Editar elemento	Modifica elemento	Eintrag bearbeiten	Editar item
 Action failed	Action impossible	Acción fallida	Azione non riuscita	Aktion fehlgeschlagen	A ação falhou
 {field} copied · clears in {seconds} s.	{field} copié · effacé dans {seconds} s.	{field} copiado · se borrará en {seconds} s.	{field} copiato · verrà cancellato tra {seconds} s.	{field} kopiert · wird in {seconds} s gelöscht.	{field} copiado · será apagado em {seconds} s.
+Save	Enregistrer	Guardar	Salva	Speichern	Guardar
+Save and move	Enregistrer et déplacer	Guardar y mover	Salva e sposta	Speichern und verschieben	Guardar e mover
+Item saved.	Élément enregistré.	Elemento guardado.	Elemento salvato.	Eintrag gespeichert.	Item guardado.
+Item updated.	Élément mis à jour.	Elemento actualizado.	Elemento aggiornato.	Eintrag aktualisiert.	Item atualizado.
+Item unavailable.	Fiche indisponible.	Elemento no disponible.	Elemento non disponibile.	Eintrag nicht verfügbar.	Item indisponível.
+Linked copies stay connected and can receive your changes.	Les copies liées restent synchronisées et peuvent recevoir vos modifications.	Las copias vinculadas siguen conectadas y pueden recibir los cambios.	Le copie collegate restano sincronizzate e possono ricevere le modifiche.	Verknüpfte Kopien bleiben verbunden und können Ihre Änderungen übernehmen.	As cópias associadas mantêm-se ligadas e podem receber as suas alterações.

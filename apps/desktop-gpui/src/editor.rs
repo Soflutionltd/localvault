@@ -12,7 +12,8 @@ use uuid::Uuid;
 use vault_core::{CustomField, Item, ItemDraft, ItemKind, PasswordOptions, generate_password};
 use zeroize::Zeroizing;
 
-use crate::main_screen::{BadgeSize, item_badge};
+use crate::language::tr;
+use crate::main_screen::{BadgeSize, Revision, item_badge};
 use crate::templates::{ALL, MARKER, Template};
 use crate::ui::{
     accent_color, accent_hover_color, detail_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA,
@@ -343,6 +344,8 @@ pub struct EditorVault {
     pub name: SharedString,
     pub icon: Option<Arc<Image>>,
     pub personal: bool,
+    pub shared: bool,
+    pub vault_name: SharedString,
 }
 
 pub enum EditorEvent {
@@ -358,6 +361,8 @@ pub struct SaveRequest {
     pub vault_id: Uuid,
     pub draft: ItemDraft,
     pub is_edit: bool,
+    pub(crate) origin: Option<(Uuid, Revision)>,
+    pub(crate) destination: Option<(SharedString, bool)>,
 }
 
 enum FieldValue {
@@ -431,6 +436,8 @@ pub struct ItemEditor {
     template: Template,
     kind: ItemKind,
     vault_id: Uuid,
+    origin: Option<(Uuid, Revision)>,
+    linked: bool,
     vaults: Vec<EditorVault>,
     title: Entity<InputState>,
     username: Entity<InputState>,
@@ -637,6 +644,8 @@ impl ItemEditor {
             template,
             kind,
             vault_id: existing.map_or(home, |item| item.vault_id),
+            linked: existing.is_some_and(|item| item.link_id.is_some()),
+            origin: existing.map(|item| (item.vault_id, (item.updated.ts, item.updated.counter, item.updated.actor))),
             vaults,
             show_username: (kind == ItemKind::Login && template != Template::Password) || existing.is_some_and(|item| !item.username.is_empty()),
             show_password: kind == ItemKind::Login || existing.is_some_and(|item| !item.password.is_empty()),
@@ -957,6 +966,8 @@ impl ItemEditor {
         SaveRequest {
             vault_id: self.vault_id,
             is_edit: self.id.is_some(),
+            origin: self.origin,
+            destination: self.chosen_vault().map(|vault| (vault.vault_name.clone(), vault.shared)),
             draft: ItemDraft {
                 id: self.id,
                 kind: self.kind,
@@ -1428,11 +1439,20 @@ impl ItemEditor {
         }
     }
 
+    fn chosen_vault(&self) -> Option<&EditorVault> {
+        self.vaults.iter().find(|vault| vault.id == self.vault_id)
+    }
+
+    fn moving(&self) -> bool {
+        self.origin.is_some_and(|(id, _)| id != self.vault_id)
+    }
+
     fn footer(&self, cx: &mut Context<Self>) -> Div {
-        let is_edit = self.id.is_some();
-        let chosen = self.vaults.iter().find(|vault| vault.id == self.vault_id);
+        let chosen = self.chosen_vault();
         let mut button = div()
             .id("vault-picker")
+            .debug_selector(|| "editor-vault-picker".to_owned())
+            .max_w(px(235.))
             .h(px(34.))
             .px(px(12.))
             .flex()
@@ -1448,22 +1468,23 @@ impl ItemEditor {
         if let Some(vault) = chosen {
             button = button
                 .when_some(vault.icon.clone(), |button, picture| button.child(img(picture).size(px(16.)).flex_none()))
-                .child(vault.name.clone());
+                .child(div().min_w_0().truncate().child(vault.name.clone()));
         }
-        if !is_edit {
-            button = button
-                .child(icon(paths::CHEVRON_DOWN, 13., ink_color()))
-                .hover(|style| style.bg(rgb(crate::ui::hover_color())))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    this.vault_menu = !this.vault_menu;
-                    cx.notify();
-                }));
-        }
+        button = button
+            .child(icon(paths::CHEVRON_DOWN, 13., ink_color()))
+            .hover(|style| style.bg(rgb(crate::ui::hover_color())))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                this.vault_menu = !this.vault_menu;
+                cx.notify();
+            }));
         let mut picker = div().relative().child(button);
-        if self.vault_menu && !is_edit {
+        if self.vault_menu {
             let mut popover = div()
+                .id("editor-vault-options")
+                .max_h(px(240.))
+                .overflow_y_scroll()
                 .occlude()
                 .absolute()
                 .right_0()
@@ -1485,13 +1506,15 @@ impl ItemEditor {
                         .text_size(px(11.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(tertiary_color()))
-                        .child(tracked("COFFRES", 0.55)),
+                        .child(tracked(tr("Vaults"), 0.55)),
                 );
             for (index, vault) in self.vaults.iter().enumerate() {
                 let id = vault.id;
                 popover = popover.child(
                     div()
                         .id(("vault", index))
+                        .debug_selector(move || format!("editor-vault-{index}"))
+                        .flex_none()
                         .flex()
                         .items_center()
                         .gap(px(9.))
@@ -1503,9 +1526,11 @@ impl ItemEditor {
                         .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
                         .child(icon(if vault.personal { paths::SHIELD } else { paths::VAULT }, 15., ink_color()))
                         .child(div().flex_1().min_w_0().truncate().child(vault.name.clone()))
+                        .when(vault.shared, |option| option.child(icon(paths::USERS, 13., tertiary_color())))
                         .when(id == self.vault_id, |option| option.child(icon(paths::CHECK, 15., accent_color())))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.vault_id = id;
+                            this.error = None;
                             this.vault_menu = false;
                             cx.notify();
                         })),
@@ -1529,6 +1554,8 @@ impl ItemEditor {
             .child(
                 div()
                     .id("save")
+                    .debug_selector(|| "editor-save".to_owned())
+                    .flex_none()
                     .h(px(34.))
                     .px(px(14.))
                     .flex()
@@ -1540,7 +1567,7 @@ impl ItemEditor {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(rgb(0xffffff))
                     .hover(|style| style.bg(rgb(accent_hover_color())))
-                    .child("Enregistrer")
+                    .child(tr(if self.moving() { "Save and move" } else { "Save" }))
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
     }
@@ -1789,6 +1816,19 @@ impl Render for ItemEditor {
                         .pr(px(37.))
                         .child(body),
                 )
+                .when(self.moving(), |panel| {
+                    panel.child(
+                        div().flex_none().px(px(20.)).py(px(8.)).text_size(px(12.))
+                            .text_color(rgb(secondary_color()))
+                            .child(tr("Moving changes the item UUID and invalidates its old links."))
+                            .when(self.linked, |notice| {
+                                notice.child(div().child(tr("Linked copies stay connected and can receive your changes.")))
+                            })
+                            .when(self.chosen_vault().is_some_and(|vault| vault.shared), |notice| {
+                                notice.child(div().child(tr("Members of this vault will be able to read the item.")))
+                            }),
+                    )
+                })
                 .child(self.footer(cx)),
         )
     }

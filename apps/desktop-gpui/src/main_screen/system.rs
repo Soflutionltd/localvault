@@ -421,6 +421,7 @@ mod tests {
     fn row(title: &str, url: &str, kind: ItemKind) -> ItemRow {
         ItemRow {
             hosts: crate::site_icons::hosts(&[url.to_owned()]),
+            revision: (0, 0, [0; 32]),
             password_revision: None,
             id: Uuid::new_v4(),
             vault_id: Uuid::nil(),

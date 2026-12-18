@@ -73,10 +73,12 @@ impl MainScreen {
         }).detach();
     }
 
-    pub(super) fn persist_logo(&mut self, id: Uuid, edit: Edit, cx: &mut Context<Self>) {
-        if matches!(edit, Edit::Keep) {
-            return;
-        }
+    pub(super) fn persist_logo(&mut self, id: Uuid, previous: Option<Uuid>, edit: Edit, cx: &mut Context<Self>) {
+        let edit = match (edit, previous) {
+            (Edit::Keep, None) => return,
+            (Edit::Keep, Some(old)) => self.icons.cache.items.get(&old).cloned().map_or(Edit::Keep, Edit::Replace),
+            (change, _) => change,
+        };
         let Some(engine) = self.item_engine(id) else {
             if self.account_id.is_none() {
                 Arc::make_mut(&mut self.icons.cache).apply(id, &edit);
@@ -87,6 +89,12 @@ impl MainScreen {
         };
         self.icons.saving.insert(id);
         let write = cx.background_spawn(async move {
+            // A move may beat the initial batch of icons back from the engine.
+            let edit = if matches!(edit, Edit::Keep) && let Some(old) = previous {
+                Cache::load(&engine, vec![old], HashSet::new())?.items.remove(&old).map_or(Edit::Keep, Edit::Replace)
+            } else {
+                edit
+            };
             edit.write(&engine, id)?;
             Ok::<_, String>(edit)
         });

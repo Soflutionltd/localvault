@@ -1,4 +1,6 @@
 //! Context actions are bound to a specific item revision, never just the current selection.
+mod moving;
+pub(super) use moving::save_draft;
 use super::*;
 use crate::language::tr;
 use crate::share_ui::{
@@ -430,6 +432,9 @@ impl MainScreen {
                     Share=>"Members of the selected vault can read this linked copy and future changes. Passkeys stay in the original.",
                     _=>"The new copy is independent. Passkeys stay in the original.",
                 })));
+                if action == Move && item.link_id.is_some() {
+                    body = body.child(note(tr("Linked copies stay connected and can receive your changes.")));
+                }
                 for (index, dest) in dialog.choices.iter().enumerate() {
                     let chosen = dialog.chosen == Some(index);
                     let label = if dest.shared {
@@ -507,12 +512,22 @@ impl MainScreen {
         let Some(destination) = dialog.chosen.and_then(|index| dialog.choices.get(index)) else {
             return;
         };
+        let destination_id = destination.id;
         let outcome = self.with_item(target.id, |store| {
             apply_transfer(store, target, action, destination)
         });
         self.close_modal(window, cx);
         match outcome {
             Ok((created, logged)) => {
+                if action == Move {
+                    if let Some(owner) = self.origins.items.get(&target.id).cloned() {
+                        self.origins.items.insert(created, owner);
+                    }
+                    self.persist_logo(created, Some(target.id), crate::site_icons::Edit::Keep, cx);
+                    if matches!(self.nav, Nav::Vault(_) | Nav::General) && self.collections.shows(destination_id) {
+                        self.nav = Nav::Vault(destination_id);
+                    }
+                }
                 self.saved_item(target.id, cx);
                 if self.visible_items(cx).iter().any(|row| row.id == created) {
                     self.select_item(created, cx);
@@ -790,7 +805,7 @@ mod tests {
     };
     use gpui_kit::{AppContext as _, Modifiers, MouseButton, TestAppContext};
 
-    fn fixture() -> (tempfile::TempDir, Store, Item) {
+    pub(super) fn fixture() -> (tempfile::TempDir, Store, Item) {
         let dir = tempfile::tempdir().unwrap();
         let store =
             crate::demo::open_demo_vault(&dir.path().join("vault.db"), "synthetic").unwrap();

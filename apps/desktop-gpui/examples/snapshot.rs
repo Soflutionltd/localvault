@@ -76,7 +76,8 @@ pub(super) fn run() {
     let cards = std::env::args().nth(2).as_deref() == Some("--cards");
     let shortcuts = std::env::args().nth(2).as_deref() == Some("--shortcuts");
     let item_menu = std::env::args().nth(2).as_deref() == Some("--item-menu");
-    if insights || cards || shortcuts || item_menu {
+    let move_item = std::env::args().nth(2).as_deref() == Some("--move-item");
+    if insights || cards || shortcuts || item_menu || move_item {
         localvault_gpui::language::apply("fr");
     }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
@@ -116,6 +117,27 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if move_item {
+        settle(&mut cx);
+        let start = point(px(382.), px(159.));
+        let end = point(px(110.), px(313.));
+        cx.simulate_mouse_down(window.into(), start, MouseButton::Left, Modifiers::none());
+        for position in [start + point(px(9.), px(0.)), end] {
+            cx.simulate_event(window.into(), MouseMoveEvent {
+                position, pressed_button: Some(MouseButton::Left), modifiers: Modifiers::none(),
+            });
+        }
+        shoot(&mut cx, "item-drag.png");
+        cx.simulate_mouse_up(window.into(), end, MouseButton::Left, Modifiers::none());
+        shoot(&mut cx, "item-drop.png");
+        click(&mut cx, 620., 468.);
+        click(&mut cx, 641., 181.);
+        click(&mut cx, 690., 682.);
+        shoot(&mut cx, "editor-vault.png");
+        click(&mut cx, 620., 554.);
+        shoot(&mut cx, "editor-move.png");
+        return;
+    }
     if item_menu {
         settle(&mut cx);
         let point = point(px(382.), px(159.));

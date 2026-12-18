@@ -457,6 +457,7 @@ enum Popover {
 
 struct VaultRow {
     id: Uuid,
+    writable: bool,
     name: SharedString,
     icon: Option<Arc<Image>>,
     personal: bool,
@@ -465,7 +466,7 @@ struct VaultRow {
 
 // This identifies an edit, even when two devices write in the same millisecond.
 // No password or password digest is kept to validate a late response.
-type Revision = (u64, u32, [u8; 32]);
+pub(crate) type Revision = (u64, u32, [u8; 32]);
 
 fn password_revision(item: &Item) -> Option<Revision> {
     (!item.archived && !item.deleted && !item.password.is_empty())
@@ -473,6 +474,7 @@ fn password_revision(item: &Item) -> Option<Revision> {
 }
 
 struct ItemRow {
+    revision: Revision,
     hosts: Vec<String>,
     password_revision: Option<Revision>,
     id: Uuid,
@@ -559,6 +561,8 @@ impl Snapshot {
 fn read_vaults(store: &Store) -> Result<Vec<VaultRow>, String> {
     let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
     let shared = store.vaults_shared_with_others().map_err(unreadable)?;
+    let writable: HashSet<_> = store.list_vaults().map_err(unreadable)?.into_iter()
+        .filter(|vault| vault.role.can_write()).map(|vault| vault.id).collect();
     Ok(store
         .member_vaults()
         .map_err(unreadable)?
@@ -567,6 +571,7 @@ fn read_vaults(store: &Store) -> Result<Vec<VaultRow>, String> {
             let personal = vault.kind == VaultKind::Personal;
             VaultRow {
                 id: vault.id,
+                writable: writable.contains(&vault.id),
                 icon: vault_icon(&vault.icon, vault.id, personal),
                 name: vault.name.into(),
                 personal,
@@ -1324,14 +1329,23 @@ impl MainScreen {
             _ => None,
         };
         let owner = existing.as_ref().and_then(|item| self.origins.items.get(&item.id));
-        let vaults: Vec<EditorVault> = self
-            .vaults
-            .iter()
+        let allowed = match existing.as_ref() {
+            Some(item) => match self.editor_destinations(item) {
+                Ok(ids) => Some(ids),
+                Err(err) => return self.refused(err, cx),
+            },
+            None => None,
+        };
+        let vaults: Vec<EditorVault> = self.visible_vault_indices().into_iter()
+            .map(|index| &self.vaults[index])
+            .filter(|vault| vault.writable && allowed.as_ref().is_none_or(|ids| ids.contains(&vault.id)))
             .filter(|vault| existing.is_some() || self.nav != Nav::General || self.in_general(vault.id))
             .filter(|vault| existing.is_none() || self.origins.vaults.get(&vault.id) == owner)
             .map(|vault| EditorVault {
                 id: vault.id,
                 name: self.vault_label(vault),
+                vault_name: vault.name.clone(),
+                shared: vault.shared,
                 icon: vault.icon.clone(),
                 personal: vault.personal,
             })
@@ -1364,12 +1378,16 @@ impl MainScreen {
             field.kind == MARKER && field.value.as_str() == Template::Document.key()
         });
         let source = self.origins.vaults.get(&request.vault_id).cloned();
-        if !self.vaults.iter().any(|v| v.id == request.vault_id)
+        if !self.collections.shows(request.vault_id)
+            || !self.vaults.iter().any(|v| v.id == request.vault_id && v.writable)
             || request.draft.id.is_some_and(|id| self.origins.items.get(&id) != source.as_ref() || !self.items.iter().any(|row| row.id == id))
         {
-            return editor.update(cx, |editor, cx| editor.fail("Fiche indisponible.".to_owned(), cx));
+            return editor.update(cx, |editor, cx| editor.fail(crate::language::tr("Item unavailable.").to_owned(), cx));
         }
-        let outcome = self.with_store(source.as_ref(), |store| store.put_item(request.vault_id, request.draft));
+        let is_edit = request.is_edit;
+        let moving = request.origin.is_some_and(|(id, _)| id != request.vault_id);
+        let previous = request.draft.id.filter(|_| moving);
+        let outcome = self.with_store(source.as_ref(), |store| item_actions::save_draft(store, request));
         match outcome {
             Ok(saved) => {
                 self.close_modal(window, cx);
@@ -1378,13 +1396,16 @@ impl MainScreen {
                 }
                 self.selected = Some(saved.id);
                 if let Some(source) = source { self.origins.items.insert(saved.id, source); }
-                self.persist_logo(saved.id, editor.read(cx).logo_edit(), cx);
+                self.persist_logo(saved.id, previous, editor.read(cx).logo_edit(), cx);
                 self.revealed.clear();
+                if moving && matches!(self.nav, Nav::Vault(_) | Nav::General) {
+                    self.nav = Nav::Vault(saved.vault_id);
+                }
                 self.saved_item(saved.id, cx);
-                let done = if request.is_edit { "Élément mis à jour." } else { "Élément enregistré." };
+                let done = crate::language::tr(if moving { "Item moved." } else if is_edit { "Item updated." } else { "Item saved." });
                 self.show_toast(done.into(), cx);
                 if attach && self.engine.is_some() { self.pick_document(saved.id, cx) }
-                self.record_change(saved.id, if request.is_edit { "item_updated" } else { "item_created" }, done, cx);
+                self.record_change(saved.id, if is_edit { "item_updated" } else { "item_created" }, done, cx);
             }
             Err(err) => editor.update(cx, |editor, cx| editor.fail(err.to_string(), cx)),
         }
@@ -1983,6 +2004,8 @@ impl MainScreen {
                     .absolute().top(top).left_0().right_0()
                     .debug_selector(move || format!("vault-row-{index}"))
                     .group(line.clone())
+                    .id(("item-drop", index))
+                    .map(|line| self.item_drop_target(line, vault, cx))
                     .flex()
                     .items_center()
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -3116,6 +3139,7 @@ impl MainScreen {
             )
             .when(has_trailing, |line| line.child(trailing))
             .when(active, |row| row.debug_selector(|| "active-entry-row".to_owned()))
+            .map(|line| self.draggable_item(line, row, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.open_item_actions(id, event.position, window, cx);
@@ -4005,6 +4029,7 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
     let filter_text =
         format!("{} {} {} {}", item.title, item.username, item.urls.join(" "), item.tags.join(" ")).to_lowercase();
     ItemRow {
+        revision: (item.updated.ts, item.updated.counter, item.updated.actor),
         template: Template::of(&item),
         hosts: crate::site_icons::hosts(&item.urls),
         password_revision: password_revision(&item),
@@ -4535,7 +4560,7 @@ mod tests {
         assert_eq!(shown(cx, Nav::All), 7);
         form.update(cx, |form, cx| form.submit(cx));
         cx.run_until_parked();
-        assert_eq!(toast(cx), "Élément enregistré.");
+        assert_eq!(toast(cx), crate::language::tr("Item saved."));
         screen.read_with(cx, |screen, _| {
             assert!(screen.modal.is_none());
             let saved = screen.detail.as_ref().expect("the new entry is open");
@@ -4557,7 +4582,7 @@ mod tests {
             form.submit(cx);
         });
         cx.run_until_parked();
-        assert_eq!(toast(cx), "Élément mis à jour.");
+        assert_eq!(toast(cx), crate::language::tr("Item updated."));
         screen.read_with(cx, |screen, _| {
             let saved = screen.detail.as_ref().unwrap();
             assert_eq!(saved.id, created);

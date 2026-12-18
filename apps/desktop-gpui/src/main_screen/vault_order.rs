@@ -11,6 +11,7 @@ pub(super) struct VaultOrder {
     pub(super) scroll: ScrollHandle,
     list: ScrollHandle,
     preview: Option<Preview>,
+    pub(super) dragging_item: bool,
 }
 
 impl Drop for VaultOrder {
@@ -75,11 +76,12 @@ impl VaultOrder {
             scroll: ScrollHandle::new(),
             list: ScrollHandle::new(),
             preview: None,
+            dragging_item: false,
         }
     }
 
     pub(super) fn cancel(&mut self, window: &mut Window, cx: &mut Context<MainScreen>) -> bool {
-        self.preview.take().is_some() && cx.stop_active_drag(window)
+        (self.preview.take().is_some() || std::mem::take(&mut self.dragging_item)) && cx.stop_active_drag(window)
     }
 
     // Use fixed slots for hit testing. The animated rows can be between two slots.
@@ -165,7 +167,7 @@ impl Render for VaultDrag {
 }
 
 impl MainScreen {
-    fn visible_vault_indices(&self) -> Vec<usize> {
+    pub(super) fn visible_vault_indices(&self) -> Vec<usize> {
         let ranks: HashMap<_, _> = self
             .vault_order
             .ids
@@ -230,6 +232,16 @@ impl MainScreen {
                 .eq(indices.iter().map(|&i| self.vaults[i].id))
             {
                 order.cancel(window, cx);
+            }
+        }
+        if order.dragging_item {
+            if cx.has_active_drag() {
+                let position = window.mouse_position();
+                if order.target(position, indices.len()).is_some() {
+                    order.scroll_at_edge(position, window);
+                }
+            } else {
+                order.dragging_item = false;
             }
         }
         let now = Instant::now();
@@ -360,6 +372,7 @@ mod tests {
             icon: None,
             personal: false,
             shared: false,
+            writable: true,
         });
         order.reorder(&rows, vec![first, last, new], 2, 0);
         assert_eq!(order.ids, [new, closed, hidden, first, last]);
