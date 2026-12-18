@@ -7,7 +7,7 @@ plugins {
 }
 
 // Release signing: android/key.properties (never committed). The upload keystore
-// and its password are in 1Password, vault Soflution, "LocalVault Android upload keystore".
+// and its password are in LocalVault, vault Agents, "LocalVault Android upload keystore".
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {
@@ -57,7 +57,7 @@ tasks.matching { it.name.startsWith("bundleRelease") || it.name.startsWith("asse
         if (!keystorePropertiesFile.exists()) {
             throw GradleException(
                 "Missing android/key.properties: release builds must be signed with the Play upload key " +
-                    "(1Password, vault Soflution, \"LocalVault Android upload keystore\")."
+                    "(LocalVault, vault Agents, \"LocalVault Android upload keystore\")."
             )
         }
     }
