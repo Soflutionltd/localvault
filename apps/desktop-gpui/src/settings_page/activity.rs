@@ -61,6 +61,7 @@ pub(crate) fn action(event: &ActivityEvent) -> String {
         "item_unarchived" => "Unarchived",
         "item_deleted" => "Moved to trash",
         "item_restored" => "Restored",
+        "item_shared" => "Item shared.",
         "field_copy" => "Field copied",
         "field_view" => "Field revealed",
         "browser_fill" => "Credentials supplied for autofill",

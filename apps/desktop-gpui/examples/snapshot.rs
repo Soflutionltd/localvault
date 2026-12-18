@@ -75,7 +75,8 @@ pub(super) fn run() {
     }
     let cards = std::env::args().nth(2).as_deref() == Some("--cards");
     let shortcuts = std::env::args().nth(2).as_deref() == Some("--shortcuts");
-    if insights || cards || shortcuts {
+    let item_menu = std::env::args().nth(2).as_deref() == Some("--item-menu");
+    if insights || cards || shortcuts || item_menu {
         localvault_gpui::language::apply("fr");
     }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
@@ -115,6 +116,16 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if item_menu {
+        settle(&mut cx);
+        let point = point(px(382.), px(159.));
+        cx.simulate_mouse_down(window.into(), point, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(window.into(), point, MouseButton::Right, Modifiers::none());
+        shoot(&mut cx, "item-menu.png");
+        click(&mut cx, 467., 476.);
+        shoot(&mut cx, "item-json.png");
+        return;
+    }
     if logos {
         if dark {
             // The offscreen window reports the platform appearance on the first frame.

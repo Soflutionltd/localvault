@@ -22,7 +22,7 @@ fn events_for(answer: &serde_json::Value, account: &str, item: Uuid) -> Result<V
         .map(|row| serde_json::from_value(row.clone()).map_err(|_| tr("History unavailable").to_owned())).collect()
 }
 
-fn when(ms: u64) -> String {
+pub(super) fn when(ms: u64) -> String {
     i64::try_from(ms).ok().and_then(|ms| Local.timestamp_millis_opt(ms).single())
         .map_or_else(|| tr("Unknown date").to_owned(), |date| date.format(if crate::language::code() == "en" { "%Y-%m-%d · %H:%M:%S" } else { "%d/%m/%Y · %H:%M:%S" }).to_string())
 }

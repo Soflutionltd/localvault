@@ -19,6 +19,16 @@ fn save_zoom(engine: Option<Engine>, step: ZoomStep) -> Result<u16, String> {
     Ok(saved.ui_zoom)
 }
 
+// A read-only item window must never act on the main list's selection.
+fn needs_main_selection(command: &MenuCommand) -> bool {
+    matches!(
+        command,
+        MenuCommand::CopyPassword | MenuCommand::CopyTotp | MenuCommand::CopyUsername
+            | MenuCommand::EditItem | MenuCommand::ToggleFavorite | MenuCommand::ToggleArchive
+            | MenuCommand::DeleteItem
+    )
+}
+
 impl UnlockScreen {
     pub(super) fn install_menu(screen: &Entity<Self>, window: &mut Window, cx: &mut App) {
         let handle = window.window_handle();
@@ -26,6 +36,31 @@ impl UnlockScreen {
         let (zoom, steps) = async_channel::unbounded();
         app_menu::listen(cx, move |command, cx| {
             let Some(screen) = owner.upgrade() else { return };
+            let active = cx.active_window();
+            let main_active = active.map_or_else(
+                || cx.windows().len() == 1,
+                |window| window.window_id() == handle.window_id(),
+            );
+            if !main_active {
+                if needs_main_selection(&command) {
+                    return;
+                }
+                if matches!(command, MenuCommand::CloseWindow | MenuCommand::Minimize
+                    | MenuCommand::ZoomWindow | MenuCommand::Fullscreen) {
+                    if let Some(active) = active {
+                        cx.defer(move |cx| {
+                            active.update(cx, |_, window, _| match command {
+                                MenuCommand::CloseWindow => window.remove_window(),
+                                MenuCommand::Minimize => window.minimize_window(),
+                                MenuCommand::ZoomWindow => window.zoom_window(),
+                                MenuCommand::Fullscreen => window.toggle_fullscreen(),
+                                _ => {}
+                            }).ok();
+                        });
+                    }
+                    return;
+                }
+            }
             if let MenuCommand::Zoom(step) = command {
                 let _ = zoom.try_send(step);
                 return;
@@ -152,6 +187,17 @@ impl UnlockScreen {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn detached_windows_cannot_act_on_another_selection() {
+        use super::{MenuCommand::*, needs_main_selection};
+        for command in [CopyPassword, CopyTotp, CopyUsername, EditItem, ToggleFavorite, ToggleArchive, DeleteItem] {
+            assert!(needs_main_selection(&command));
+        }
+        for command in [Lock, CloseWindow, Minimize, ZoomWindow, Fullscreen, Quit] {
+            assert!(!needs_main_selection(&command));
+        }
+    }
+
     #[gpui_kit::test]
     fn application_actions_reach_the_locked_gate_without_opening_a_vault(cx: &mut gpui_kit::TestAppContext) {
         use super::{Phase, Target, UnlockScreen, app_menu};

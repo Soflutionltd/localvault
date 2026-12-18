@@ -35,6 +35,7 @@ mod markdown;
 mod passkeys;
 mod system;
 mod transfer;
+mod item_actions;
 
 use crate::accounts_page::{AccountsEvent, AccountsPage, Start};
 use crate::devices_page::{DevicesEvent, DevicesPage};
@@ -444,6 +445,7 @@ impl SortMode {
 /// The menu open over the screen, one at a time.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Popover {
+    Item(item_actions::Target),
     Sidebar(Option<Template>),
     AddShortcut,
     Alerts(Uuid),
@@ -500,6 +502,7 @@ struct ItemRow {
 
 /// The window shown over the main screen to add or change an entry.
 enum Modal {
+    Item(Box<item_actions::Dialog>),
     Media(Box<media::MediaImport>),
     Picker(Entity<ItemPicker>),
     Editor(Entity<ItemEditor>),
@@ -1067,7 +1070,7 @@ impl MainScreen {
     }
 
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        if matches!(self.popover, Some(Popover::Alerts(_))) { self.popover = None }
+        if matches!(self.popover, Some(Popover::Alerts(_) | Popover::Item(_))) { self.popover = None }
         self.revealed.clear();
         self.passkey_to_remove = None;
         self.journal = insights::Journal::Closed;
@@ -1194,7 +1197,7 @@ impl MainScreen {
     }
 
     fn close_entry(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.popover, Some(Popover::Alerts(_))) { self.popover = None }
+        if matches!(self.popover, Some(Popover::Alerts(_) | Popover::Item(_))) { self.popover = None }
         self.attachment_preview = None;
         self.close_large_type(cx);
         self.passkey_to_remove = None;
@@ -1210,7 +1213,7 @@ impl MainScreen {
     }
 
     fn refused(&mut self, err: vault_core::Error, cx: &mut Context<Self>) {
-        self.show_toast(format!("Action impossible : {err}").into(), cx);
+        self.show_toast(format!("{} · {err}", crate::language::tr("Action failed")).into(), cx);
     }
 
     fn toggle_favorite(&mut self, id: Uuid, favorite: bool, cx: &mut Context<Self>) {
@@ -1227,10 +1230,10 @@ impl MainScreen {
             Ok(_) => {
                 if archived {
                     self.close_entry(cx);
-                    self.show_toast("Élément archivé.".into(), cx);
+                    self.show_toast(crate::language::tr("Item archived").into(), cx);
                 } else {
                     self.nav = Nav::All;
-                    self.show_toast("Élément désarchivé.".into(), cx);
+                    self.show_toast(crate::language::tr("Unarchived").into(), cx);
                 }
                 if archived {
                     self.record_change(id, "item_archived", "Élément archivé.", cx);
@@ -1248,7 +1251,7 @@ impl MainScreen {
         match outcome {
             Ok(()) => {
                 self.close_entry(cx);
-                self.show_toast("Déplacé vers Récemment supprimé.".into(), cx);
+                self.show_toast(crate::language::tr("Moved to trash").into(), cx);
                 self.record_change(id, "item_deleted", "Déplacé vers Récemment supprimé.", cx);
                 self.saved_item(id, cx);
             }
@@ -1261,7 +1264,7 @@ impl MainScreen {
         match outcome {
             Ok(_) => {
                 self.nav = Nav::All;
-                self.show_toast("Élément restauré.".into(), cx);
+                self.show_toast(crate::language::tr("Restored").into(), cx);
                 self.record_change(id, "item_restored", "Élément restauré.", cx);
                 self.saved_item(id, cx);
             }
@@ -1403,7 +1406,9 @@ impl MainScreen {
         }
         self.log_usage("field_copy", cx);
         self.show_toast(
-            format!("{label} copié · effacé dans {CLIPBOARD_CLEAR_SECONDS} s.").into(),
+            crate::language::tr("{field} copied · clears in {seconds} s.")
+                .replace("{seconds}", &CLIPBOARD_CLEAR_SECONDS.to_string())
+                .replace("{field}", label).into(),
             cx,
         );
         cx.spawn(async move |_, cx| {
@@ -3110,6 +3115,11 @@ impl MainScreen {
                     )),
             )
             .when(has_trailing, |line| line.child(trailing))
+            .when(active, |row| row.debug_selector(|| "active-entry-row".to_owned()))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.open_item_actions(id, event.position, window, cx);
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if this.selected != Some(id) { this.remember_place(cx) }
                 this.select_item(id, cx);
@@ -3614,6 +3624,11 @@ impl Render for MainScreen {
             // A click anywhere else, or Escape, closes the menu that is open.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_popover(cx)))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && matches!(this.modal, Some(Modal::Item(_))) {
+                    this.close_modal(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "escape" && this.vault_order.cancel(window, cx) {
                     cx.stop_propagation();
                     return;
@@ -3664,7 +3679,12 @@ impl Render for MainScreen {
             .when(matches!(self.popover, Some(Popover::Sidebar(_) | Popover::AddShortcut)), |root| {
                 root.child(self.sidebar_menu(window, cx))
             })
+            .map(|root| match self.popover {
+                Some(Popover::Item(target)) => root.child(self.item_actions(target, window, cx)),
+                _ => root,
+            })
             .when_some(self.modal.as_ref(), |root, modal| match modal {
+                Modal::Item(dialog) => root.child(self.item_dialog(dialog, cx)),
                 Modal::Media(form) => root.child(self.media_layer(form, cx)),
                 Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
@@ -4483,7 +4503,7 @@ mod tests {
             screen.select_item(bank, cx);
             screen.set_archived(bank, true, cx);
         });
-        assert_eq!(toast(cx), "Élément archivé.");
+        assert_eq!(toast(cx), crate::language::tr("Item archived"));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_none()));
         assert_eq!((shown(cx, Nav::All), shown(cx, Nav::Archived)), (7, 1));
         screen.update(cx, |screen, cx| screen.set_archived(bank, false, cx));
@@ -4491,7 +4511,7 @@ mod tests {
 
         // The bin: back from it, then destroyed for good.
         screen.update(cx, |screen, cx| screen.move_to_trash(bank, cx));
-        assert_eq!(toast(cx), "Déplacé vers Récemment supprimé.");
+        assert_eq!(toast(cx), crate::language::tr("Moved to trash"));
         assert_eq!((shown(cx, Nav::All), shown(cx, Nav::Trash)), (7, 1));
         screen.update(cx, |screen, cx| screen.restore(bank, cx));
         assert_eq!(shown(cx, Nav::All), 8);

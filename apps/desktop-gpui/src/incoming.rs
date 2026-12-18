@@ -5,6 +5,7 @@ use localvault_gpui::otpauth_link::{is_link, parse_otpauth_link};
 
 #[derive(Default)]
 pub(super) struct Incoming {
+    item: Option<uuid::Uuid>,
     link: Option<Zeroizing<String>>,
     invitation: Option<PathBuf>,
 }
@@ -25,7 +26,11 @@ fn invitation_path(raw: &str) -> Option<PathBuf> {
 
 impl Incoming {
     fn push(&mut self, value: Zeroizing<String>) {
-        if is_link(&value) {
+        if let Some(raw) = value.strip_prefix("localvault://item/") {
+            if let Ok(id) = uuid::Uuid::parse_str(raw) && raw == id.to_string() {
+                self.item = Some(id);
+            }
+        } else if is_link(&value) {
             self.link = Some(value);
         } else if let Some(path) = invitation_path(&value) {
             self.invitation = Some(path);
@@ -33,7 +38,7 @@ impl Incoming {
     }
 
     fn has_request(&self) -> bool {
-        self.link.is_some() || self.invitation.is_some()
+        self.item.is_some() || self.link.is_some() || self.invitation.is_some()
     }
 }
 
@@ -53,6 +58,9 @@ impl UnlockScreen {
             while let Ok(incoming) = requests.recv().await {
                 if this.update_in(cx, |this, window, cx| {
                     this.show_window(window, cx);
+                    if incoming.item.is_some() {
+                        this.incoming.item = incoming.item;
+                    }
                     if incoming.link.is_some() {
                         this.incoming.link = incoming.link;
                     }
@@ -74,6 +82,9 @@ impl UnlockScreen {
             return self.receive_invite(path, window, cx);
         }
         let Phase::Open(screen) = &self.phase else { return };
+        if let Some(id) = self.incoming.item.take() {
+            screen.update(cx, |screen, cx| screen.receive_item_link(id, window, cx));
+        }
         if let Some(raw) = self.incoming.link.take() {
             screen.update(cx, |screen, cx| match parse_otpauth_link(&raw) {
                 Ok(link) => screen.receive_otp_link(link, window, cx),
@@ -90,6 +101,23 @@ impl UnlockScreen {
 mod tests {
     use super::{Incoming, invitation_path};
     use zeroize::Zeroizing;
+
+    #[test]
+    fn private_links_only_accept_a_canonical_item_id() {
+        let id = uuid::Uuid::new_v4();
+        let mut incoming = Incoming::default();
+        for url in [
+            format!("https://item/{id}"),
+            format!("localvault://item/{id}?copy=password"),
+            format!("localvault://item/{id}/edit"),
+            format!("localvault://item/{id}#reveal"),
+        ] {
+            incoming.push(Zeroizing::new(url));
+            assert!(!incoming.has_request());
+        }
+        incoming.push(Zeroizing::new(format!("localvault://item/{id}")));
+        assert_eq!(incoming.item, Some(id));
+    }
 
     #[test]
     fn only_a_local_invitation_can_be_opened() {

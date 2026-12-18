@@ -338,3 +338,56 @@ Select vaults for this device. Each read is logged. Blocking access preserves yo
 No eligible vaults in this account. Personal vaults stay locked.	Aucun coffre éligible sur ce compte. Les coffres personnels restent verrouillés.	No hay bóvedas aptas en esta cuenta. Las personales permanecen bloqueadas.	Nessuna cassaforte idonea per questo account. Quelle personali restano bloccate.	Keine geeigneten Tresore in diesem Konto. Persönliche Tresore bleiben gesperrt.	Nenhum cofre elegível nesta conta. Os cofres pessoais permanecem bloqueados.
 Vault selection saved.	Sélection des coffres enregistrée.	Selección de bóvedas guardada.	Selezione delle casseforti salvata.	Tresorauswahl gespeichert.	Seleção de cofres guardada.
 Approve each client on its first connection. Set access while locked below.	Approuvez chaque client à sa première connexion. Réglez ci-dessous les accès après verrouillage.	Aprueba cada cliente en su primera conexión. Configura abajo el acceso tras el bloqueo.	Approva ogni client alla prima connessione. Configura qui sotto l’accesso dopo il blocco.	Bestätige jeden Client bei der ersten Verbindung. Lege unten den Zugriff bei Sperre fest.	Aprove cada cliente na primeira ligação. Configure abaixo o acesso após o bloqueio.
+Open item in new window	Ouvrir dans une nouvelle fenêtre	Abrir en una ventana nueva	Apri in una nuova finestra	In neuem Fenster öffnen	Abrir numa nova janela
+Remove from favorites	Retirer des favoris	Quitar de favoritos	Rimuovi dai preferiti	Aus Favoriten entfernen	Remover dos favoritos
+Add to favorites	Ajouter aux favoris	Añadir a favoritos	Aggiungi ai preferiti	Zu Favoriten hinzufügen	Adicionar aos favoritos
+Move	Déplacer	Mover	Sposta	Verschieben	Mover
+Duplicate	Dupliquer	Duplicar	Duplica	Duplizieren	Duplicar
+Copy username	Copier l’identifiant	Copiar nombre de usuario	Copia nome utente	Benutzernamen kopieren	Copiar nome de utilizador
+Copy password	Copier le mot de passe	Copiar contraseña	Copia password	Passwort kopieren	Copiar palavra-passe
+Copy 2FA code	Copier le code 2FA	Copiar código 2FA	Copia codice 2FA	2FA-Code kopieren	Copiar código 2FA
+Copy private link	Copier le lien privé	Copiar enlace privado	Copia link privato	Privaten Link kopieren	Copiar ligação privada
+Copy item UUID	Copier l’UUID de la fiche	Copiar UUID del elemento	Copia UUID dell’elemento	UUID des Eintrags kopieren	Copiar UUID do item
+Copy item as JSON…	Copier la fiche au format JSON…	Copiar el elemento como JSON…	Copia elemento in JSON…	Eintrag als JSON kopieren…	Copiar item como JSON…
+Sharing history	Historique de partage	Historial de uso compartido	Cronologia delle condivisioni	Freigabeverlauf	Histórico de partilhas
+Share	Partager	Compartir	Condividi	Teilen	Partilhar
+Unarchive	Désarchiver	Desarchivar	Ripristina dall’archivio	Aus Archiv holen	Desarquivar
+Archive	Archiver	Archivar	Archivia	Archivieren	Arquivar
+Move to trash	Mettre à la corbeille	Mover a la papelera	Sposta nel cestino	In den Papierkorb legen	Mover para o lixo
+Restore	Restaurer	Restaurar	Ripristina	Wiederherstellen	Restaurar
+This item changed. Open the menu again.	La fiche a changé. Rouvrez le menu.	El elemento cambió. Vuelve a abrir el menú.	L’elemento è cambiato. Riapri il menu.	Eintrag geändert. Öffne das Menü erneut.	O item mudou. Volte a abrir o menu.
+Unavailable vault	Coffre indisponible	Bóveda no disponible	Cassaforte non disponibile	Tresor nicht verfügbar	Cofre indisponível
+Linked copy	Copie liée	Copia vinculada	Copia collegata	Verknüpfte Kopie	Cópia associada
+Shared with	Partagé avec	Compartido con	Condiviso con	Geteilt mit	Partilhado com
+Username	Identifiant	Nombre de usuario	Nome utente	Benutzername	Nome de utilizador
+2FA code	Code 2FA	Código 2FA	Codice 2FA	2FA-Code	Código 2FA
+Invalid 2FA code.	Code 2FA invalide.	Código 2FA no válido.	Codice 2FA non valido.	Ungültiger 2FA-Code.	Código 2FA inválido.
+Private link	Lien privé	Enlace privado	Link privato	Privater Link	Ligação privada
+Cancel	Annuler	Cancelar	Annulla	Abbrechen	Cancelar
+Copy JSON	Copier le JSON	Copiar JSON	Copia JSON	JSON kopieren	Copiar JSON
+Shared vault	Coffre partagé	Bóveda compartida	Cassaforte condivisa	Geteilter Tresor	Cofre partilhado
+Item moved.	Fiche déplacée.	Elemento movido.	Elemento spostato.	Eintrag verschoben.	Item movido.
+Item duplicated.	Fiche dupliquée.	Elemento duplicado.	Elemento duplicato.	Eintrag dupliziert.	Item duplicado.
+Item shared.	Fiche partagée.	Elemento compartido.	Elemento condiviso.	Eintrag geteilt.	Item partilhado.
+Hide secrets	Masquer les secrets	Ocultar secretos	Nascondi segreti	Geheimnisse ausblenden	Ocultar segredos
+Show secrets	Afficher les secrets	Mostrar secretos	Mostra segreti	Geheimnisse anzeigen	Mostrar segredos
+Notes	Notes	Notas	Note	Notizen	Notas
+Attachment	Pièce jointe	Adjunto	Allegato	Anhang	Anexo
+Passkey	Clé d’accès	Clave de acceso	Chiave di accesso	Passkey	Chave de acesso
+Could not open the item window.	Impossible d’ouvrir la fenêtre de la fiche.	No se pudo abrir la ventana del elemento.	Impossibile aprire la finestra dell’elemento.	Eintragsfenster konnte nicht geöffnet werden.	Não foi possível abrir a janela do item.
+Could not export this item.	Impossible d’exporter cette fiche.	No se pudo exportar este elemento.	Impossibile esportare questo elemento.	Eintrag konnte nicht exportiert werden.	Não foi possível exportar este item.
+Item unavailable in the current account or collection.	Fiche indisponible dans ce compte ou cette collection.	Elemento no disponible en esta cuenta o colección.	Elemento non disponibile in questo account o raccolta.	Eintrag in diesem Konto oder dieser Sammlung nicht verfügbar.	Item indisponível nesta conta ou coleção.
+No sharing activity recorded on this device.	Aucun partage enregistré sur cet appareil.	No hay registros de uso compartido en este dispositivo.	Nessuna condivisione registrata su questo dispositivo.	Keine Freigaben auf diesem Gerät erfasst.	Sem partilhas registadas neste dispositivo.
+Moving changes the item UUID and invalidates its old links.	Le déplacement change l’UUID de la fiche. Ses anciens liens ne fonctionneront plus.	Al mover el elemento cambia su UUID y dejan de funcionar sus enlaces anteriores.	Spostando l’elemento cambia il suo UUID e i vecchi link non funzioneranno più.	Beim Verschieben ändert sich die UUID. Alte Links werden ungültig.	Mover o item altera o UUID e invalida as ligações antigas.
+Members of the selected vault can read this linked copy and future changes. Passkeys stay in the original.	Les membres du coffre choisi verront cette copie liée et ses futures modifications. Les clés d’accès restent sur la fiche d’origine.	Los miembros de la bóveda verán la copia vinculada y los cambios futuros. Las claves de acceso se quedan en el original.	I membri della cassaforte vedranno la copia collegata e le modifiche future. Le chiavi di accesso restano nell’originale.	Mitglieder sehen die verknüpfte Kopie und künftige Änderungen. Passkeys bleiben im Original.	Os membros do cofre verão a cópia associada e as alterações futuras. As chaves de acesso ficam no original.
+The new copy is independent. Passkeys stay in the original.	La copie est indépendante. Les clés d’accès restent sur la fiche d’origine.	La copia es independiente. Las claves de acceso se quedan en el original.	La copia è indipendente. Le chiavi di accesso restano nell’originale.	Die Kopie ist unabhängig. Passkeys bleiben im Original.	A cópia é independente. As chaves de acesso ficam no original.
+No other writable shared vault. Share a vault first.	Aucun autre coffre partagé accessible en écriture. Partagez d’abord un coffre.	No hay otra bóveda compartida con permiso de escritura. Comparte una bóveda primero.	Nessun’altra cassaforte condivisa modificabile. Condividi prima una cassaforte.	Kein weiterer beschreibbarer geteilter Tresor. Teile zuerst einen Tresor.	Não há outro cofre partilhado com permissão de escrita. Partilhe primeiro um cofre.
+No other writable vault in this account.	Aucun autre coffre accessible en écriture dans ce compte.	No hay otra bóveda con permiso de escritura en esta cuenta.	Nessun’altra cassaforte modificabile in questo account.	Kein weiterer beschreibbarer Tresor in diesem Konto.	Não há outro cofre com permissão de escrita nesta conta.
+Members of this vault will be able to read the item.	Les membres de ce coffre pourront lire la fiche.	Los miembros de esta bóveda podrán leer el elemento.	I membri della cassaforte potranno leggere l’elemento.	Mitglieder dieses Tresors können den Eintrag lesen.	Os membros deste cofre poderão ler o item.
+The clipboard will contain passwords, 2FA secrets, notes and custom fields in plain text. Attachments and passkeys are excluded.	Le presse-papiers contiendra en clair les mots de passe, les clés 2FA, les notes et les champs personnalisés. Les pièces jointes et les clés d’accès sont exclues.	El portapapeles contendrá contraseñas, secretos 2FA, notas y campos personalizados en texto plano. Se excluyen adjuntos y claves de acceso.	Gli appunti conterranno password, segreti 2FA, note e campi personalizzati in chiaro. Allegati e chiavi di accesso sono esclusi.	Passwörter, 2FA-Geheimnisse, Notizen und eigene Felder werden im Klartext kopiert. Anhänge und Passkeys sind ausgeschlossen.	As palavras-passe, os segredos 2FA, as notas e os campos personalizados serão copiados em texto simples. Anexos e chaves de acesso ficam de fora.
+Move…	Déplacer…	Mover…	Sposta…	Verschieben…	Mover…
+Duplicate…	Dupliquer…	Duplicar…	Duplica…	Duplizieren…	Duplicar…
+Share…	Partager…	Compartir…	Condividi…	Teilen…	Partilhar…
+Edit item	Modifier	Editar elemento	Modifica elemento	Eintrag bearbeiten	Editar item
+Action failed	Action impossible	Acción fallida	Azione non riuscita	Aktion fehlgeschlagen	A ação falhou
+{field} copied · clears in {seconds} s.	{field} copié · effacé dans {seconds} s.	{field} copiado · se borrará en {seconds} s.	{field} copiato · verrà cancellato tra {seconds} s.	{field} kopiert · wird in {seconds} s gelöscht.	{field} copiado · será apagado em {seconds} s.

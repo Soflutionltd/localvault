@@ -76,6 +76,16 @@
   <array>
     <dict>
       <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>CFBundleURLName</key>
+      <string>com.localvault.desktop.item</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>localvault</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeRole</key>
       <string>Editor</string>
       <key>CFBundleURLName</key>
       <string>com.localvault.desktop otpauth</string>
