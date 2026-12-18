@@ -18,7 +18,21 @@ async fn main() {
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect();
-    let _ = std::fs::write(mcp_pub_path(), pub_hex);
+    let _ = std::fs::write(mcp_pub_path(), &pub_hex);
+    let mut args = std::env::args().skip(1);
+    let profile = match args.next().as_deref() {
+        Some("--agent-profile") => {
+            Some(args.next().filter(|v| valid_profile(v)).unwrap_or_else(|| {
+                eprintln!("Invalid agent profile");
+                std::process::exit(2)
+            }))
+        }
+        None => None,
+        Some(_) => {
+            eprintln!("Unexpected option");
+            std::process::exit(2)
+        }
+    };
 
     let mut client: Option<IpcClient> = None;
     let stdin = BufReader::new(tokio::io::stdin());
@@ -45,10 +59,21 @@ async fn main() {
             }
         };
 
-        let response = handle_rpc(message, |request| {
+        let listing = message["method"] == "tools/list";
+        let response = handle_rpc(message, |mut request| {
+            let profile=profile.as_deref();
+            let peer=&pub_hex;
             let slot = &mut client;
             let secret = &key;
             async move {
+                let project=matches!(request["cmd"].as_str(),Some("project_run"|"project_list"));
+                if let Some(name)=profile {
+                    if !project {return Err("This agent profile only supports project actions".into());}
+                    sign_profile(name,peer,&mut request)?;
+                }
+                let fingerprint=if project {
+                    Some(request["proof"]["key"].as_str().unwrap_or(peer).chars().take(16).collect::<String>())
+                } else {None};
                 if slot.is_none() {
                     let connected = IpcClient::connect(&socket_path(), secret)
                         .await
@@ -65,7 +90,16 @@ async fn main() {
                     unreachable!()
                 };
                 match first_try {
-                    Ok(reply) => Ok(reply),
+                    Ok(mut reply) => {
+                        if reply["ok"] == false && let Some(id) = fingerprint {
+                            reply["error"]=json!(format!("Check Developer > Agents and verify the connector fingerprint {id}."));
+                        }
+                        Ok(reply)
+                    },
+                    Err(_) if request["cmd"]=="project_run" => {
+                        *slot=None;
+                        Err("Action status unknown. Check activity before retrying.".into())
+                    }
                     Err(_) => {
                         *slot = None;
                         let mut reconnected = IpcClient::connect(&socket_path(), secret)
@@ -83,10 +117,21 @@ async fn main() {
         })
         .await;
 
-        if let Some(reply) = response
-            && write_line(&mut stdout, &reply).await.is_err()
-        {
-            break;
+        if let Some(mut reply) = response {
+            if profile.is_some()
+                && listing
+                && let Some(tools) = reply["result"]["tools"].as_array_mut()
+            {
+                tools.retain(|tool| {
+                    matches!(
+                        tool["name"].as_str(),
+                        Some("project_actions" | "run_project_action")
+                    )
+                });
+            }
+            if write_line(&mut stdout, &reply).await.is_err() {
+                break;
+            }
         }
     }
 }
@@ -96,4 +141,39 @@ async fn write_line(stdout: &mut tokio::io::Stdout, value: &Value) -> std::io::R
     line.push('\n');
     stdout.write_all(line.as_bytes()).await?;
     stdout.flush().await
+}
+
+fn valid_profile(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
+
+#[cfg(target_os = "macos")]
+fn sign_profile(name: &str, peer: &str, request: &mut Value) -> Result<(), String> {
+    use security_framework::passwords::{get_generic_password, set_generic_password};
+    use zeroize::Zeroizing;
+    const SERVICE: &str = "com.localvault.mcp.project-profile";
+    let unavailable = "Agent profile unavailable";
+    let seed = match get_generic_password(SERVICE, name) {
+        Ok(bytes) => Zeroizing::new(bytes),
+        Err(error) if error.code() == -25300 => {
+            let mut fresh = Zeroizing::new(vec![0u8; 32]);
+            getrandom::fill(&mut fresh).map_err(|_| unavailable)?;
+            set_generic_password(SERVICE, name, &fresh).map_err(|_| unavailable)?;
+            fresh
+        }
+        Err(_) => return Err(unavailable.into()),
+    };
+    vault_native_host::project_identity::sign(
+        request,
+        peer,
+        seed.as_slice().try_into().map_err(|_| unavailable)?,
+    )
+}
+#[cfg(not(target_os = "macos"))]
+fn sign_profile(_: &str, _: &str, _: &mut Value) -> Result<(), String> {
+    Err("Named project connectors require macOS".into())
 }

@@ -356,6 +356,18 @@ pub(crate) fn serves(state: &AppState, cmd: &str) -> bool {
     !settings.mcp_block_when_locked && !settings.agent_open_vaults.is_empty()
 }
 
+pub(super) fn project_keys(state: &AppState, account: &str, vault: Uuid) -> Result<AgentVaultKeys, String> {
+    let id = vault.to_string();
+    if !serves(state, "reveal") || !entries(state).iter().any(|entry| entry.account_id == account && entry.vault_id == id) {
+        return Err("Vault locked".into());
+    }
+    let raw = read_secret(state, &key_name(account, &id))?;
+    let keys = ui(AgentVaultKeys::from_secret_string(vault, &raw))?;
+    let path = resolve_account_path(state, account, None);
+    ui(AgentVaultReader::open(&path, ui(AgentVaultKeys::from_secret_string(vault, &raw))?))?;
+    Ok(keys)
+}
+
 struct OpenVault {
     entry: AgentOpenVault,
     reader: AgentVaultReader,

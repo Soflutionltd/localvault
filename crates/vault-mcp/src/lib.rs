@@ -1,6 +1,7 @@
 use std::future::Future;
 
 mod write_tools;
+mod projects;
 
 use serde_json::{Value, json};
 
@@ -11,6 +12,7 @@ pub fn tools_schema() -> Value {
     let mut tools = read_tools_schema();
     if let Some(list) = tools.as_array_mut() {
         list.extend(write_tools::schemas());
+        list.extend(projects::schemas());
     }
     tools
 }
@@ -186,6 +188,7 @@ where
 
 fn build_ipc_request(tool_name: &str, args: &Value) -> Result<Value, String> {
     match tool_name {
+        "project_actions" | "run_project_action" => projects::request(tool_name, args),
         "list_vaults" => Ok(json!({
             "id": 1,
             "client": "mcp",
@@ -307,7 +310,10 @@ mod tests {
         .await
         .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 20);
+        assert_eq!(tools.len(), 22);
+        for name in ["project_actions", "run_project_action"] {
+            assert!(tools.iter().any(|tool| tool["name"] == name && tool["inputSchema"]["additionalProperties"] == false));
+        }
         assert!(tools.iter().any(|tool| tool["name"] == "search_archived_titles"
             && tool["inputSchema"]["required"] == json!(["vault_id", "query"])));
         for tool in tools {

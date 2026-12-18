@@ -1,3 +1,4 @@
+pub mod project_identity;
 mod error;
 mod proto;
 

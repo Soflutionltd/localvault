@@ -14,6 +14,7 @@ pub mod invitation_file;
 pub mod macos;
 pub mod mcp_tools;
 pub mod mcp_policy;
+pub mod projects;
 pub mod screen_capture;
 pub mod settings;
 pub mod touch;
@@ -105,6 +106,7 @@ pub struct AppState {
     agent_keys_memory: Mutex<HashMap<String, Zeroizing<String>>>,
     /// Agent reads served while locked, logged at the next unlock.
     locked_agent_reads: Mutex<Vec<agent_open::LockedAgentRead>>,
+    projects: Arc<Mutex<projects::Runtime>>,
     agent_guard: agent_guard::Guard,
 }
 
@@ -157,6 +159,7 @@ impl AppState {
     }
 
     fn cancel_openings(&self) {
+        self.projects.lock().unwrap_or_else(|e| e.into_inner()).clear_once();
         self.lock_generation.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.touch_awaiting_code.lock().unwrap_or_else(|err| err.into_inner()).take();
     }
@@ -264,6 +267,7 @@ impl AppState {
             tfa_overlay: Mutex::new(watchtower::load_tfa_overlay()),
             pending_failed_unlocks: Mutex::new(HashMap::new()),
             browser_unlocks: Mutex::new(HashMap::new()),
+            projects: Arc::default(),
             agent_keys_memory: Mutex::new(HashMap::new()),
             locked_agent_reads: Mutex::new(Vec::new()),
             agent_guard: agent_guard::Guard::persistent(settings::settings_path().with_file_name("agent-suspended.json")),
@@ -4750,6 +4754,12 @@ pub async fn handle_ipc_async(
         return Ok(json!({ "id": id, "ok": false, "error": "Client LocalVault non autorisé." }));
     }
     if is_mcp {
+        if matches!(cmd, "project_run" | "project_list") {
+            return Ok(match projects::dispatch(&state, &request).await {
+                Ok(reply) => reply,
+                Err(_) => json!({"id":id,"ok":false,"error":"Action unavailable. Check the connector, vault and project in Developer > Agents."}),
+            });
+        }
         if !matches!(cmd, "vaults" | "list_items" | "search" | "reveal" | "totp" | "status")
             && !mcp_tools::is_agent_command(cmd)
         {
@@ -9539,6 +9549,7 @@ mod tests {
             tfa_overlay: Mutex::new(None),
             pending_failed_unlocks: Mutex::new(HashMap::new()),
             browser_unlocks: Mutex::new(HashMap::new()),
+            projects: Arc::default(),
             agent_keys_memory: Mutex::new(HashMap::new()),
             locked_agent_reads: Mutex::new(Vec::new()),
             agent_guard: Default::default(),
@@ -10253,6 +10264,10 @@ mod tests {
         }
         assert!(state.locked_agent_reads.lock().unwrap().is_empty());
         state.settings.lock().unwrap().mcp_block_when_locked = false;
+        // A locked vault may be readable, but never delegates a project POST.
+        let mut project = json!({"cmd":"project_run","client":"mcp","vault_id":agents,"project":"sample","action":"test"});
+        project[vault_native_host::PEER_KEY_FIELD]=json!("b".repeat(64));
+        assert!(projects::dispatch(&state,&project).await.is_err());
         missing_code();
         assert!(state.locked_agent_reads.lock().unwrap().is_empty());
 
@@ -11157,7 +11172,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    async fn agent_test_state() -> (AppState, Uuid, PathBuf) {
+    pub(super) async fn agent_test_state() -> (AppState, Uuid, PathBuf) {
         let dir = std::env::temp_dir().join(format!("lv-agent-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let db = dir.join("vault.db");

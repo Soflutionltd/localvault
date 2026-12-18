@@ -7089,6 +7089,18 @@ pub struct AgentVaultKeys {
 }
 
 impl AgentVaultKeys {
+    /// Domain-separated key for this device's project bindings. Old versions stay
+    /// readable after a vault rotation, but every rewrite uses the latest key.
+    pub fn project_key(&self, version: Option<u32>) -> Result<(u32, Zeroizing<[u8;32]>)> {
+        let (version, key) = self.keys.iter().filter(|(v,_)| version.is_none_or(|wanted| wanted == *v))
+            .max_by_key(|(v,_)| *v).ok_or(Error::NoVaultKey)?;
+        let mut output = Zeroizing::new([0u8;32]);
+        hkdf::Hkdf::<sha2::Sha256>::new(Some(self.vault_id.as_bytes()), key.as_slice())
+            .expand(b"localvault-device-project-bindings-v1", output.as_mut())
+            .map_err(|_| Error::Crypto("hkdf".into()))?;
+        Ok((*version,output))
+    }
+
     /// The text form stored in the keychain: `version:hex` pairs separated by commas.
     pub fn to_secret_string(&self) -> Zeroizing<String> {
         let mut out = Zeroizing::new(String::new());

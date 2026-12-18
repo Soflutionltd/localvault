@@ -8708,10 +8708,13 @@ name = "vault-mcp"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.3.4",
+ "security-framework",
  "serde",
  "serde_json",
  "tokio",
  "vault-native-host",
+ "zeroize",
 ]
 
 [[package]]
@@ -8719,6 +8722,7 @@ name = "vault-native-host"
 version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
+ "ed25519-dalek",
  "getrandom 0.3.4",
  "hex",
  "hkdf 0.12.4",
