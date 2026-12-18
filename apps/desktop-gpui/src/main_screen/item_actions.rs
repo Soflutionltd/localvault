@@ -27,7 +27,7 @@ impl Target {
     }
 
     fn read(self, store: &Store) -> vault_core::Result<Item> {
-        let item = store.get_item_any(self.id)?;
+        let item = readable_item(store, self.id)?;
         if Self::new(&item, store.vault_role(item.vault_id)?.can_write()) != self {
             return Err(Error::Message(
                 tr("This item changed. Open the menu again.").into(),
@@ -713,9 +713,9 @@ impl Render for Detached {
                 return None;
             }
             owner
-                .with_item(self.id, |store| store.get_item(self.id))
+                .with_item(self.id, |store| readable_item(store, self.id))
                 .ok()
-                .filter(|i| i.vault_id == self.vault)
+                .filter(|i| !i.deleted && i.vault_id == self.vault)
         });
         let Some(item) = item else {
             window.remove_window();
@@ -816,6 +816,32 @@ mod tests {
             .find(|i| !i.username.is_empty() && !i.password.is_empty() && !i.archived && !i.deleted)
             .unwrap();
         (dir, store, login)
+    }
+
+    #[test]
+    fn autofill_only_shares_are_unavailable_to_desktop_actions_and_lists() {
+        use vault_core::{Error, Role};
+
+        let (dir, mut owner, entry) = fixture();
+        let mut member =
+            crate::demo::open_demo_vault(&dir.path().join("member.db"), "synthetic").unwrap();
+        let vault = owner.create_vault("Shared", VaultKind::Shared).unwrap();
+        owner
+            .invite(vault, &member.identity().unwrap(), Role::Autofill)
+            .unwrap();
+        let shared = owner.duplicate_item(entry.id, Some(vault)).unwrap();
+        let ops = owner
+            .export_ops_since(&[vault], &member.watermarks().unwrap())
+            .unwrap();
+        member.apply_remote_ops(&ops).unwrap();
+        assert_eq!(member.vault_role(vault).unwrap(), Role::Autofill);
+        let target = Target::new(&shared, false);
+        assert!(matches!(target.read(&member), Err(Error::AccessDenied)));
+        for include_hidden in [true, false] {
+            let rows = super::readable_items(&member, include_hidden).unwrap();
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|item| item.vault_id != vault));
+        }
     }
 
     #[test]

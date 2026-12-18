@@ -3280,3 +3280,17 @@ fn moving_an_edit_rejects_a_read_only_destination() {
     assert!(matches!(member.move_edited_item(destination, edit), Err(Error::AccessDenied)));
     assert_eq!(member.get_item(item.id).unwrap().title, "Original");
 }
+
+#[test]
+fn autofill_cannot_duplicate_a_secret_into_a_writable_vault() {
+    let (_owner_dir, mut owner) = fresh("owner.db");
+    let (_member_dir, mut member) = fresh("member.db");
+    let personal = member.ensure_personal_vault().unwrap();
+    let shared = owner.create_vault("Shared", VaultKind::Shared).unwrap();
+    owner.invite(shared, &member.identity().unwrap(), Role::Autofill).unwrap();
+    let item = owner.put_item(shared, login("Sample", "https://example.test", "demo")).unwrap();
+    sync(&mut owner, &mut member);
+    assert_eq!(member.vault_role(shared).unwrap(), Role::Autofill);
+    assert!(matches!(member.duplicate_item(item.id, Some(personal)), Err(Error::AccessDenied)));
+    assert!(member.list_items(personal).unwrap().is_empty());
+}

@@ -237,7 +237,7 @@ fn read_audit(store: &Store, breached: &HashMap<Uuid, u64>, record: bool) -> Res
 
 fn read_audit_with(store: &Store, breached: &HashMap<Uuid, u64>, record: bool, feeds: &watch::Feeds) -> Result<Audit, String> {
     let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
-    let items = store.list_all_items().map_err(unreadable)?;
+    let items = readable_items(store, false).map_err(unreadable)?;
     let dismissed: HashSet<String> = store.list_dismissed_alerts().map_err(unreadable)?.into_iter().collect();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
     let mut audit = audit_of(&items, now, breached, &dismissed, feeds);
@@ -581,12 +581,33 @@ fn read_vaults(store: &Store) -> Result<Vec<VaultRow>, String> {
         .collect())
 }
 
+// The browser may fill credentials that desktop views must never expose.
+fn readable_item(store: &Store, id: Uuid) -> vault_core::Result<Item> {
+    let item = store.get_item_any(id)?;
+    if !store.vault_role(item.vault_id)?.can_reveal_secret() {
+        return Err(vault_core::Error::AccessDenied);
+    }
+    Ok(item)
+}
+
+fn readable_items(store: &Store, include_hidden: bool) -> vault_core::Result<Vec<Item>> {
+    let allowed: HashSet<_> = store.list_vaults()?.into_iter()
+        .filter(|vault| vault.role.can_reveal_secret())
+        .map(|vault| vault.id)
+        .collect();
+    let mut items = store.list_all_items()?;
+    if include_hidden {
+        items.extend(store.list_archived_items()?);
+        items.extend(store.list_deleted_items()?);
+    }
+    items.retain(|item| allowed.contains(&item.vault_id));
+    Ok(items)
+}
+
 /// Every entry the lists can show: the current ones, the archive and the bin.
 fn read_items(store: &Store) -> Result<Vec<ItemRow>, String> {
     let unreadable = |err: vault_core::Error| format!("Coffre illisible : {err}");
-    let mut items = store.list_all_items().map_err(unreadable)?;
-    items.extend(store.list_archived_items().map_err(unreadable)?);
-    items.extend(store.list_deleted_items().map_err(unreadable)?);
+    let items = readable_items(store, true).map_err(unreadable)?;
     let created = store.item_created_timestamps().map_err(unreadable)?;
     Ok(items
         .into_iter()
@@ -884,7 +905,7 @@ impl MainScreen {
         let listed = if self.all_accounts {
             self.merged_lists().map(|lists| lists.live)
         } else {
-            self.vault.store().list_all_items().map_err(|err| err.to_string())
+            readable_items(&self.vault.store(), false).map_err(|err| err.to_string())
         };
         let mut revisions = HashMap::new();
         let mut ranges = crate::watchtower::PasswordRanges::default();
@@ -1079,7 +1100,7 @@ impl MainScreen {
         self.revealed.clear();
         self.passkey_to_remove = None;
         self.journal = insights::Journal::Closed;
-        let outcome = self.with_item(id, |store| store.get_item_any(id));
+        let outcome = self.with_item(id, |store| readable_item(store, id));
         match outcome {
             Ok(item) if !self.collections.shows(item.vault_id) => {
                 self.close_entry(cx);
@@ -1187,7 +1208,7 @@ impl MainScreen {
             self.nav = Nav::All;
         }
         self.journal = insights::Journal::Closed;
-        self.detail = self.selected.and_then(|id| self.with_item(id, |store| store.get_item_any(id)).ok());
+        self.detail = self.selected.and_then(|id| self.with_item(id, |store| readable_item(store, id)).ok());
         self.load_timeline(cx);
         self.enforce_collection(cx);
         self.refresh_links(cx);
@@ -1316,8 +1337,7 @@ impl MainScreen {
         cx.notify();
     }
 
-    /// A new entry goes to the personal vault unless another is chosen in the editor; an entry
-    /// that exists stays in its vault.
+    /// Start edits in the current vault. Switching vaults only takes effect on save.
     fn open_editor(&mut self, kind: impl Into<Template>, existing: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
         if existing.as_ref().is_some_and(|item| self.icons.saving.contains(&item.id)) {

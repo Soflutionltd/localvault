@@ -3610,6 +3610,9 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<Item> {
         let source = self.get_item_any(item_id)?;
+        if !self.role_of(source.vault_id)?.can_reveal_secret() {
+            return Err(Error::AccessDenied);
+        }
         let dest_vault = target_vault_id.unwrap_or(source.vault_id);
         if !self.role_of(dest_vault)?.can_write() {
             return Err(Error::AccessDenied);
