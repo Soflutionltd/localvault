@@ -101,3 +101,33 @@
 +                    val format = getCompressFormat(context, originalImageUri, compressionQuality)
                      val compressedFile = createImageFile(context, format)
                      CompressedBitmapWriter.write(compressedFile) { output ->
+--- a/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/tasks/BaseFlutterTask.kt
++++ b/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/tasks/BaseFlutterTask.kt
+@@ -11,3 +11,5 @@
+ import org.gradle.api.tasks.OutputFiles
++import org.gradle.process.ExecOperations
+ import java.io.File
++import javax.inject.Inject
+
+@@ -21,3 +23,7 @@
+-open class BaseFlutterTask : DefaultTask() {
++abstract class BaseFlutterTask : DefaultTask() {
++    @get:Inject
++    @get:Internal
++    abstract val execOperations: ExecOperations
++
+     @Internal
+     var flutterRoot: File? = null
+--- a/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/tasks/BaseFlutterTaskHelper.kt
++++ b/opt/flutter/packages/flutter_tools/gradle/src/main/kotlin/tasks/BaseFlutterTaskHelper.kt
+@@ -12,4 +12,2 @@
+ import org.gradle.api.tasks.OutputFiles
+-import org.gradle.kotlin.dsl.support.serviceOf
+-import org.gradle.process.ExecOperations
+ import org.gradle.process.ExecSpec
+@@ -157,4 +155,3 @@
+         baseFlutterTask.logging.captureStandardError(LogLevel.ERROR)
+-        val execOps = baseFlutterTask.project.serviceOf<ExecOperations>()
+-        execOps.exec(createExecSpecActionFromTask(baseFlutterTask = baseFlutterTask))
++        baseFlutterTask.execOperations.exec(createExecSpecActionFromTask(baseFlutterTask = baseFlutterTask))
+     }
