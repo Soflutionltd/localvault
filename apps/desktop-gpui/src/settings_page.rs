@@ -1025,8 +1025,9 @@ impl SettingsPage {
 
     fn clear(&mut self, fields: &[&Entity<InputState>], window: &mut Window, cx: &mut Context<Self>) {
         for field in fields {
-            self.revealed.remove(&field.entity_id());
+            let was_revealed = self.revealed.remove(&field.entity_id());
             field.update(cx, |field, cx| {
+                if was_revealed { field.set_masked(true, window, cx); }
                 field.set_value("", window, cx);
             });
         }
