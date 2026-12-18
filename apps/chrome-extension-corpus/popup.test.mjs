@@ -2071,6 +2071,29 @@ test('new password stays within a composed form and requires a separate choice f
   });
 });
 
+test('a nested French signup heading offers both password choices despite a sign-in link', async () => {
+  await withPasswordChoices(async ({run,values,page}) => {
+    await page.evaluate(`document.body.innerHTML =
+      '<header><button>Se connecter</button></header><main><div><h1>S’inscrire</h1></div>' +
+      '<p>Vous avez déjà un profil ? <a href="#">Se connecter</a></p><section><form>' +
+      '<label>Prénom et nom<input name="fullName"></label>' +
+      '<label>Adresse e-mail<input type="email" name="email"></label>' +
+      '<label>Numéro de téléphone<input type="tel"></label>' +
+      '<label>Nom d’utilisateur<input name="username"></label>' +
+      '<label>Mot de passe<input name="password" type="password"></label>' +
+      '<p>12 à 26 caractères</p><p>Un caractère spécial (!@#$%&*)</p>' +
+      '<button>Continuer</button></form></section></main>';
+      document.querySelector('input[type=password]').focus();`);
+    for (let i=0;i<60 && !/Camille/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'), /Générer un mot de passe fort.*Utiliser le mot de passe habituel.*Camille/);
+    assert.deepEqual(await values(), ['', '', '', '', '']);
+    await run('fieldMenu.pickPassword(0)');
+    const generated = (await values()).at(-1);
+    assert.equal(generated.length, 20);
+    assert.ok(/^[A-Za-z0-9!@#$%&*]+$/.test(generated) && /[!@#$%&*]/.test(generated));
+  });
+});
+
 test('registration with a separate public username suggests identities and a new password', async () => {
   await withPasswordChoices(async ({run,values,fixture,set,page}) => {
     fixture.opening = true;

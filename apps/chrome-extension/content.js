@@ -465,10 +465,22 @@ function isForeignFrame(rulesText = "") {
     if (owned.some(c => c.autocomplete?.split(/\s+/).includes("current-password"))) return false;
     if (detect.isPublicHandle(identity.username) || login.newPasswords.length) return true;
     if (hasLoginButton(form)) return false;
-    const heading = form.parentElement?.querySelector(":scope > :is(h1, h2, [role=heading])");
-    return detect.isSignup(form.innerText) ||
-      Boolean(heading && (heading.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING) &&
-        detect.isSignup(heading.innerText));
+    const signup = text => detect.isSignup(text.replace(/’/g, "'"));
+    if (signup(form.innerText)) return true;
+    // The title can live in a sibling of the form's wrapper. Stop at the nearest
+    // heading, and never borrow a title from a different form or navigation bar.
+    for (let node = form, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
+      for (let prev = node.previousElementSibling; prev; prev = prev.previousElementSibling) {
+        if (prev.matches("form, [role=form]") || prev.querySelector("form, [role=form]")) return false;
+        const selector = "h1, h2, [role=heading]";
+        const headings = prev.matches(selector) ? [prev] : prev.querySelectorAll(selector);
+        for (const heading of Array.from(headings).reverse()) {
+          if (!heading.closest("nav, aside, footer") && isElementVisible(heading)) return signup(heading.innerText);
+        }
+      }
+      if (node.matches("main, [role=main], dialog, [role=dialog]")) break;
+    }
+    return false;
   }
 
   function isNewPasswordContext(target, detailedKind, controls) {
@@ -2436,7 +2448,9 @@ function isForeignFrame(rulesText = "") {
 
   function fillGeneratedPassword() {
     if (!currentField) return;
-    const generated = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true });
+    const rulesText = credentialForm(currentField)?.innerText || "";
+    const allowedSymbols = rulesText.match(/(?:caractère spécial|special character)\s*:?\s*\(([!@#$%&*+=?_-]{2,20})\)/i)?.[1];
+    const generated = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true, allowedSymbols });
     fillPasswordValue(currentField, generated, { offerSave: isRegistrationWithHandle(currentField) ? "once-sent" : "now" });
     closePopup();
   }

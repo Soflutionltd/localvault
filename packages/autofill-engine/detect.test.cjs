@@ -300,6 +300,8 @@ test("parseCardRecord & formatCardValueForField handle formats and selects", () 
 test("generateSmartPassword supports random, memorable and PIN modes", () => {
   const rnd = detect.generateSmartPassword({ mode: "random", length: 24, digits: true, symbols: true });
   assert.equal(rnd.length, 24);
+  const restricted = detect.generateSmartPassword({ allowedSymbols: "!@" });
+  assert.ok(/^[A-Za-z0-9!@]+$/.test(restricted) && /[!@]/.test(restricted));
   const mem = detect.generateSmartPassword({ mode: "memorable", words: 4, digits: true });
   assert.equal(mem.split("-").length, 4);
   const pin = detect.generateSmartPassword({ mode: "pin", length: 6 });

@@ -1148,7 +1148,10 @@
     const lower = "abcdefghijkmnopqrstuvwxyz";
     const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
     const digits = "23456789";
-    const symbols = "!@#$%&*+-=?_";
+    const defaultSymbols = "!@#$%&*+-=?_";
+    const symbols = options.allowedSymbols
+      ? [...defaultSymbols].filter(char => options.allowedSymbols.includes(char)).join("") || defaultSymbols
+      : defaultSymbols;
     const useDigits = options.digits !== false;
     const useSymbols = options.symbols !== false;
 
