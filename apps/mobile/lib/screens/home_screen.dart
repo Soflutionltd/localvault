@@ -84,9 +84,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     CredentialExchangeBridge.setHandlers(
-      onReady: _drainCredentialExchange,
-      onError: (msg) {
-        if (mounted) _snack(credentialTransferError(msg));
+      onReady: () async {
+        if (!mounted || _locking) return;
+        _backupPrompt.deferForTransfer();
+        await _drainCredentialExchange();
       },
     );
     unawaited(_openAccount());
@@ -194,24 +195,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (!mounted || _locking) return;
     setState(() => _accountVerified = true);
     _startSyncWatch();
-    await _refreshAll();
-    if (mounted) await _drainCredentialExchange();
+    // An import should not wait behind the security audit or cloud sync.
+    await _drainCredentialExchange();
+    if (mounted && !_locking) await _refreshAll();
   }
 
+  final _backupPrompt = OptionalBackupPrompt();
   bool _credentialExchangeBusy = false;
+  bool _credentialExchangeRequested = false;
 
   bool get _french => WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
 
   Future<void> _drainCredentialExchange() async {
-    if (_credentialExchangeBusy || !mounted || !_accountVerified || _accountTotpPageOpen || _locking) return;
+    if (!mounted || !_accountVerified || _accountTotpPageOpen || _locking) return;
+    if (_credentialExchangeBusy) {
+      _credentialExchangeRequested = true;
+      return;
+    }
+    final generation = _accountGeneration;
+    bool isCurrent() => mounted && !_locking && _accountVerified &&
+        !_accountTotpPageOpen && generation == _accountGeneration;
     _credentialExchangeBusy = true;
     try {
       final err = await CredentialExchangeBridge.consumeLastError();
-      if (err != null && err.isNotEmpty && mounted) _snack(credentialTransferError(err));
-      while (mounted) {
+      if (err != null && err.isNotEmpty && isCurrent()) _snack(credentialTransferError(err));
+      while (isCurrent()) {
         final payload = await CredentialExchangeBridge.peekPendingPayload();
         if (payload == null || payload.isEmpty) break;
-        if (!await accountTotpReady()) return;
+        if (!isCurrent() || !await accountTotpReady() || !isCurrent()) return;
         final List<TransferKey> keys;
         try {
           keys = TransferKey.read(payload);
@@ -238,17 +249,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final active = accounts.where((account) => account.active).firstOrNull;
         final vaults = (await listVaults()).where((vault) =>
           const {'owner', 'editor', 'admin', 'manager', 'coowner'}.contains(vault.role)).toList();
-        if (!mounted || active == null || !active.unlocked || _accountTotpPageOpen) return;
+        if (!mounted || !isCurrent() || active == null || !active.unlocked) return;
         final destination = active.name.trim().isEmpty ? active.email : active.name;
         final selection = await chooseTransfer(context, keys, destination, vaults, source: source);
-        if (!mounted) return;
+        if (!isCurrent()) return;
         if (selection == null) {
           await CredentialExchangeBridge.ackPendingPayload();
           continue;
         }
         final (:key, :target) = selection;
         final current = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
-        if (!mounted || current?.id != active.id || _accountTotpPageOpen) return;
+        if (!isCurrent() || current?.id != active.id || !await accountTotpReady() || !isCurrent()) return;
         final report = await importCredentialExchange(
           jsonPayload: key == null ? payload : key.selectedPayload(vaultId: target!),
           accountId: active.id,
@@ -271,6 +282,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
     } finally {
       _credentialExchangeBusy = false;
+      if (_credentialExchangeRequested) {
+        _credentialExchangeRequested = false;
+        unawaited(_drainCredentialExchange());
+      }
     }
   }
 
@@ -377,12 +392,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // Do not ask for recovery confirmation again after a normal unlock.
       await BiometricStore.finishPendingBackupSetup();
       if (!mounted || _locking) return;
-      final available = ICloudBackupBridge.getContainerPath().then((path) => path != null);
-      await Navigator.of(context).push<void>(
-        MaterialPageRoute(builder: (_) => BackupSetupPage(
-          icloudAvailable: available,
-          choose: _chooseBackup,
-        )),
+      await _backupPrompt.show(
+        context,
+        hasTransfer: CredentialExchangeBridge.hasIncomingTransfer,
+        icloudAvailable: () async => await ICloudBackupBridge.getContainerPath() != null,
+        choose: _chooseBackup,
       );
     } catch (err) {
       if (mounted && !_locking) _snack(deviceUnlockError(err));
@@ -1116,6 +1130,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _resumePreviousAccount() async {
     if (!mounted || _locking) return;
+    final generation = _accountGeneration;
     final previous = _activeAccount;
     if (previous == null) {
       await _lockNow();
@@ -1127,7 +1142,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await _lockNow();
         return;
       }
-      if (mounted && !_locking) setState(() => _accountVerified = true);
+      if (!mounted || _locking || generation != _accountGeneration) return;
+      setState(() => _accountVerified = true);
+      await _drainCredentialExchange();
     } catch (_) {
       await _lockNow();
     }
@@ -1149,6 +1166,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return false;
     }
     setState(() => _accountVerified = true);
+    await _drainCredentialExchange();
+    if (!mounted || _locking || generation != _accountGeneration) return false;
     await _refreshAll();
     return mounted && !_locking && generation == _accountGeneration;
   }

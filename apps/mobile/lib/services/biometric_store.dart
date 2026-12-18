@@ -851,17 +851,18 @@ class CredentialExchangeBridge {
   static const MethodChannel _channel =
       MethodChannel('com.soflution.localvault/credential_exchange');
 
-  static void setHandlers({
-    required Future<void> Function() onReady,
-    required void Function(String message) onError,
-  }) {
+  static Future<bool> hasIncomingTransfer() async {
+    if (!Platform.isIOS) return false;
+    return await _channel.invokeMethod<bool>('hasIncomingTransfer') == true;
+  }
+
+  static void setHandlers({required Future<void> Function() onReady}) {
     if (!Platform.isIOS) return;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onCredentialExchangeReady') {
+      if (call.method == 'onCredentialExchangeReady' ||
+          call.method == 'onCredentialExchangeError') {
+        // Both notifications refer to state retained by iOS until consumed.
         await onReady();
-      } else if (call.method == 'onCredentialExchangeError') {
-        final msg = (call.arguments as String?) ?? 'Erreur Credential Exchange';
-        onError(msg);
       }
     });
   }

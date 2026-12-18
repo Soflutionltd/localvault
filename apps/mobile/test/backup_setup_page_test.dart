@@ -6,6 +6,69 @@ import 'package:mobile/screens/backup_setup_page.dart';
 import 'package:mobile/theme.dart';
 
 void main() {
+  testWidgets('a queued or in-flight import skips the optional destination', (
+    tester,
+  ) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final prompt = OptionalBackupPrompt();
+    await prompt.show(
+      tester.element(find.byType(Scaffold)),
+      hasTransfer: () async => true,
+      icloudAvailable: () => fail('The import must not query iCloud'),
+      choose: (_) => fail('No backup should start'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(BackupSetupPage), findsNothing);
+  });
+
+  for (final state in ['idle', 'cancelled', 'failed', 'saved']) {
+    final saving = state != 'idle';
+    testWidgets(
+      'an incoming transfer waits for an active save to finish ($state)',
+      (tester) async {
+        await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: Text('Home'))),
+        );
+        final prompt = OptionalBackupPrompt();
+        final save = Completer<bool>();
+        final choices = <BackupChoice>[];
+        final closed = prompt.show(
+          tester.element(find.byType(Scaffold)),
+          hasTransfer: () async => false,
+          icloudAvailable: () async => false,
+          choose: (choice) {
+            choices.add(choice);
+            return save.future;
+          },
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(BackupSetupPage), findsOneWidget);
+        if (saving) {
+          await tester.tap(find.text('Save a copy'));
+          await tester.pump();
+        }
+        prompt.deferForTransfer();
+        await tester.pump();
+        if (saving) {
+          expect(find.byType(BackupSetupPage), findsOneWidget);
+          if (state == 'failed') {
+            save.completeError(StateError('Save failed'));
+          } else {
+            save.complete(state == 'saved');
+          }
+        }
+        final finished = state == 'failed'
+            ? expectLater(closed, throwsStateError)
+            : closed;
+        await tester.pumpAndSettle();
+        await finished;
+        expect(choices, saving ? [BackupChoice.files] : isEmpty);
+        expect(find.text('Home'), findsOneWidget);
+        expect(find.byType(BackupSetupPage), findsNothing);
+      },
+    );
+  }
+
   for (final available in [true, false]) {
     testWidgets(
       'French setup fits a narrow screen, iCloud available: $available',

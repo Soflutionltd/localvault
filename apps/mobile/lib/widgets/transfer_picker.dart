@@ -1,4 +1,5 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:mobile/screens/backup_setup_page.dart';
 import 'package:mobile/services/transfer_key.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 
@@ -12,136 +13,140 @@ Future<TransferSelection?> chooseTransfer(
 }) async {
   final french =
       WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
-  final selection = await showDialog<int>(
-    context: context,
-    barrierDismissible: false,
-    builder: (ctx) => AlertDialog(
-      title: Text(
-        french ? 'Transfert vers $accountName' : 'Transfer to $accountName',
+  String text(String english, String frenchText) =>
+      french ? frenchText : english;
+  final title = text('Import', 'Importer');
+  final destination = text(
+    'Transfer to $accountName',
+    'Transfert vers $accountName',
+  );
+  final origin = source == null ? null : text('From $source', 'Depuis $source');
+
+  Future<T?> step<T>({
+    required String heading,
+    required String description,
+    required List<Widget> Function(BuildContext) options,
+  }) => Navigator.of(context).push<T>(
+    MaterialPageRoute(
+      builder: (ctx) => ProtectionPage(
+        title: title,
+        icon: Icons.move_to_inbox_outlined,
+        heading: heading,
+        description: description,
+        children: [
+          ...options(ctx),
+          const SizedBox(height: 12),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(text('Cancel', 'Annuler')),
+          ),
+        ],
       ),
-      content: SizedBox(
-        width: double.maxFinite,
-        child: ListView(
-          shrinkWrap: true,
-          children: [
-            if (source != null) Text(french ? 'Depuis $source' : 'From $source'),
-            Text(
-              keys.isEmpty
-                  ? (french
-                        ? 'Ce transfert ne contient aucune clé d’accès.'
-                        : 'This transfer contains no passkeys.')
-                  : (french
-                        ? 'Choisissez une seule clé. Les autres données resteront hors du coffre.'
-                        : 'Choose one passkey. Other data will stay out of the vault.'),
-            ),
-            for (final (index, key) in keys.indexed)
-              ListTile(
-                title: Text(key.site),
-                subtitle: Text(
-                  keys
-                              .where(
-                                (other) =>
-                                    other.site == key.site &&
-                                    other.username == key.username,
-                              )
-                              .length >
-                          1
-                      ? '${key.username} · ${french ? "Clé" : "Key"} ${index + 1}'
-                      : key.username,
-                ),
-                onTap: () => Navigator.pop(ctx, index),
-              ),
-          ],
+    ),
+  );
+
+  final duplicates = <(String, String), int>{};
+  for (final key in keys) {
+    duplicates.update(
+      (key.site, key.username),
+      (count) => count + 1,
+      ifAbsent: () => 1,
+    );
+  }
+  final selection = await step<int>(
+    heading: destination,
+    description: [
+      ?origin,
+      if (keys.isNotEmpty)
+        text(
+          'Choose one passkey or import all entries.',
+          'Choisissez une clé d’accès ou importez toutes les fiches.',
+        )
+      else
+        text(
+          'Review the destination before importing.',
+          'Vérifiez la destination avant d’importer.',
+        ),
+    ].join('\n'),
+    options: (ctx) => [
+      OutlinedButton(
+        onPressed: () => Navigator.pop(ctx, -1),
+        child: Text(
+          text('Import all entries', 'Importer toutes les fiches'),
+          textAlign: TextAlign.center,
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(ctx),
-          child: Text(french ? 'Annuler' : 'Cancel'),
-        ),
-        TextButton(
-          onPressed: () => Navigator.pop(ctx, -1),
-          child: Text(
-            french ? 'Importer toutes les fiches' : 'Import all entries',
+      if (keys.isNotEmpty) ...[
+        const SizedBox(height: 16),
+        Text(
+          text(
+            'Selecting one passkey leaves all other data out of the vault.',
+            'Si vous choisissez une clé, les autres données resteront hors du coffre.',
           ),
         ),
       ],
-    ),
+      for (final (index, key) in keys.indexed)
+        ListTile(
+          title: Text(key.site),
+          subtitle: Text(
+            duplicates[(key.site, key.username)]! > 1
+                ? '${key.username} · ${text("Key", "Clé")} ${index + 1}'
+                : key.username,
+          ),
+          onTap: () => Navigator.pop(ctx, index),
+        ),
+    ],
   );
-  if (!context.mounted) return null;
-  if (selection == null) return null;
-  final key = selection < 0 ? null : keys[selection];
-  if (key == null) {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          french ? 'Importer toutes les fiches ?' : 'Import all entries?',
+  if (!context.mounted || selection == null) return null;
+  if (selection < 0) {
+    final confirmed = await step<bool>(
+      heading: text('Import all entries?', 'Importer toutes les fiches ?'),
+      description: [
+        ?origin,
+        destination,
+        text(
+          'Logins, passwords and passkeys will be imported into matching vaults. Members of shared vaults may be able to access imported entries.',
+          'Les identifiants, mots de passe et clés seront importés dans les coffres correspondants. Les membres des coffres partagés pourront avoir accès aux fiches importées.',
         ),
-        content: Text(
-          french
-              ? 'Les identifiants, mots de passe et clés seront importés dans les coffres correspondants. Vérifiez les noms des coffres partagés avant de continuer.'
-              : 'Logins, passwords and passkeys will be imported into matching vaults. Check shared vault names before continuing.',
+      ].join('\n'),
+      options: (ctx) => [
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text(text('Import all', 'Tout importer')),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(french ? 'Annuler' : 'Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: Text(french ? 'Tout importer' : 'Import all'),
-          ),
-        ],
-      ),
+      ],
     );
-    if (confirmed != true) return null;
-  }
-  String? target;
-  if (!context.mounted) return null;
-  if (key != null) {
-    target = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-          french
-              ? 'Enregistrer la clé de ${key.site}'
-              : 'Save the passkey for ${key.site}',
-        ),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(key.username),
-              Text(
-                french
-                    ? 'Choisissez le coffre de la fiche existante. Les membres d’un coffre partagé pourront utiliser cette clé.'
-                    : 'Choose the vault with the existing login. Members of a shared vault can use this passkey.',
-              ),
-              for (final vault in vaults)
-                ListTile(
-                  title: Text(vault.name),
-                  subtitle: Text(
-                    vault.kind == 'personal'
-                        ? (french ? 'Personnel' : 'Personal')
-                        : (french ? 'Partagé' : 'Shared'),
-                  ),
-                  onTap: () => Navigator.pop(ctx, vault.id),
-                ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text(french ? 'Annuler' : 'Cancel'),
-          ),
-        ],
-      ),
-    );
-    if (!context.mounted) return null;
-    if (target == null) return null;
+    if (!context.mounted || confirmed != true) return null;
+    return (key: null, target: null);
   }
 
+  final key = keys[selection];
+  final target = await step<String>(
+    heading: text(
+      'Save the passkey for ${key.site}',
+      'Enregistrer la clé de ${key.site}',
+    ),
+    description: [
+      key.username,
+      destination,
+      text(
+        'Choose the vault with the existing login. Members of a shared vault can use this passkey.',
+        'Choisissez le coffre de la fiche existante. Les membres d’un coffre partagé pourront utiliser cette clé.',
+      ),
+    ].join('\n'),
+    options: (ctx) => [
+      for (final vault in vaults)
+        ListTile(
+          title: Text(vault.name),
+          subtitle: Text(
+            vault.kind == 'personal'
+                ? text('Personal', 'Personnel')
+                : text('Shared', 'Partagé'),
+          ),
+          onTap: () => Navigator.pop(ctx, vault.id),
+        ),
+    ],
+  );
+  if (!context.mounted || target == null) return null;
   return (key: key, target: target);
 }

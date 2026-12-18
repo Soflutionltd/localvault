@@ -9,6 +9,58 @@ String _text(String english, String french) =>
 
 enum BackupChoice { files, icloud, later }
 
+/// Only the optional location choice may yield to an incoming transfer.
+/// Never dismiss recovery, verification, or a save the user already started.
+class OptionalBackupPrompt {
+  Route<void>? _route;
+  bool _saving = false;
+  bool _deferred = false;
+
+  void deferForTransfer() {
+    _deferred = true;
+    final route = _route;
+    if (!_saving && route != null && route.isCurrent) {
+      route.navigator!.pop();
+    }
+  }
+
+  Future<void> show(
+    BuildContext context, {
+    required Future<bool> Function() hasTransfer,
+    required Future<bool> Function() icloudAvailable,
+    required Future<bool> Function(BackupChoice) choose,
+  }) async {
+    if (await hasTransfer() || _deferred || !context.mounted) return;
+    final available = icloudAvailable();
+    Object? deferredError;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => BackupSetupPage(
+        icloudAvailable: available,
+        choose: (choice) async {
+          _saving = true;
+          try {
+            return await choose(choice) || _deferred;
+          } catch (error) {
+            if (!_deferred) rethrow;
+            // The page is closing. Report the failure to its caller instead.
+            deferredError = error;
+            return true;
+          } finally {
+            _saving = false;
+          }
+        },
+      ),
+    );
+    _route = route;
+    try {
+      await Navigator.of(context).push(route);
+      if (deferredError != null) throw deferredError!;
+    } finally {
+      _route = null;
+    }
+  }
+}
+
 class BackupSetupPage extends StatefulWidget {
   final Future<bool> icloudAvailable;
   final Future<bool> Function(BackupChoice) choose;
@@ -65,7 +117,7 @@ class _BackupSetupPageState extends State<BackupSetupPage> {
   }
 
   @override
-  Widget build(BuildContext context) => _ProtectionPage(
+  Widget build(BuildContext context) => ProtectionPage(
     title: _text('Backup', 'Sauvegarde'),
     icon: Icons.folder_copy_outlined,
     heading: _text('Back up your vaults', 'Sauvegarder vos coffres'),
@@ -122,7 +174,7 @@ class ResumeRecoveryPage extends StatelessWidget {
   const ResumeRecoveryPage({super.key});
 
   @override
-  Widget build(BuildContext context) => _ProtectionPage(
+  Widget build(BuildContext context) => ProtectionPage(
     title: _text('Recovery code', 'Code de secours'),
     icon: Icons.key_rounded,
     heading: _text('Did you save your code?', 'Avez-vous noté votre code ?'),
@@ -156,7 +208,7 @@ class RecoveryCodePage extends StatelessWidget {
   const RecoveryCodePage({super.key, required this.code});
 
   @override
-  Widget build(BuildContext context) => _ProtectionPage(
+  Widget build(BuildContext context) => ProtectionPage(
     title: _text('Recovery code', 'Code de secours'),
     icon: Icons.key_rounded,
     heading: _text('Keep this code safe', 'Conservez ce code en lieu sûr'),
@@ -210,14 +262,15 @@ class RecoveryCodePage extends StatelessWidget {
   );
 }
 
-class _ProtectionPage extends StatelessWidget {
+class ProtectionPage extends StatelessWidget {
   final String title;
   final IconData icon;
   final String heading;
   final String description;
   final List<Widget> children;
 
-  const _ProtectionPage({
+  const ProtectionPage({
+    super.key,
     required this.title,
     required this.icon,
     required this.heading,

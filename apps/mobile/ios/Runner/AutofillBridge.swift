@@ -217,12 +217,19 @@ enum CredentialExchangeChannel {
     private static let lock = NSLock()
     private static var channel: FlutterMethodChannel?
     private static var pendingPayloads: [String] = []
+    private static var importsInFlight = 0
     private static var lastError: String?
 
     static func register(messenger: FlutterBinaryMessenger) {
         let ch = FlutterMethodChannel(name: name, binaryMessenger: messenger)
         ch.setMethodCallHandler { call, result in
             switch call.method {
+            case "hasIncomingTransfer":
+                // Check intent without fetching credentials or consuming a pending error.
+                let pending = lock.withLock {
+                    importsInFlight > 0 || !pendingPayloads.isEmpty || lastError != nil
+                }
+                result(pending)
             case "peekPendingPayload":
                 lock.lock()
                 let next = pendingPayloads.first
@@ -312,7 +319,9 @@ enum CredentialExchangeChannel {
                 enqueueError("missing_transfer_token")
                 return true
             }
+            lock.withLock { importsInFlight += 1 }
             Task {
+                defer { lock.withLock { importsInFlight -= 1 } }
                 do {
                     let manager = ASCredentialImportManager()
                     let exported = try await manager.importCredentials(token: token)

@@ -107,6 +107,55 @@ void main() {
     },
   );
 
+  testWidgets('French password import uses full pages on a small iPhone', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    tester.platformDispatcher.localeTestValue = const Locale('fr');
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    TransferSelection? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                selected = await chooseTransfer(context, [], 'Demo', [
+                  vault,
+                ], source: 'Example');
+              },
+              child: const Text('Start'),
+            ),
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(String label) async {
+      final button = find.text(label);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('iCloud Drive'), findsNothing);
+    }
+
+    await tap('Start');
+    expect(find.textContaining('Depuis Example'), findsOneWidget);
+    expect(find.text('Transfert vers Demo'), findsOneWidget);
+    await tap('Importer toutes les fiches');
+    expect(selected, isNull);
+    expect(find.textContaining('Transfert vers Demo'), findsOneWidget);
+    await tap('Tout importer');
+    expect(selected, isNotNull);
+    expect(selected!.key, isNull);
+    expect(selected!.target, isNull);
+  });
+
   test('malformed items fail without exposing their content', () {
     expect(
       () => TransferKey.read('{"accounts":[null]}'),
