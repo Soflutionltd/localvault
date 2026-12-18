@@ -3229,12 +3229,16 @@ impl Store {
         if !role.can_write() {
             return Err(Error::AccessDenied);
         }
+        // A provider can issue multiple distinct credentials for the same RP and username.
         let duplicate = item.passkeys.iter().any(|existing| {
-            (!passkey.credential_id.is_empty() && existing.credential_id == passkey.credential_id)
-                || (!passkey.rp_id.is_empty()
+            if passkey.credential_id.is_empty() {
+                existing.credential_id.is_empty()
+                    && !passkey.rp_id.is_empty()
                     && existing.rp_id.eq_ignore_ascii_case(&passkey.rp_id)
                     && existing.user_name.eq_ignore_ascii_case(&passkey.user_name)
-                    && existing.credential_id.is_empty() == passkey.credential_id.is_empty())
+            } else {
+                existing.credential_id == passkey.credential_id
+            }
         });
         if duplicate {
             return Ok(item);

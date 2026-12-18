@@ -1580,6 +1580,37 @@ fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
 }
 
 #[test]
+fn passkey_registration_preserves_every_credential_returned_to_the_site() {
+    let (_directory, mut store) = fresh("passkey-registration.db");
+    let vault = store.ensure_personal_vault().unwrap();
+    let request = crate::PasskeyCreateRequest {
+        rp_id: "monapp.example".into(),
+        rp_name: "MonApp".into(),
+        user_name: "member@monapp.example".into(),
+        user_display_name: "Member".into(),
+        user_handle_b64: crate::encode_b64url(b"member"),
+        challenge_b64: crate::encode_b64url(b"synthetic-challenge"),
+        origin: "https://accounts.monapp.example".into(),
+        client_data_hash_b64: None,
+        exclude_credential_ids: Vec::new(),
+    };
+    let (login, first, _) = store
+        .create_passkey_and_save(Some(vault), None, request.clone())
+        .unwrap();
+    let (_, second, registration) = store
+        .create_passkey_and_save(Some(vault), Some(login.id), request.clone())
+        .unwrap();
+    assert_ne!(first.credential_id, second.credential_id);
+    assert_eq!(registration.credential_id_b64, second.credential_id);
+    let stored = store.get_item(login.id).unwrap();
+    assert_eq!(stored.passkeys.len(), 2);
+    for credential in [first, second] {
+        assert!(stored.passkeys.iter().any(|key| key.credential_id == credential.credential_id));
+        assert_eq!(store.add_passkey(login.id, credential).unwrap().passkeys.len(), 2);
+    }
+}
+
+#[test]
 fn webauthn_passkey_create_and_verify_assertion_roundtrip() {
     use p256::ecdsa::{DerSignature, VerifyingKey, signature::Verifier as _};
     use p256::pkcs8::DecodePublicKey as _;
