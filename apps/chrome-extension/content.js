@@ -6940,8 +6940,6 @@ function isForeignFrame(rulesText = "") {
       .btn:disabled { opacity: 0.6; cursor: wait; }
       .btn-primary { background: #2563eb; color: #ffffff; }
       .btn-primary:hover:not(:disabled) { background: #1d4ed8; }
-      .btn-secondary { background: #f1f5f9; color: #0f172a; border: 1px solid rgba(15, 23, 42, 0.1); }
-      .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
       .note { font-size: 11.5px; color: #64748b; text-align: center; line-height: 1.4; }
     `;
     const card = document.createElement("div");
@@ -7009,17 +7007,16 @@ function isForeignFrame(rulesText = "") {
     newItem: ["New item", "Nouvel élément", "Nuevo elemento", "Nuovo elemento", "Neues Objekt", "Novo elemento"],
     updateItem: ["Update existing item", "Mettre à jour l’élément existant", "Actualizar elemento existente", "Aggiorna elemento esistente", "Vorhandenes Objekt aktualisieren", "Atualizar elemento existente"],
     cancel: ["Cancel", "Annuler", "Cancelar", "Annulla", "Abbrechen", "Cancelar"],
-    other: ["Use a security key or another provider", "Utiliser une clé de sécurité ou un autre gestionnaire", "Usar una llave de seguridad u otro proveedor", "Usa una chiave di sicurezza o un altro gestore", "Sicherheitsschlüssel oder anderen Anbieter verwenden", "Usar uma chave de segurança ou outro gestor"],
     signIn: ["Use a passkey", "Utiliser une clé d’accès", "Usar una llave de acceso", "Usa una passkey", "Passkey verwenden", "Usar uma chave de acesso"],
     unlock: ["Unlock LocalVault", "Déverrouiller LocalVault", "Desbloquear LocalVault", "Sblocca LocalVault", "LocalVault entsperren", "Desbloquear o LocalVault"],
     retry: ["Try again", "Réessayer", "Reintentar", "Riprova", "Erneut versuchen", "Tentar novamente"],
     unavailable: ["LocalVault is unavailable.", "LocalVault est indisponible.", "LocalVault no está disponible.", "LocalVault non è disponibile.", "LocalVault ist nicht verfügbar.", "O LocalVault está indisponível."],
     empty: ["No matching passkey in LocalVault.", "Aucune clé d’accès correspondante dans LocalVault.", "No hay una llave de acceso compatible en LocalVault.", "Nessuna passkey corrispondente in LocalVault.", "Kein passender Passkey in LocalVault.", "Não há uma chave de acesso correspondente no LocalVault."],
     readOnly: ["No writable vault is available.", "Aucun coffre accessible en écriture.", "No hay una bóveda con permiso de escritura.", "Nessuna cassaforte disponibile in scrittura.", "Kein Tresor mit Schreibzugriff verfügbar.", "Nenhum cofre disponível para escrita."],
-    unsupported: ["This request needs another authenticator.", "Cette demande nécessite un autre moyen d’authentification.", "Esta solicitud requiere otro autenticador.", "Questa richiesta richiede un altro autenticatore.", "Diese Anfrage erfordert einen anderen Authentifikator.", "Este pedido requer outro autenticador."],
+    unsupported: ["LocalVault doesn’t support this request.", "LocalVault ne prend pas en charge cette demande.", "LocalVault no admite esta solicitud.", "LocalVault non supporta questa richiesta.", "LocalVault unterstützt diese Anfrage nicht.", "O LocalVault não oferece suporte a esta solicitação."],
   }).map(([key, translations]) => [key, translations[Math.max(0, cardLocale)]]));
 
-  function passkeyButton(label, action, style = "btn btn-secondary") {
+  function passkeyButton(label, action, style) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = style;
@@ -7038,7 +7035,6 @@ function isForeignFrame(rulesText = "") {
     const conditional = !creating && detail.conditional === true;
     const {card} = mountPasskeyModal(reqId, () => finish("cancel"), conditional);
     const active = () => activePasskeyReqId === reqId && card.isConnected;
-    const other = () => finish("fallback");
     const error = document.createElement("div");
     error.className = "err";
     error.setAttribute("role", "alert");
@@ -7112,11 +7108,13 @@ function isForeignFrame(rulesText = "") {
         }
         body.append(list);
       }
-      const actions = document.createElement("div");
-      actions.className = "actions";
-      if (retry) actions.append(passkeyButton(retry, () => refresh(retry === passkeyText.unlock), "btn btn-primary"));
-      actions.append(passkeyButton(passkeyText.other, other));
-      card.replaceChildren(header, body, error, actions);
+      card.replaceChildren(header, body, error);
+      if (retry) {
+        const actions = document.createElement("div");
+        actions.className = "actions";
+        actions.append(passkeyButton(retry, () => refresh(retry === passkeyText.unlock), "btn btn-primary"));
+        card.append(actions);
+      }
     }
 
     async function submit(command) {
@@ -7177,7 +7175,7 @@ function isForeignFrame(rulesText = "") {
       const exact = eligible.filter(item => username && item.username?.trim().toLowerCase() === username);
       const existingItem = exact.length === 1 ? exact[0] : null;
       const prompt = LocalVaultSavePrompt({
-        passkey:{...passkeyText, icon:createPasskeyIconSvg(18)},
+        passkey:passkeyText,
         candidate:{url:location.origin, username:detail.userName},
         existingItem, vaults:writable, domainMatches:eligible,
         title:detail.rpName || rpId, brand:globalThis.LocalVaultBrandIcon.forHost(location.hostname),
@@ -7185,7 +7183,6 @@ function isForeignFrame(rulesText = "") {
       }, event => {
         if (!active() || card.inert) return;
         if (event.type === "dismiss") return finish("cancel");
-        if (event.type === "other") return other();
         if (event.type !== "register") return;
         const vault = writable.find(v => v.id === event.vaultId);
         if (!vault) return;

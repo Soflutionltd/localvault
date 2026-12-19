@@ -298,14 +298,6 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     xBtn.addEventListener("click", () => emit({type:"dismiss"}));
     head.append(logo, heading);
     if (passkey) {
-      const other = document.createElement("button");
-      other.type = "button";
-      other.title = passkey.other;
-      other.setAttribute("aria-label", passkey.other);
-      other.style.cssText = xBtn.style.cssText + ";display:grid;place-items:center;";
-      other.append(passkey.icon);
-      other.addEventListener("click", () => emit({type:"other"}));
-      head.append(other);
       xBtn.title = passkey.cancel;
       xBtn.setAttribute("aria-label", passkey.cancel);
     }

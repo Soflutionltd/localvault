@@ -127,6 +127,7 @@ before(async () => {
           return {ok:true, credential_id_b64:'AQ', client_data_json_b64:'Ag', attestation_object_b64:'Aw',
             authenticator_data_b64:'BA', public_key_spki_b64:'BQ', account_id:command.account_id, vault_id:command.vault_id, item_id:command.item_id || 'created'};
         }
+        if (command.cmd === "passkey_list" && fixture.emptyPasskeys) return {ok:true, passkeys:[]};
         if (command.cmd === "passkey_list") return {ok:true, passkeys:[{item_id:'login-b', vault_id:'b', account_id:'two',
           user_name:'member@example.org', credential_id:'AQ', title:'Demo'}]};
         if (command.cmd === "passkey_sign") return {ok:true, credential_id_b64:command.credential_id,
@@ -2690,6 +2691,8 @@ test('passkey manager keeps the chosen destination and never silently falls back
       }
       assert.fail('Expected ' + label + ' in synthetic passkey dialog, got ' + content);
     };
+    const actions = () => run(`return Array.from(passkeyCard.querySelectorAll('button'),
+      b => b.getAttribute('aria-label') || b.title || b.textContent.trim())`);
     const clickButton = label => run(`Array.from(passkeyCard.querySelectorAll('button')).find(b =>
       b.textContent.trim()===${JSON.stringify(label)} || b.title===${JSON.stringify(label)}).click()`);
     const outcome = async expected => {
@@ -2704,6 +2707,7 @@ test('passkey manager keeps the chosen destination and never silently falls back
     await begin();
     const choices = await dialog('Enregistrer');
     assert.match(choices, /other@example.org/);
+    assert.doesNotMatch((await actions()).join(' '), /autre gestionnaire|clé de sécurité/i);
     assert.doesNotMatch(choices, /hidden@example.org/);
     await clickButton('Enregistrer');
     await outcome('AQ');
@@ -2775,8 +2779,22 @@ test('passkey manager keeps the chosen destination and never silently falls back
     await begin('create', 'other.example');
     await dialog('indisponible');
     assert.equal(await page.evaluate('return window.pkOutcome'), null);
-    await clickButton('Utiliser une clé de sécurité ou un autre gestionnaire');
-    await outcome('system');
+    assert.deepEqual(await actions(), ['Annuler', 'Réessayer']);
+    await clickButton('×');
+    await outcome('NotAllowedError');
+    fixture.emptyPasskeys = true;
+    await apply();
+    await begin('get');
+    await dialog('Aucune clé d’accès correspondante');
+    assert.deepEqual(await actions(), ['Annuler', 'Réessayer']);
+    assert.equal(await page.evaluate('return window.pkOutcome'), null);
+    delete fixture.emptyPasskeys;
+    await apply();
+    await clickButton('Réessayer');
+    await dialog('member@example.org');
+    assert.equal((await actions()).length, 2);
+    await run("passkeyCard.querySelector('.pk-item').click()");
+    await outcome('AQ');
     delete fixture.registrationFailure;
     fixture.vaults.push({...fixture.vaults[1], account_id:'one', account_name:'Demo'});
     fixture.siteItems.push({...fixture.siteItems[1], account_id:'one', username:'second@example.org'});
@@ -2787,6 +2805,10 @@ test('passkey manager keeps the chosen destination and never silently falls back
     await clickButton('Enregistrer');
     await outcome('AQ');
     assert.equal((await recorded()).account, 'one');
+    // Opting out of interception remains independent of the LocalVault prompt.
+    await page.evaluate("window.dispatchEvent(new CustomEvent('lv-passkey-guard-config', {detail:{enabled:false, intercept:false}}))");
+    await begin();
+    await outcome('system');
   }, '22-admin-icon.html?quick-fr');
 });
 
