@@ -897,7 +897,10 @@ test('Google logins use one bundled icon across domains, generic titles and cach
     await popup("Array.from(view.document.querySelectorAll('.list-row')).find(row => row.textContent.includes('demo5@')).click()");
     await until(`view.document.querySelector(".detail-avatar.brand-logo img[src='icons/google.svg']")?.naturalWidth > 0`);
     assert.deepEqual(await popup('view.iconCalls'), []);
-    const cached = await control.evaluate("return chrome.storage.session.get('lv_popup_snapshot').then(x => x.lv_popup_snapshot?.siteMatchesByDomain?.['accounts.google.com'])");
+    // The avatar can finish rendering before the session storage write completes.
+    const readCached = "chrome.storage.session.get('lv_popup_snapshot').then(snapshot => snapshot.lv_popup_snapshot?.siteMatchesByDomain?.['accounts.google.com'])";
+    await until(readCached);
+    const cached = await control.evaluate("return " + readCached);
     assert.equal(cached.length, items.length);
     assert.ok(cached.every(item => item.brandIcon === 'icons/google.svg' && !item.urls));
     for (const url of ['https://notgoogle.com', 'https://accounts.google.com.example.org', 'https://example.org/?next=google.com', 'https://user@google.com']) {
