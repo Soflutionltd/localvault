@@ -137,6 +137,12 @@ before(async () => {
         if (command.cmd === "passkey_sign") return {ok:true, credential_id_b64:command.credential_id,
           client_data_json_b64:'Ag', authenticator_data_b64:'BA', signature_b64:'BQ', user_handle_b64:'Bg'};
         if (command.cmd === "save") {
+          if (fixture.editFields) {
+            const item = items.find(row => row.id === command.item_id);
+            if (!item) return {ok:false};
+            Object.assign(item, {custom_fields:command.custom_fields, username:command.username, password:command.password});
+            await chrome.storage.local.set({fixture});
+          }
           await chrome.storage.session.set({savedItem:command.item_id || null, savedOrigin:command.url, savedTest:{vault:command.vault_id,password:command.password}});
           return {ok:true};
         }
@@ -761,6 +767,79 @@ test('the browser favicon appears in suggestions and the detail without a remote
     await popup("view.document.querySelectorAll('.list-row')[1].click()");
     await until("view.document.querySelector('.detail-title')?.textContent === " + JSON.stringify(nextTitle) +
       " && view.document.querySelector('.detail-avatar.site-icon img')?.naturalWidth > 0");
+  } finally {
+    await popup('view.close()');
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('editing keeps the site header and appends fields without replacing the login', async () => {
+  const page = await session.open('22-admin-icon.html');
+  const item = {id:'sample', account_id:'demo', vault_id:'v', account_name:'Demo', kind:'login',
+    title:'Workspace', urls:[page.url()], username:'00301', password:'fixture',
+    custom_fields:[
+      {name:'Key',kind:'security',value:'line1\nline2',section:'Protected'},
+      {name:'Backup',kind:'recovery_codes',value:'[]',section:'Codes'},
+    ]};
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items:[item], preview:true, editFields:true};
+  const click = selector => popup(`view.document.querySelector('${selector}').click()`);
+  const header = () => popup(`Array.from(view.document.querySelectorAll('.detail-crumb,.detail-title,.detail-sub'), node=>node.textContent)`);
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_locked:false})`);
+    await open('open');
+    await until("view.document.querySelector('.detail-avatar.site-icon img')?.naturalWidth > 0");
+    const original = await header();
+    assert.deepEqual(original.slice(1), [item.title,page.url()]);
+    assert.match(original[0], /Test/);
+    await popup("view.chrome.i18n.getUILanguage = () => 'fr-FR', true");
+    await click('.detail-vault-actions button');
+    await until("view.document.querySelector('.detail-avatar.site-icon img')?.naturalWidth > 0");
+    assert.deepEqual(await header(), original);
+    await click('.add-field');
+    await click('.detail-vault-bar button');
+    await click('.detail-vault-actions button');
+    assert.equal(await popup("view.document.querySelectorAll('.extra-field').length"), 0);
+    await click('.add-field');
+    assert.equal(await popup("view.document.activeElement.type"), 'email');
+    assert.equal(await popup("view.document.querySelector('.form-stack').checkValidity()"), false);
+    await popup("view.document.activeElement.value = 'second@example.org'");
+    await click('.add-field');
+    await popup(`(() => {
+      const row = view.document.querySelectorAll('.extra-field')[1];
+      const type = row.querySelector('select');
+      type.value = 'text';
+      type.dispatchEvent(new view.Event('change'));
+      row.querySelector('input').value = 'Reference';
+      row.querySelector('input:last-child').value = '0007';
+    })()`);
+    await click('.add-field');
+    await click('.extra-field:has(+ .add-field) button');
+    await click('.add-field');
+    await popup(`(() => {
+      const row = view.document.querySelectorAll('.extra-field')[2];
+      const type = row.querySelector('select');
+      type.value = 'security';
+      type.dispatchEvent(new view.Event('change'));
+      row.querySelector('input').value = 'Key';
+      row.querySelector('input[type=password]').value = 'synthetic';
+    })()`);
+    assert.equal(await popup("view.document.querySelector('.form-stack').checkValidity()"), true);
+    assert.equal(await popup("view.document.querySelector('#right-pane').scrollWidth <= view.document.querySelector('#right-pane').clientWidth"), true);
+    await click('.form-stack button[type=submit]');
+    await until("view.document.querySelector('#right-pane').textContent.includes('second@example.org')");
+    const saved = await control.evaluate("return chrome.storage.local.get('fixture').then(({fixture}) => fixture.items[0])");
+    assert.equal(saved.username, item.username);
+    assert.equal(saved.password, item.password);
+    assert.deepEqual(saved.custom_fields, [
+      item.custom_fields[0],
+      {name:'E-mail',kind:'email',value:'second@example.org',section:''},
+      {name:'Reference',kind:'text',value:'0007',section:''},
+      {name:'Key',kind:'security',value:'synthetic',section:''},
+      item.custom_fields[1],
+    ]);
+    assert.doesNotMatch(await popup("view.document.querySelector('#right-pane').textContent"), /synthetic|line1/);
   } finally {
     await popup('view.close()');
     await page.close();

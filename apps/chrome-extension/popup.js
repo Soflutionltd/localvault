@@ -1923,11 +1923,6 @@ function renderDetailPane(right) {
   const item = selectedDetail;
   const isAutofillOnly = Boolean(item.autofill_only || statusState.browserAutofillOnly);
 
-  if (editMode) {
-    renderEditItemPane(right, item);
-    return;
-  }
-
   // Vault & account breadcrumb + ⋮ menu (1Password style)
   const itemVault = getVaultById(item.vault_id, activeAccountScopeId || item.account_id);
   const vaultBar = el("div", "", "detail-vault-bar");
@@ -1945,7 +1940,15 @@ function renderDetailPane(right) {
   }
   vaultBar.append(crumb);
 
-  if (!isAutofillOnly) {
+  if (editMode && !isAutofillOnly) {
+    const cancelBtn = el("button", editLabels().cancel, "btn btn-secondary btn-sm");
+    cancelBtn.type = "button";
+    cancelBtn.addEventListener("click", () => {
+      editMode = false;
+      renderPanesOnly();
+    });
+    vaultBar.append(cancelBtn);
+  } else if (!isAutofillOnly) {
     const rightActions = el("div", "", "detail-vault-actions");
     const editBtn = el("button", "Modifier", "btn btn-secondary btn-sm");
     editBtn.type = "button";
@@ -1992,6 +1995,11 @@ function renderDetailPane(right) {
   );
   head.append(meta);
   right.append(head);
+
+  if (editMode && !isAutofillOnly) {
+    renderEditItemPane(right, item);
+    return;
+  }
 
   if (pageInfo.url && (!item.kind || item.kind === "login" || item.kind === "card" || item.kind === "identity")) {
     const actionsBar = el("div", "", "detail-actions detail-topbar");
@@ -2240,7 +2248,7 @@ function appendPasskeyRow(card, pk) {
   let recoveryEntries = [];
   let isStrictHostMatch = false;
   if (Array.isArray(item.custom_fields)) {
-    for (const field of item.custom_fields) {
+    for (const [index, field] of item.custom_fields.entries()) {
       if (!field.value) continue;
       if (field.kind === "recovery_codes") {
         recoveryEntries = detect.parseRecoveryCodes(field.value);
@@ -2252,11 +2260,12 @@ function appendPasskeyRow(card, pk) {
         );
         continue;
       }
-      const isSecret = field.kind === "password" || /cvv|cvc|pin|vérification|secret/i.test(field.name);
+      const isSecret = isSecretCustomField(field);
+      if (isAutofillOnly && isSecret) continue;
       appendFieldRow(card, field.name, field.value, {
         secret: isSecret,
         mono: isSecret || /numéro|numero|number/i.test(field.name),
-        fieldKey: `${field.section}:${field.name}`,
+        fieldKey: `custom:${index}`,
       });
     }
   }
@@ -2654,19 +2663,72 @@ function renderRecoveryCodesCard(right, item, entries) {
   right.append(card);
 }
 
-function renderEditItemPane(right, item) {
-  const head = el("div", "", "detail-actions");
-  head.append(el("strong", "Modifier l'élément"));
-  const cancelBtn = el("button", "Annuler", "btn btn-secondary btn-sm");
-  cancelBtn.type = "button";
-  cancelBtn.style.marginLeft = "auto";
-  cancelBtn.addEventListener("click", () => {
-    editMode = false;
-    renderPanesOnly();
-  });
-  head.append(cancelBtn);
-  right.append(head);
+function isSecretCustomField(field) {
+  return ["password", "security", "concealed"].includes(String(field.kind).toLowerCase()) ||
+    /cvv|cvc|pin|vérification|secret|password|mot de passe/i.test(field.name);
+}
 
+const extraFieldLabels = {
+  en: { cancel: "Cancel", add: "Add field", name: "Field name", value: "Value", type: "Field type", email: "Email", text: "Text", security: "Hidden", remove: "Remove field" },
+  fr: { cancel: "Annuler", add: "Ajouter un champ", name: "Nom du champ", value: "Valeur", type: "Type de champ", email: "E-mail", text: "Texte", security: "Masqué", remove: "Retirer le champ" },
+  es: { cancel: "Cancelar", add: "Añadir campo", name: "Nombre del campo", value: "Valor", type: "Tipo de campo", email: "Correo electrónico", text: "Texto", security: "Oculto", remove: "Quitar campo" },
+  it: { cancel: "Annulla", add: "Aggiungi campo", name: "Nome del campo", value: "Valore", type: "Tipo di campo", email: "E-mail", text: "Testo", security: "Nascosto", remove: "Rimuovi campo" },
+  de: { cancel: "Abbrechen", add: "Feld hinzufügen", name: "Feldname", value: "Wert", type: "Feldtyp", email: "E-Mail", text: "Text", security: "Verdeckt", remove: "Feld entfernen" },
+  pt: { cancel: "Cancelar", add: "Adicionar campo", name: "Nome do campo", value: "Valor", type: "Tipo de campo", email: "E-mail", text: "Texto", security: "Oculto", remove: "Remover campo" },
+};
+
+function editLabels() {
+  const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+  return extraFieldLabels[language] || extraFieldLabels.en;
+}
+
+function addCustomFieldEditor(form) {
+  const labels = editLabels();
+  const drafts = new Set();
+  const add = el("button", "+ " + labels.add, "btn btn-secondary btn-sm add-field");
+  add.type = "button";
+  add.addEventListener("click", () => {
+    const row = el("div", "", "extra-field");
+    const kind = el("select", "", "text-input");
+    kind.setAttribute("aria-label", labels.type);
+    for (const type of ["email", "text", "security"]) {
+      kind.append(new Option(labels[type], type));
+    }
+    const name = el("input", "", "text-input");
+    const value = el("input", "", "text-input");
+    for (const input of [name, value]) {
+      input.autocomplete = "off";
+      input.placeholder = input === name ? labels.name : labels.value;
+      input.setAttribute("aria-label", input.placeholder);
+    }
+    name.pattern = ".*\\S.*";
+    value.required = true;
+    value.type = "email";
+    kind.addEventListener("change", () => {
+      name.required = kind.value !== "email";
+      value.type = kind.value === "security" ? "password" : kind.value;
+      (name.required && !name.value ? name : value).focus();
+    });
+    const draft = { name, value, kind };
+    drafts.add(draft);
+    const remove = el("button", "×", "icon-btn");
+    remove.type = "button";
+    remove.title = labels.remove;
+    remove.setAttribute("aria-label", labels.remove);
+    remove.addEventListener("click", () => {
+      drafts.delete(draft);
+      row.remove();
+      add.focus();
+    });
+    row.append(kind, name, remove, value);
+    add.before(row);
+    value.focus();
+  });
+  form.append(add);
+  return drafts;
+}
+
+function renderEditItemPane(right, item) {
   const form = document.createElement("form");
   form.className = "form-stack";
   const inputs = {};
@@ -2687,9 +2749,11 @@ function renderEditItemPane(right, item) {
 
   addField("title", "Titre", item.title || "");
   let strictHostCheckbox = null;
+  let newFields;
   if (!item.kind || item.kind === "login") {
     addField("url", "Site web", item.urls?.[0] || "", "url");
     addField("username", "Nom d'utilisateur", item.username || "");
+    newFields = addCustomFieldEditor(form);
     addField("password", "Mot de passe", item.password || "", "password");
     addField("totp", "Clé 2FA (Base32 ou otpauth://)", item.totp_uri || "", "password");
     const strictWrap = el("label", "", "edit-field");
@@ -2724,10 +2788,11 @@ function renderEditItemPane(right, item) {
     : [];
   const customFieldInputs = editableCustomFields.map((field, index) => {
     const key = `cf_${index}`;
-    const isSecret = field.kind === "password" || field.kind === "security";
+    const isSecret = isSecretCustomField(field);
     addField(key, field.name || `Champ ${index + 1}`, field.value || "", isSecret ? "password" : "text");
     return { field, input: inputs[key], shownValue: inputs[key].value };
   });
+  if (!newFields) newFields = addCustomFieldEditor(form);
   addField("notes", "Notes", item.notes || "", "textarea");
 
   const saveBtn = el("button", "Enregistrer les modifications", "btn");
@@ -2750,6 +2815,12 @@ function renderEditItemPane(right, item) {
         kind: field.kind || "text",
         section: field.section || "",
       })),
+      ...Array.from(newFields, ({ name, value, kind }) => ({
+        name: name.value.trim() || kind.selectedOptions[0].textContent,
+        value: value.value,
+        kind: kind.value,
+        section: "",
+      })),
       ...preservedRecoveryFields.map((field) => ({
         name: field.name,
         value: field.value,
@@ -2765,11 +2836,7 @@ function renderEditItemPane(right, item) {
         section: "Sécurité",
       });
     }
-    if (
-      customFieldInputs.length > 0 ||
-      strictHostCheckbox !== null ||
-      preservedRecoveryFields.length > 0
-    ) {
+    if (nextCustomFields.length || strictHostCheckbox !== null) {
       payload.customFields = nextCustomFields;
     }
     if (!item.kind || item.kind === "login") {
