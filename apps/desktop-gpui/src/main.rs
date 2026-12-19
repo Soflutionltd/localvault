@@ -1315,6 +1315,13 @@ impl UnlockScreen {
             Request::MenuBar { keep, menu } => self.configure_tray(keep, menu, cx),
             Request::Event(event, payload) => match event.as_str() {
                 "refresh-app-menu" => self.refresh_menu(cx),
+                "site-icon-cached" => {
+                    if let Phase::Open(screen) = &self.phase
+                        && let Some(host) = payload.as_str()
+                    {
+                        screen.update(cx, |screen, cx| screen.site_icon_cached(host, cx));
+                    }
+                }
                 "browser-unlock-request" => self.browser_request(&payload, window, cx),
                 "browser-unlock-request-ended" => {
                     if let Some(id) = payload.as_str() {

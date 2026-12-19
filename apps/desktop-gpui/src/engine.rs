@@ -164,7 +164,15 @@ impl Engine {
             let _ = server
                 .serve_async(&socket_path(), move |request| {
                     let (state, host) = (state.clone(), host.clone());
-                    async move { handle_ipc_async(state, Some(host), request).await }
+                    async move {
+                        let caching_icon = request["cmd"] == "cache_favicon";
+                        let reply = handle_ipc_async(state, Some(host.clone()), request).await?;
+                        if caching_icon && reply["cached"] == true {
+                            // The icon cache is local and does not change the vault revision.
+                            host.emit("site-icon-cached", reply["host"].clone());
+                        }
+                        Ok(reply)
+                    }
                 })
                 .await;
             // The socket could not be made, or stopped: this window no longer answers.

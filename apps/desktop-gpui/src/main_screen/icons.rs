@@ -1,5 +1,5 @@
-//! Fetch only missing icons, once per window. Save a manual override only once
-//! the item itself has been committed and has a stable identifier.
+//! Fetch missing icons on first use and retry misses when the browser supplies one.
+//! Save a manual override only once the item has a stable identifier.
 use super::*;
 use crate::site_icons::{Badge, Cache, Edit};
 
@@ -13,7 +13,19 @@ pub(super) struct Icons {
     pub(super) enabled: bool,
 }
 
+impl Icons {
+    fn retry_missing_host(&mut self, host: &str) -> bool {
+        !self.cache.sites.contains_key(host) && self.hosts.remove(host)
+    }
+}
+
 impl MainScreen {
+    pub fn site_icon_cached(&mut self, host: &str, cx: &mut Context<Self>) {
+        if self.icons.retry_missing_host(host) && self.icons.enabled {
+            self.load_icons(self.icons.enabled, cx);
+        }
+    }
+
     pub(super) fn load_icons(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.icons.enabled = enabled;
         let Some(engine) = self.engine.clone() else { return };
@@ -125,5 +137,20 @@ impl MainScreen {
             enabled: self.icons.enabled,
             kind, title, hosts,
         }.draw(size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Icons;
+
+    #[test]
+    fn browser_delivery_only_retries_the_matching_cache_miss() {
+        let mut icons = Icons::default();
+        icons.hosts.extend(["login.example.org".into(), "example.org".into()]);
+        assert!(!icons.retry_missing_host("other.example.org"));
+        assert!(icons.retry_missing_host("login.example.org"));
+        assert!(!icons.retry_missing_host("login.example.org"));
+        assert!(icons.hosts.contains("example.org"));
     }
 }
