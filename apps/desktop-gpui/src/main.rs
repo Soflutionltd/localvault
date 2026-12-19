@@ -76,6 +76,16 @@ mod keychain {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn touch_view_rect(slot: Bounds<Pixels>) -> ViewRect {
+    ViewRect {
+        x: f64::from(f32::from(slot.origin.x)),
+        y: f64::from(f32::from(slot.origin.y)),
+        width: f64::from(f32::from(slot.size.width)),
+        height: f64::from(f32::from(slot.size.height)),
+    }
+}
+
 /// The NSWindow backing this GPUI window, retrieved on the main thread.
 #[cfg(target_os = "macos")]
 fn native_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
@@ -557,13 +567,7 @@ impl UnlockScreen {
         let Some(ns_window) = ns_window_ptr(window) else {
             return self.use_password(Some("Fenêtre macOS introuvable pour Touch ID.".into()), window, cx);
         };
-        let slot = self.touch_slot.get();
-        let rect = ViewRect {
-            x: f64::from(f32::from(slot.origin.x)),
-            y: f64::from(f32::from(slot.origin.y)),
-            width: f64::from(f32::from(slot.size.width)),
-            height: f64::from(f32::from(slot.size.height)),
-        };
+        let rect = touch_view_rect(self.touch_slot.get());
         let generation = macos_embedded_touch::next_generation();
         if !macos_embedded_touch::mount_on_main_thread(ns_window, generation, rect) {
             return self.use_password(Some("Touch ID indisponible sur ce Mac.".into()), window, cx);
@@ -1185,6 +1189,8 @@ impl UnlockScreen {
     /// `.embedded-touch-panel`: the fingerprint and its caption, above the password.
     fn touch_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let slot = self.touch_slot.clone();
+        #[cfg(target_os = "macos")]
+        let active = self.touch_active;
         div()
             .w_full()
             .flex()
@@ -1203,9 +1209,20 @@ impl UnlockScreen {
                     .justify_center()
                     .relative()
                     .child(
-                        canvas(move |bounds, _, _| slot.set(bounds), |_, _, _, _| {})
-                            .absolute()
-                            .size_full(),
+                        canvas(
+                            move |bounds, _window, _| {
+                                slot.set(bounds);
+                                // The centered form moves when an error appears or the window resizes.
+                                // Move the existing AppKit view without restarting authentication.
+                                #[cfg(target_os = "macos")]
+                                if active && let Some(ptr) = ns_window_ptr(_window) {
+                                    macos_embedded_touch::update_rect_on_main_thread(ptr, touch_view_rect(bounds));
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .size_full(),
                     )
                     // Hidden while Apple's own view sits on top of it (`.is-mounted svg`).
                     .when(!self.touch_active, |slot| slot.child(icon(if cfg!(target_os = "macos") { paths::TOUCH } else { paths::LOCK }, 26., ink_color())))
@@ -1218,6 +1235,7 @@ impl UnlockScreen {
             )
             .child(
                 div()
+                    .debug_selector(|| "touch-caption".into())
                     .text_size(px(12.))
                     .text_color(rgb(ink_color()))
                     .text_center()
@@ -1780,6 +1798,35 @@ mod tests {
             assert!(!s.can_auto_touch(cx));
             assert_eq!(s.password.read(cx).value().as_ref(), "typing");
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn touch_id_follows_the_form_after_enter(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Phase, Target, UnlockScreen, touch_view_rect};
+        cx.update(gpui_kit::component::init);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("vault.db");
+        let (screen, cx) = cx.add_window_view(move |window, cx| {
+            let mut screen = UnlockScreen::new(Target::Demo(path), window, cx);
+            screen.touch_active = true;
+            screen
+        });
+        cx.run_until_parked();
+        let before = screen.read_with(cx, |screen, _| screen.touch_slot.get());
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let after = screen.read_with(cx, |screen, _| {
+            assert!(matches!(screen.phase, Phase::Locked { error: Some(_) }));
+            assert!(screen.touch_active);
+            screen.touch_slot.get()
+        });
+        assert!(after.origin.y < before.origin.y);
+        let rect = touch_view_rect(after);
+        let caption = cx.debug_bounds("touch-caption").unwrap();
+        assert!(rect.height >= 64.);
+        assert!(rect.y + rect.height + 8. <= f64::from(f32::from(caption.origin.y)));
+        assert!(caption.bottom() <= cx.debug_bounds("entry-password").unwrap().origin.y);
     }
 
     #[cfg(target_os = "macos")]
