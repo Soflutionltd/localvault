@@ -270,7 +270,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         await CredentialExchangeBridge.ackPendingPayload();
         if (!isCurrent()) return;
         await _refreshAll(silent: true);
-        if (isCurrent()) await _showTransferReport(report);
+        if (isCurrent()) {
+          await _showTransferReport(report, preview: key == null ? preview : null);
+        }
       }
     } catch (_) {
       if (isCurrent()) {
@@ -311,7 +313,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ));
   }
 
-  Future<void> _showTransferReport(MobileCxfReport report) async {
+  Future<void> _showTransferReport(MobileCxfReport report, {MobileTransferPreview? preview}) async {
     final passwords = report.passwordsAdded;
     final keys = report.passkeysImported;
     final codes = report.totpsAdded;
@@ -331,13 +333,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ? credentialTransferSummary(report, french: _french)
           : null,
       details: [
+        if (preview != null)
+          TransferRow(Icons.password, _text('Passwords detected', 'Mots de passe détectés'), value: '${preview.passwordsCount}'),
         TransferRow(Icons.password, _text('Passwords added', 'Mots de passe ajoutés'), value: '$passwords'),
         TransferRow(Icons.vpn_key_outlined, _text('Passkeys added', 'Clés d’accès ajoutées'), value: '$keys'),
         TransferRow(Icons.timer_outlined, _text('Authenticators added', 'Codes 2FA ajoutés'), value: '$codes'),
         if (report.passkeysSkipped > BigInt.zero)
-          TransferRow(Icons.info_outline, _text('Passkeys skipped', 'Clés ignorées'), value: '${report.passkeysSkipped}'),
+          TransferRow(Icons.info_outline, _text('Duplicate passkeys', 'Clés d’accès en double'), value: '${report.passkeysSkipped}'),
         TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.itemsCreated}'),
         TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
+        if (report.itemsDeferred > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Entries to review', 'Fiches à vérifier'), value: '${report.itemsDeferred}'),
+        if (preview != null && preview.collections.isNotEmpty)
+          TransferRow(Icons.folder_outlined, _text('Source vaults', 'Coffres source'), value: preview.collections.join(', ')),
       ],
     );
   }
@@ -1675,6 +1683,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         caption: passwords > BigInt.zero ? passwordCount(passwords, added: true) : transferEntries(changed, added: true),
         note: review > BigInt.zero ? _text('Entries to review: $review', 'Fiches à vérifier : $review') : null,
         details: [
+          TransferRow(Icons.password, _text('Passwords detected', 'Mots de passe détectés'), value: '${preview.passwordsCount}'),
           TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.imported}'),
           TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
           TransferRow(Icons.info_outline, _text('Skipped', 'Fiches ignorées'), value: '${report.itemsSkipped}'),

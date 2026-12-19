@@ -104,6 +104,24 @@ void main() {
       expect(find.textContaining('not-selected'), findsNothing);
       await tap('registry.example');
       expect(closed, isFalse);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('registry.example'), findsOneWidget);
+      await tester.tap(find.byTooltip('Back'));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose one passkey'), findsOneWidget);
+      expect(closed, isFalse);
+      await tap('Choose one passkey');
+      await tap('registry.example');
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('registry.example'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Choose one passkey'), findsOneWidget);
+      expect(closed, isFalse);
+      await tap('Choose one passkey');
+      await tap('registry.example');
       await tap('Cancel');
       expect(chosen, isNull);
       expect(closed, isTrue);
@@ -166,6 +184,15 @@ void main() {
     await tap('Importer toutes les fiches');
     expect(selected, isNull);
     expect(find.textContaining('Transfert vers Demo'), findsOneWidget);
+    await tester.tap(find.byTooltip('Précédent'));
+    await tester.pumpAndSettle();
+    expect(selected, isNull);
+    expect(find.text('Tout importer'), findsNothing);
+    await tap('Importer toutes les fiches');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(selected, isNull);
+    await tap('Importer toutes les fiches');
     await tap('Tout importer');
     expect(selected, isNotNull);
     expect(selected!.key, isNull);
@@ -257,6 +284,68 @@ void main() {
       expect(saves, 1);
       expect(backup, findsNothing);
       expect(find.text('Copie chiffrée enregistrée'), findsOneWidget);
+      await tester.tap(find.byTooltip('Précédent'));
+      await tester.pumpAndSettle();
+      expect(find.text('Voir le détail'), findsOneWidget);
+      expect(find.text('Copie chiffrée enregistrée'), findsOneWidget);
+      expect(saves, 1);
+    },
+  );
+  testWidgets(
+    'a read-only report can return from long details without replaying the import',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 568);
+      tester.platformDispatcher.localeTestValue = const Locale('fr');
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: TransferResultPage(
+            count: BigInt.zero,
+            caption: transferEntries(BigInt.zero, added: true),
+            note: '907 fiches à vérifier',
+            details: [
+              const TransferRow(
+                Icons.password,
+                'Mots de passe détectés',
+                value: '1035',
+              ),
+              for (int i = 0; i < 10; i++)
+                TransferRow(Icons.info_outline, 'Test $i', value: '0'),
+              const TransferRow(
+                Icons.info_outline,
+                'Fiches à vérifier',
+                value: '907',
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Aucune fiche créée ou modifiée'), findsOneWidget);
+      for (final systemBack in [false, true]) {
+        final details = find.text('Voir le détail');
+        await tester.ensureVisible(details);
+        await tester.pumpAndSettle();
+        await tester.tap(details);
+        await tester.pumpAndSettle();
+        expect(find.text('1035'), findsOneWidget);
+        await tester.ensureVisible(find.text('907'));
+        await tester.pumpAndSettle();
+        expect(find.text('907').hitTestable(), findsOneWidget);
+        expect(find.byTooltip('Précédent').hitTestable(), findsOneWidget);
+        if (systemBack) {
+          await tester.binding.handlePopRoute();
+        } else {
+          await tester.tap(find.byTooltip('Précédent'));
+        }
+        await tester.pumpAndSettle();
+        expect(find.text('Import terminé'), findsOneWidget);
+        expect(find.text('Tout importer'), findsNothing);
+        expect(find.text('Terminer'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      }
     },
   );
 }

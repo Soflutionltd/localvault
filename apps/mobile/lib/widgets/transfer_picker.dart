@@ -49,9 +49,17 @@ Future<TransferSelection?> chooseTransfer(
           void cancel() => Navigator.pop(ctx);
           final key = selected;
           if (picking) {
-            return Scaffold(
+            void previous() => update(() {
+              if (selected == null) {
+                picking = false;
+              } else {
+                selected = null;
+              }
+            });
+
+            final picker = Scaffold(
               appBar: AppBar(
-                automaticallyImplyLeading: false,
+                leading: TransferBackButton(onPressed: previous),
                 title: Text(text('Passkeys', 'Clés d’accès')),
                 actions: [
                   TextButton(
@@ -105,6 +113,13 @@ Future<TransferSelection?> chooseTransfer(
                 ),
               ),
             );
+            return PopScope(
+              canPop: false,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop) previous();
+              },
+              child: picker,
+            );
           }
           final review = shared && !confirming;
           return TransferPage(
@@ -116,6 +131,7 @@ Future<TransferSelection?> chooseTransfer(
                 ? passwordCount(passwords, added: false)
                 : transferEntries(count, added: false),
             onCancel: cancel,
+            onBack: confirming ? () => update(() => confirming = false) : null,
             action: review
                 ? text('Import all entries', 'Importer toutes les fiches')
                 : text('Import all', 'Tout importer'),

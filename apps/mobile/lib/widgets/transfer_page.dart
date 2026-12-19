@@ -31,6 +31,18 @@ String transferEntries(BigInt count, {required bool added}) {
         );
 }
 
+class TransferBackButton extends StatelessWidget {
+  const TransferBackButton({super.key, required this.onPressed});
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+    tooltip: transferText('Back', 'Précédent'),
+    icon: const Icon(Icons.arrow_back_ios_new_rounded),
+    onPressed: onPressed,
+  );
+}
+
 class TransferPage extends StatelessWidget {
   const TransferPage({
     super.key,
@@ -43,6 +55,7 @@ class TransferPage extends StatelessWidget {
     this.children = const [],
     this.secondary,
     this.onCancel,
+    this.onBack,
     this.busy = false,
   });
   final String title;
@@ -52,6 +65,7 @@ class TransferPage extends StatelessWidget {
   final IconData? icon;
   final List<Widget> children;
   final VoidCallback? onCancel;
+  final VoidCallback? onBack;
   final VoidCallback? onAction;
   final Widget? secondary;
   final bool busy;
@@ -67,9 +81,26 @@ class TransferPage extends StatelessWidget {
               : const Color(0xff087c55))
         : colors.primary;
     return PopScope(
-      canPop: !busy,
+      canPop: !busy && onBack == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !busy) onBack?.call();
+      },
       child: Scaffold(
         backgroundColor: colors.surfaceContainerLow,
+        appBar: onBack == null
+            ? null
+            : AppBar(
+                backgroundColor: colors.surfaceContainerLow,
+                leading: TransferBackButton(onPressed: onBack!),
+                title: Text(title),
+                actions: [
+                  if (onCancel != null)
+                    TextButton(
+                      onPressed: onCancel,
+                      child: Text(transferText('Cancel', 'Annuler')),
+                    ),
+                ],
+              ),
         body: SafeArea(
           child: Center(
             child: ConstrainedBox(
@@ -83,33 +114,36 @@ class TransferPage extends StatelessWidget {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Row(
-                            children: [
-                              if (onCancel != null)
-                                TextButton(
-                                  onPressed: busy ? null : onCancel,
-                                  child: Text(
-                                    transferText('Cancel', 'Annuler'),
+                          if (onBack == null)
+                            Row(
+                              children: [
+                                if (onCancel != null)
+                                  TextButton(
+                                    onPressed: busy ? null : onCancel,
+                                    child: Text(
+                                      transferText('Cancel', 'Annuler'),
+                                    ),
+                                  ),
+                                Expanded(
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 14,
+                                    ),
+                                    child: Text(
+                                      title,
+                                      textAlign: TextAlign.center,
+                                      style: theme.textTheme.titleMedium
+                                          ?.copyWith(
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                    ),
                                   ),
                                 ),
-                              Expanded(
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: Text(
-                                    title,
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.titleMedium
-                                        ?.copyWith(fontWeight: FontWeight.w600),
-                                  ),
-                                ),
-                              ),
-                              if (onCancel != null &&
-                                  MediaQuery.sizeOf(context).width > 370)
-                                const SizedBox(width: 64),
-                            ],
-                          ),
+                                if (onCancel != null &&
+                                    MediaQuery.sizeOf(context).width > 370)
+                                  const SizedBox(width: 64),
+                              ],
+                            ),
                           const SizedBox(height: 38),
                           if (icon == null)
                             Row(
@@ -314,12 +348,60 @@ class TransferResultPage extends StatefulWidget {
 }
 
 class _TransferResultPageState extends State<TransferResultPage> {
-  bool expanded = false;
-  String? backupStatus;
+  final _backupStatus = ValueNotifier<String?>(null);
+
+  @override
+  void dispose() {
+    _backupStatus.dispose();
+    super.dispose();
+  }
 
   Future<void> _configure() async {
     final status = await widget.onBackup!();
-    if (mounted && status != null) setState(() => backupStatus = status);
+    if (mounted && status != null) _backupStatus.value = status;
+  }
+
+  Widget _backupRow() => ValueListenableBuilder<String?>(
+    valueListenable: _backupStatus,
+    builder: (_, status, _) => TransferRow(
+      status == null ? Icons.shield_outlined : Icons.check_circle_outline,
+      status ?? transferText('Set up backup', 'Configurer la sauvegarde'),
+      open: status == null ? _configure : null,
+    ),
+  );
+
+  void _showDetails() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (ctx) {
+          final background = Theme.of(ctx).colorScheme.surfaceContainerLow;
+          return Scaffold(
+            backgroundColor: background,
+            appBar: AppBar(
+              backgroundColor: background,
+              leading: TransferBackButton(onPressed: () => Navigator.pop(ctx)),
+              title: Text(transferText('Import details', 'Détail de l’import')),
+            ),
+            body: SafeArea(
+              child: Align(
+                alignment: Alignment.topCenter,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: ListView(
+                    padding: const EdgeInsets.all(20),
+                    children: [
+                      TransferGroup(widget.details),
+                      if (widget.onBackup != null)
+                        TransferGroup([_backupRow()]),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   @override
@@ -327,8 +409,13 @@ class _TransferResultPageState extends State<TransferResultPage> {
     const text = transferText;
     return TransferPage(
       title: text('Import complete', 'Import terminé'),
-      caption: widget.caption,
-      count: widget.count,
+      caption: widget.count == BigInt.zero
+          ? text(
+              'No entries created or updated',
+              'Aucune fiche créée ou modifiée',
+            )
+          : widget.caption,
+      count: widget.count == BigInt.zero ? null : widget.count,
       icon: widget.note == null ? Icons.check_rounded : Icons.info_outline,
       action: text('Done', 'Terminer'),
       onAction: () => Navigator.pop(context),
@@ -350,20 +437,10 @@ class _TransferResultPageState extends State<TransferResultPage> {
           if (widget.details.isNotEmpty)
             TransferRow(
               Icons.format_list_bulleted_rounded,
-              expanded
-                  ? text('Hide details', 'Masquer le détail')
-                  : text('View details', 'Voir le détail'),
-              open: () => setState(() => expanded = !expanded),
+              text('View details', 'Voir le détail'),
+              open: _showDetails,
             ),
-          if (expanded) ...widget.details,
-          if (widget.onBackup != null)
-            TransferRow(
-              backupStatus == null
-                  ? Icons.shield_outlined
-                  : Icons.check_circle_outline,
-              backupStatus ?? text('Set up backup', 'Configurer la sauvegarde'),
-              open: backupStatus == null ? _configure : null,
-            ),
+          if (widget.onBackup != null) _backupRow(),
         ]),
       ],
     );
