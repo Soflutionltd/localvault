@@ -1480,7 +1480,7 @@ function isForeignFrame(rulesText = "") {
   };
 
   // "" means no account is shown. null means conflicting identities: never guess.
-  function detectDisplayedAccountEmail(field) {
+  function detectDisplayedAccountEmail(field, editableUsername = null) {
     if (!(field instanceof HTMLElement)) return "";
     const form = credentialForm(field);
     const scope = accountPanel(field);
@@ -1521,9 +1521,9 @@ function isForeignFrame(rulesText = "") {
       }
     }
     for (const node of (form || scope).querySelectorAll(
-      'input[name="loginfmt"], input[name="login"], input[name="username"], input[name="email"], input[type="email"]',
+      'input[name="loginfmt"], input[name="login"], input[name="username"], input[name="email"], input[type="email"], input[autocomplete~="username" i]',
     )) {
-      if (belongsToStep(node)) extract(node.value);
+      if (node !== editableUsername && belongsToStep(node)) extract(node.value);
     }
     if (emails.size) return result();
 
@@ -2697,9 +2697,14 @@ function isForeignFrame(rulesText = "") {
       }
       // Recheck after the asynchronous host call, including remembered OTPs.
       if (!field?.isConnected || isApiInput(field)) return;
+      const switchField = options.switchField;
+      if (switchField) {
+        const live = detectLoginPageContext();
+        if (!item.username?.trim() || live?.passwordField !== field || quickSwitchField(live) !== switchField) return;
+      }
       if (
         (totpStep || field.type === "password") &&
-        !accountMatches(detectDisplayedAccountEmail(field), item.username)
+        !accountMatches(detectDisplayedAccountEmail(field, switchField), item.username)
       ) {
         sendRuntimeMessage({ cmd: "clear-login-flow" });
         if (currentField === field) openSuggestionsForField(field, { forceOpen: true });
@@ -2715,11 +2720,6 @@ function isForeignFrame(rulesText = "") {
       if (totpStep) {
         filledTotp = fillTotpIntoStructured(structured, item.totp || "");
       } else {
-        lastFilledLogin = {
-          itemId,
-          host: location.hostname.toLowerCase().replace(/^www\./, ""),
-          at: Date.now(),
-        };
         const directPasswordField =
           field instanceof HTMLInputElement &&
           field.type === "password" &&
@@ -2740,6 +2740,19 @@ function isForeignFrame(rulesText = "") {
         ) {
           fillEmailOrUsername(structured.login.username.element, item.username, loginCtx.controls);
         }
+        // The site's input handlers may restore the previous address synchronously.
+        if (switchField && (!field.isConnected || !switchField.isConnected ||
+            switchField.value.trim().toLowerCase() !== item.username.trim().toLowerCase() ||
+            !accountMatches(detectDisplayedAccountEmail(field), item.username))) {
+          closeQuickSignIn(false);
+          scheduleQuickSignInCheck();
+          return;
+        }
+        lastFilledLogin = {
+          itemId,
+          host: location.hostname.toLowerCase().replace(/^www\./, ""),
+          at: Date.now(),
+        };
         if (passwordTarget && item.password) {
           setControlValue(passwordTarget, item.password);
           highlightFilledControl(passwordTarget);
@@ -5270,8 +5283,11 @@ function isForeignFrame(rulesText = "") {
   // expanded banner is open. Invalidate the old choices immediately.
   let quickAccountField = null;
   let quickAccountEmail = "";
-  const quickAccountObserver = new MutationObserver(() => {
-    if (!quickAccountField?.isConnected || quickAccountEmail !== detectDisplayedAccountEmail(quickAccountField)) {
+  const quickAccountObserver = new MutationObserver((changes) => {
+    const changedAccess = changes.some(({ attributeName, target }) =>
+      (attributeName === "readonly" || attributeName === "disabled") &&
+      target.matches("input, fieldset") && credentialForm(target) === credentialForm(quickAccountField));
+    if (changedAccess || !quickAccountField?.isConnected || quickAccountEmail !== detectDisplayedAccountEmail(quickAccountField)) {
       closeQuickSignIn(false);
       scheduleQuickSignInCheck();
     }
@@ -5355,14 +5371,25 @@ function isForeignFrame(rulesText = "") {
     if (quickHost.isConnected) quickHost.remove();
   }
 
+  // An editable address ranks the banner, but it does not bind the site to
+  // that account. Only the username paired with this password may be changed.
+  function quickSwitchField(ctx) {
+    const { usernameField, passwordField } = ctx;
+    if (!usernameField || !passwordField || !isFieldVisible(usernameField) ||
+        credentialForm(usernameField) !== credentialForm(passwordField)) return null;
+    return resolveLoginContext(passwordField).login.username?.element === usernameField ? usernameField : null;
+  }
+
   function triggerQuickSignIn(item) {
     const ctx = detectLoginPageContext();
     const target = ctx?.primaryField;
-    if (!target || (ctx?.passwordField && !accountMatches(detectDisplayedAccountEmail(ctx.passwordField), item.username))) {
+    const switchField = ctx && item.username?.trim() ? quickSwitchField(ctx) : null;
+    if (!target || (ctx.passwordField && !accountMatches(detectDisplayedAccountEmail(ctx.passwordField, switchField), item.username))) {
       closeQuickSignIn(false);
       return;
     }
     revealAndFillLogin(item.id, target, false, {
+      switchField,
       forceSubmit: false,
       startFlow: true,
     });
@@ -5841,9 +5868,13 @@ function isForeignFrame(rulesText = "") {
         quickAccountObserver.disconnect();
         quickAccountField = live.passwordField;
         quickAccountEmail = email;
-        if (quickAccountField) quickAccountObserver.observe(accountPanel(quickAccountField), accountChanges);
+        if (quickAccountField) quickAccountObserver.observe(accountPanel(quickAccountField), {
+          ...accountChanges, attributeFilter: [...accountChanges.attributeFilter, "readonly", "disabled"],
+        });
+        const switchField = email && quickSwitchField(live);
+        const fixedAccount = switchField ? detectDisplayedAccountEmail(live.passwordField, switchField) : email;
         const list = Array.isArray(response?.matches)
-          ? response.matches.filter((item) => accountMatches(email, item.username))
+          ? response.matches.filter((item) => accountMatches(fixedAccount, item.username))
           : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);

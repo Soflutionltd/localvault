@@ -319,6 +319,8 @@ before(async () => {
         return {text:pill.textContent, x,y,width,height};
       },
       expand() { quickShadow.querySelector('[aria-expanded]').click(); },
+      quickAddresses() { return [...quickShadow.querySelectorAll('span')].map(node => node.textContent).filter(text => text.includes('@')); },
+      quickSelect(id) { triggerQuickSignIn(quickMatches.find(item => item.id === id)); },
       search(text) {
         const input = quickShadow.querySelector('input');
         input.value = text;
@@ -1553,6 +1555,79 @@ test('admin hint beats a recent client, field menu owns the viewport and release
     assert.ok(high.fits && high.below && !high.banner);
     assert.ok(await run('return fieldMenu.dismissMenu()'));
     assert.ok((await run('return fieldMenu.header()')).height > 0);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('admin quick sign-in keeps every site login under a prefilled editable address', async () => {
+  const page = await session.open('22-admin-icon.html?quick-fr');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const formValues = () => page.evaluate("return [...document.querySelectorAll('input')].map(e=>e.value)");
+  const waitForAdmin = async () => {
+    for (let i=0; i<80; i++) {
+      if ((await run('return fieldMenu.banner()')).includes('admin@example.org')) return;
+      await wait(35);
+    }
+    assert.fail('Administrator did not appear');
+  };
+  const origin = await page.evaluate('location.origin');
+  const siteItems = ['member', 'admin', 'billing', 'partner', 'team', 'qa', 'demo'].map(id => ({
+    id, account_id:'demo', vault_id:'v', title:'Portal', kind:'login', username:id+'@example.org',
+    urls:[origin + (id === 'admin' ? '/admin/login' : '/login')], favorite:id === 'member', has_password:true,
+    password:'fixture-'+id,
+  }));
+  const items = [...siteItems, {...siteItems[0], id:'other', username:'unrelated@example.net'}];
+  const fixture = {accounts:[{id:'demo',name:'Demo',unlocked:true}], vaults:[{id:'v',name:'Test',account_id:'demo'}],
+    siteItems, items, preview:true, fillDelay:150};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+    await page.evaluate(`history.replaceState(null, '', '/admin/login?quick-fr');
+      const email = document.querySelector('[name=email]');
+      email.value = email.placeholder = 'admin@example.org';
+      document.querySelector('form').addEventListener('submit', event => event.preventDefault());`);
+    await run('fieldMenu.startLogin()');
+    await waitForAdmin();
+    await run('fieldMenu.dismissMenu()');
+    const header = await run('return fieldMenu.header()');
+    assert.match(header.text, /admin@example.org/);
+    assert.match(await run('return fieldMenu.banner()'), /Autres identifiants \(6\) ▾/);
+    await run('fieldMenu.expand()');
+    assert.deepEqual(await run('return fieldMenu.header()'), header);
+    const all = await run('return fieldMenu.quickAddresses()');
+    assert.equal(all[0], 'admin@example.org');
+    assert.deepEqual(all.sort(), siteItems.map(item => item.username).sort());
+    assert.doesNotMatch(await run('return fieldMenu.banner()'), /unrelated/);
+    assert.deepEqual(await formValues(), ['admin@example.org','']);
+    // A site may turn the form into a fixed-account challenge while the host responds.
+    await run('fieldMenu.quickSelect("billing"); document.querySelector("[name=email]").readOnly = true;');
+    await wait(350);
+    assert.deepEqual(await formValues(), ['admin@example.org','']);
+    await waitForAdmin();
+    assert.doesNotMatch(await run('return fieldMenu.banner()'), /billing@example.org|Autres identifiants/);
+    await page.evaluate(`const email = document.querySelector('[name=email]');
+      email.type = 'text';
+      email.name = 'account';`);
+    await run('fieldMenu.startLogin()');
+    await wait(400);
+    await waitForAdmin();
+    assert.doesNotMatch(await run('return fieldMenu.banner()'), /Autres identifiants/);
+    await page.evaluate(`const email = document.querySelector('[name=account]');
+      email.name = 'email';
+      email.type = 'email';
+      email.readOnly = false;
+      email.addEventListener('input', () => { email.value = 'admin@example.org'; }, {once:true});`);
+    await run('fieldMenu.startLogin()');
+    await waitForAdmin();
+    await run('fieldMenu.quickSelect("billing")');
+    await wait(350);
+    assert.deepEqual(await formValues(), ['admin@example.org','']);
+    await waitForAdmin();
+    assert.match((await run('return fieldMenu.header()')).text, /admin@example.org/);
+    await run('fieldMenu.quickSelect("billing")');
+    for (let i=0; i<80 && !await page.evaluate("return !!document.querySelector('[name=password]').value"); i++) await wait(35);
+    assert.deepEqual(await formValues(), ['billing@example.org','fixture-billing']);
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
