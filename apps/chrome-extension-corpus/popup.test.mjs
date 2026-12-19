@@ -270,6 +270,16 @@ before(async () => {
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       banner() { return quickShadow.textContent; },
       hasBanner() { return quickHost.isConnected; },
+      dismissMenu() { closePopup(); return quickHost.checkVisibility({visibilityProperty:true}) && !quickHost.inert; },
+      placement() {
+        const rect = popupHost.getBoundingClientRect();
+        const field = currentField.getBoundingClientRect();
+        const list = popupShadow.querySelector('[data-lv-popup-list]');
+        return {above:rect.bottom <= field.top, below:rect.top >= field.bottom,
+          fits:rect.top >= 6 && rect.bottom <= innerHeight - 6 && rect.height > 100,
+          scrolls:list.scrollHeight > list.clientHeight,
+          banner:quickHost.checkVisibility({visibilityProperty:true}), inert:quickHost.inert};
+      },
       moveDuringFade() {
         const panel = document.getElementById('signin');
         const matches = quickMatches.slice();
@@ -290,6 +300,14 @@ before(async () => {
       badge(id) { openSuggestionsForField(document.getElementById(id), {quickFillIfSingle:true,userAsked:true,forceOpen:true}); },
       fillProfile(id) { revealAndFillIdentity('profile', document.getElementById(id)); },
       fillLogin(id, options) { revealAndFillLogin('login', document.getElementById(id), false, options); },
+      startEmail() {
+        openSuggestionsForField(document.querySelector('[name=email]'), {userAsked:true,forceOpen:true});
+      },
+      enterConsumed() {
+        let consumed = false;
+        handlePopupKey('Enter', () => { consumed = true; });
+        return consumed;
+      },
       startLogin() {
         openSuggestionsForField(document.querySelector('[name=password]'), {userAsked:true, forceOpen:true});
         scheduleQuickSignInCheck();
@@ -1482,6 +1500,69 @@ test('quick sign-in leaves a signed-in workspace and never targets a masked API 
     await page.evaluate(`document.querySelector('form button').textContent = 'Sign in';`);
     for (let i=0; i<80 && !(await banner()); i++) await wait(35);
     assert.ok(await banner());
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('admin hint beats a recent client, field menu owns the viewport and releases the pill', async () => {
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const origin = await page.evaluate('location.origin');
+  const items = Array.from({length:12}, (_,index) => ({
+    account_id:'demo', vault_id:'v', id:'user'+index, title:'Portal', kind:'login',
+    username:(index === 1 ? 'admin' : 'aaa'+index)+'@example.org', has_password:true, favorite:index === 0,
+    urls:[origin + '/admin/login'],
+  }));
+  const fixture = {accounts:[{id:'demo',name:'Demo',unlocked:true}],
+    vaults:[{id:'v',name:'Test',account_id:'demo'}], items, preview:true};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+    await page.evaluate(`history.replaceState(null, '', '/admin/login');
+      document.querySelector('[name=email]').placeholder='admin@example.org';
+      document.querySelector('form').style.cssText='position:fixed;bottom:270px;left:20px;'`);
+    await run('fieldMenu.startLogin()');
+    for (let i=0; i<80 && !(await run('return fieldMenu.banner() && fieldMenu.addresses().length')); i++) await wait(35);
+    assert.equal((await run('return fieldMenu.addresses()'))[0], 'admin@example.org');
+    assert.match(await run('return fieldMenu.banner()'), /admin@example.org/);
+    const first = await run('return fieldMenu.placement()');
+    assert.ok(first.fits && !first.banner && first.inert);
+    await page.evaluate(`document.querySelector('form').style.bottom='20px'; window.dispatchEvent(new Event('resize'))`);
+    await wait(130);
+    const low = await run('return fieldMenu.placement()');
+    assert.ok(low.fits && low.above && !low.banner && low.scrolls);
+    await page.evaluate(`document.querySelector('form').style.bottom='85vh'; window.dispatchEvent(new Event('resize'))`);
+    await wait(130);
+    const high = await run('return fieldMenu.placement()');
+    assert.ok(high.fits && high.below && !high.banner);
+    assert.ok(await run('return fieldMenu.dismissMenu()'));
+    assert.ok((await run('return fieldMenu.header()')).height > 0);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('admin hint yields to typing before lookup, offscreen menu ignores Enter', async () => {
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const fixture = {matchDelay: 500, accounts:[], vaults:[], items:['admin','member'].map(id => ({
+    id, kind:'login', username:id+'@example.org', has_password:true,
+  }))};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)},mode:'open',lv_browser_enrolled:true,lv_browser_locked:false})`);
+    await page.evaluate(`history.replaceState(null, '', '/admin/login');
+      document.querySelector('[name=email]').placeholder='admin@example.org';`);
+    await run('fieldMenu.startEmail()');
+    await page.evaluate(`const email=document.querySelector('[name=email]');
+      email.value='member@example.org'; email.dispatchEvent(new Event('input',{bubbles:true}));`);
+    for (let i=0; i<80 && !(await run('return fieldMenu.addresses().length')); i++) await wait(35);
+    assert.equal((await run('return fieldMenu.addresses()'))[0], 'member@example.org');
+    await page.evaluate("document.querySelector('form').style.cssText='position:fixed;top:150vh'");
+    await run('fieldMenu.startEmail()');
+    await wait(650);
+    assert.equal(await run('return fieldMenu.enterConsumed()'), false);
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");

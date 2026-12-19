@@ -632,6 +632,14 @@ test("login suggestions rank saved pages before role hints, favorites and recenc
   for (const path of ["/", "/administer", "/public?next=/admin", "/login#admin"]) {
     assert.equal(rank([recent, area, exact], path)[0], "recent");
   }
+  const sharedLogin = [recent, hint].map(item => ({...item, urls: [origin + "/admin/login"]}));
+  assert.deepEqual(rank(sharedLogin, "/admin/login"), ["hint", "recent"]);
+  assert.deepEqual(rank(sharedLogin, "/admin/login", "", recent.username), ["recent", "hint"]);
+  const owner = {...hint, id:"owner", username:"owner@example.org", urls:[origin]};
+  const byHint = path => detect.rankLoginMatchesForQuery([recent, owner], "", "", origin + path, owner.username)[0].id;
+  assert.equal(byHint("/admin/login"), "owner");
+  assert.equal(byHint("/login"), "recent");
+  assert.equal(detect.rankLoginMatchesForQuery([sharedLogin[0], hint], "", "", origin + "/admin/login", hint.username)[0].id, "hint");
   const unrelated = {...recent, urls: ["https://other.example.org/admin/login", origin + "/administer", "http://portal.example.org/admin"]};
   assert.equal(rank([unrelated, hint], "/admin/login")[0], "hint");
   assert.equal(rank([recent, {...area, title:"Site Admin", urls:[]}], "/admin/login")[0], "area");

@@ -1859,7 +1859,7 @@
   }
 
   // Only rank logins already matched by the host. A path is never a grant to fill.
-  function loginPageScores(matches, pageUrl) {
+  function loginPageScores(matches, pageUrl, loginHint) {
     const scores = new Map();
     if (!pageUrl || matches.length < 2) return scores;
     let page;
@@ -1872,11 +1872,13 @@
     const path = page.pathname.replace(/\/+$/, "");
     const adminArea = /(?:^|\/)(?:admin|administrator|wp-admin)(?=\/|$)/i.exec(path);
     if (!path) return scores;
+    // A placeholder can influence ordering on an admin page, never select an account or start a fill.
+    const hint = adminArea && String(loginHint || "").trim().toLowerCase();
     for (const item of matches) {
-      // A role is only a hint when an older login has no specific saved page.
       const role = String(item?.username || "").trim().split("@")[0];
-      let score = adminArea && (/^(?:admin|administrator)$/i.test(role) ||
-        /\b(?:admin|administrator|administrateur)\b/i.test(item?.title || "")) ? 1 : 0;
+      const administrator = adminArea && (/^(?:admin|administrator|administrateur)(?:\+[^@]+)?$/i.test(role) ||
+        /\b(?:admin|administrator|administrateur)\b/i.test(item?.title || ""));
+      let score = 0;
       for (const value of Array.isArray(item?.urls) ? item.urls : []) {
         let saved;
         try {
@@ -1896,7 +1898,12 @@
           if (savedPath === area || savedPath.startsWith(area + "/")) score = 2;
         }
       }
-      scores.set(item, score);
+      // Many vaults save the same sign-in URL for every role. A matching admin
+      // address and role together outweigh even a recent client saved on this path.
+      const roleScore = administrator ? 1 : 0;
+      const matchesHint = hint && hint === String(item?.username || "").trim().toLowerCase();
+      const hintScore = matchesHint ? (administrator ? 13 : 2) : 0;
+      scores.set(item, score * 4 + roleScore + hintScore);
     }
     return scores;
   }
@@ -2064,11 +2071,11 @@
     return null;
   }
 
-  function rankLoginMatchesForQuery(matches, query, preferredUsername = "", pageUrl = "") {
+  function rankLoginMatchesForQuery(matches, query, preferredUsername = "", pageUrl = "", loginHint = "") {
     if (!Array.isArray(matches)) return [];
     const needle = String(query || "").trim().toLowerCase();
     const preferredLower = String(preferredUsername || "").trim().toLowerCase();
-    const pageScores = loginPageScores(matches, pageUrl);
+    const pageScores = loginPageScores(matches, pageUrl, loginHint);
     if (!needle) {
       return matches.slice().sort((a, b) => compareRecentThenFavAlpha(a, b, preferredLower, pageScores));
     }

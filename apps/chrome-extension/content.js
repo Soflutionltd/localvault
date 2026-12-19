@@ -1362,7 +1362,7 @@ function isForeignFrame(rulesText = "") {
           return;
         }
         placePopup(target);
-        paintPopup();
+        if (popupHost.isConnected) paintPopup();
       };
 
       // A site with no saved login is one to sign up to: the identities are offered there too,
@@ -1451,6 +1451,8 @@ function isForeignFrame(rulesText = "") {
     popupPreferIdentitiesFirst = false;
     popupShadow.replaceChildren();
     if (popupHost.isConnected) popupHost.remove();
+    quickHost.style.removeProperty("visibility");
+    quickHost.inert = false;
     updateBadgeCaretStates();
   }
 
@@ -1741,6 +1743,7 @@ function isForeignFrame(rulesText = "") {
       activeQuery,
       preferredUsername,
       location.href,
+      currentGroup === "login" ? (accountStep ? detectLoginPageContext()?.usernameField : currentField)?.placeholder : "",
     );
     if (currentDetailedKind === "password") {
       const withPassword = rankedLogins.filter((item) => item.has_password !== false);
@@ -1801,29 +1804,30 @@ function isForeignFrame(rulesText = "") {
       closePopup();
       return;
     }
-    const maxViewportW = Math.max(1, window.innerWidth - 16);
-    const width = Math.min(maxViewportW, Math.max(380, Math.min(currentGroup === "card" ? 540 : 440, rect.width)));
-    const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
-    const belowSpace = window.innerHeight - rect.bottom - 12;
-    const aboveSpace = rect.top - 12;
-    const openAbove = belowSpace < 240 && aboveSpace > belowSpace;
-    popupHost.style.left = `${left}px`;
-    popupHost.style.width = `${width}px`;
-    popupHost.style.bottom = "";
-    popupHost.style.removeProperty("--lv-payment-height");
-    if (currentGroup === "card") {
-      const space = openAbove ? aboveSpace : belowSpace;
-      if (space <= 0) return closePopup();
-      popupHost.style.setProperty("--lv-payment-height", space + "px");
-      popupHost.style.top = openAbove ? "auto" : (rect.bottom + 6) + "px";
-      if (openAbove) popupHost.style.bottom = (window.innerHeight - rect.top + 6) + "px";
-    } else if (openAbove) {
-      const estHeight = Math.min(420, Math.max(200, aboveSpace));
-      popupHost.style.top = `${Math.max(8, rect.top - estHeight - 6)}px`;
-    } else {
-      popupHost.style.top = `${Math.min(window.innerHeight - 60, rect.bottom + 6)}px`;
-    }
+    if (quickExpanded && quickHost.isConnected) return;
+    const viewport = window.visualViewport;
+    const x = viewport?.offsetLeft || 0;
+    const y = viewport?.offsetTop || 0;
+    const right = x + (viewport?.width || window.innerWidth);
+    const bottom = y + (viewport?.height || window.innerHeight);
+    const width = Math.min(Math.max(1, right - x - 16), Math.max(380, Math.min(currentGroup === "card" ? 540 : 440, rect.width)));
+    const left = Math.max(x + 8, Math.min(rect.left, right - width - 8));
+    const below = bottom - rect.bottom - 14;
+    const above = rect.top - y - 14;
+    if (Math.max(above, below) <= 0 || rect.bottom < y || rect.top > bottom) return closePopup();
+    popupHost.style.left = left + "px";
+    popupHost.style.width = width + "px";
+    // A delayed quick lookup can attach its host after the field has already opened.
+    quickHost.style.setProperty("visibility", "hidden", "important");
+    quickHost.inert = true;
     if (!popupHost.isConnected) document.documentElement.append(popupHost);
+    // Measure the actual header, filter, capped list and footer at their final width.
+    popupHost.style.removeProperty("--lv-popup-height");
+    const height = popupHost.getBoundingClientRect().height;
+    const openAbove = height > below && above > below;
+    popupHost.style.setProperty("--lv-popup-height", (openAbove ? above : below) + "px");
+    popupHost.style.top = openAbove ? "auto" : (rect.bottom + 6) + "px";
+    popupHost.style.bottom = openAbove ? (window.innerHeight - rect.top + 6) + "px" : "auto";
     updateBadgeCaretStates();
   }
 
@@ -1840,7 +1844,8 @@ function isForeignFrame(rulesText = "") {
     const popup = document.createElement("div");
     popup.dataset.popup = "1";
     popup.style.cssText = [
-      "max-height:var(--lv-payment-height,none)",
+      "max-height:var(--lv-popup-height,none)",
+      "box-sizing:border-box",
       `background:${bg}`,
       `color:${fg}`,
       `border:1px solid ${border}`,
@@ -1849,7 +1854,9 @@ function isForeignFrame(rulesText = "") {
       "box-shadow:0 18px 42px rgba(0,0,0,0.26)",
       "display:flex",
       "flex-direction:column",
-      "overflow:hidden",
+      "overflow-x:hidden",
+      "overflow-y:auto",
+      "overscroll-behavior:contain",
     ].join(";");
 
     const header = document.createElement("div");
@@ -2011,7 +2018,7 @@ function isForeignFrame(rulesText = "") {
 
       popup.append(toolsBody);
       popupShadow.replaceChildren(popup);
-      updateBadgeCaretStates();
+      if (currentField && popupHost.isConnected) placePopup(currentField);
       return;
     }
 
@@ -2139,6 +2146,7 @@ function isForeignFrame(rulesText = "") {
       "flex-direction:column",
       "gap:2px",
       "max-height:360px",
+      "min-height:60px",
       "overflow-y:auto",
       "overscroll-behavior:contain",
       "flex:1 1 auto",
@@ -2413,6 +2421,7 @@ function isForeignFrame(rulesText = "") {
     popup.append(footer);
 
     popupShadow.replaceChildren(popup);
+    if (currentField && popupHost.isConnected) placePopup(currentField);
     if (prevScrollTop > 0) {
       listBody.scrollTop = prevScrollTop;
     }
@@ -5424,7 +5433,7 @@ function isForeignFrame(rulesText = "") {
       ? detectDisplayedPreferredUsername(refField, quickMatches)
       : "";
     quickPreferredUsername = preferredUsername;
-    const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed, preferredUsername, location.href);
+    const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed, preferredUsername, location.href, ctx.usernameField?.placeholder);
     const top = ranked[0] || null;
     const alternatives = quickMatches.filter((item) => item.id !== top?.id);
     const globalSearch = !hostStatus.browser_autofill_only && ctx?.usernameField && quickAccountEmail === "";
@@ -5435,7 +5444,7 @@ function isForeignFrame(rulesText = "") {
       // Keep the primary account pinned. A fixed-account step can only search
       // the logins permitted for that account, even with a single suggestion.
       const candidates = !globalSearch && !alternatives.length ? quickMatches : alternatives;
-      const local = detect.rankLoginMatchesForQuery(candidates, quickSearchQuery, preferredUsername, location.href);
+      const local = detect.rankLoginMatchesForQuery(candidates, quickSearchQuery, preferredUsername, location.href, ctx.usernameField?.placeholder);
       const shown = new Set(local.map(item => item.id));
       for (const item of extraLogins) {
         if (item.id !== top?.id && !shown.has(item.id)) {
@@ -6022,7 +6031,8 @@ function isForeignFrame(rulesText = "") {
 
       const detailedKind = detect.classifyDetailedField(target);
       const isActiveUsername =
-        target === currentField && currentGroup === "login" && currentDetailedKind === "username";
+        target === currentField && currentGroup === "login" &&
+        (currentDetailedKind === "username" || currentDetailedKind === "email");
       let isLoginUsername = detailedKind === "username" || isActiveUsername;
       if (!isLoginUsername && quickMatches.length > 0) {
         const ctx = detectLoginPageContext();
@@ -6072,6 +6082,8 @@ function isForeignFrame(rulesText = "") {
 
   window.addEventListener("scroll", scheduleRepositionBadges, true);
   window.addEventListener("resize", scheduleRepositionBadges);
+  window.visualViewport?.addEventListener("resize", scheduleRepositionBadges);
+  window.visualViewport?.addEventListener("scroll", scheduleRepositionBadges);
   document.addEventListener("click", scheduleRepositionBadges, true);
   document.addEventListener("focusin", event => {
     if (paymentAnchor && event.composedPath()[0] !== currentField && event.target !== popupHost) closePopup();
@@ -6360,6 +6372,7 @@ function isForeignFrame(rulesText = "") {
   });
 
   function handlePopupKey(key, preventDefault) {
+    if (!popupHost.isConnected) return;
     const popupNode = popupShadow.querySelector("[data-popup]");
     if (!popupNode) return;
     const visible = getFilteredPopupSuggestions();
