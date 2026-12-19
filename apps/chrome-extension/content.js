@@ -165,6 +165,7 @@ function isForeignFrame(rulesText = "") {
   /** @type {HTMLInputElement | HTMLSelectElement | null} */
   let currentField = null;
   const manuallyEdited = new WeakSet();
+  const autofilledLoginFields = new WeakSet();
   let fieldEdited = false;
   let inputRevision = 0;
   let currentGroup = "login";
@@ -1053,6 +1054,15 @@ function isForeignFrame(rulesText = "") {
     const quickFillIfSingle = Boolean(options.quickFillIfSingle);
     const forceOpen = Boolean(options.forceOpen);
     const userAsked = Boolean(options.userAsked);
+    // Sites can refocus either field after rendering the filled pair. Only the
+    // badge should reopen suggestions until the field is edited or cleared.
+    if (group === "login" && autofilledLoginFields.has(target)) {
+      if (!target.value) autofilledLoginFields.delete(target);
+      else if (!userAsked) {
+        closePopup();
+        return;
+      }
+    }
     if (group === "totp" && !userAsked && controls.some(control =>
       control.value && ["totp", "totp-digit"].includes(detect.classifyDetailedField(control)))) {
       closePopup();
@@ -2677,6 +2687,7 @@ function isForeignFrame(rulesText = "") {
 
   function revealAndFillLogin(itemId, field, totpStep, options = {}) {
     if (foreign || isApiInput(field)) return;
+    if (!options.fromFlow) closePopup();
     const requestedAt = inputRevision;
     if (options.fromFlow && !totpStep) pendingPasswordFields.add(field);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
@@ -2739,6 +2750,7 @@ function isForeignFrame(rulesText = "") {
             structured.login.username.element.form === directPasswordField.form)
         ) {
           fillEmailOrUsername(structured.login.username.element, item.username, loginCtx.controls);
+          autofilledLoginFields.add(structured.login.username.element);
         }
         // The site's input handlers may restore the previous address synchronously.
         if (switchField && (!field.isConnected || !switchField.isConnected ||
@@ -2755,6 +2767,7 @@ function isForeignFrame(rulesText = "") {
         };
         if (passwordTarget && item.password) {
           setControlValue(passwordTarget, item.password);
+          autofilledLoginFields.add(passwordTarget);
           highlightFilledControl(passwordTarget);
           filledPassword = true;
           if (isAutofillOnly) {
@@ -6044,6 +6057,7 @@ function isForeignFrame(rulesText = "") {
       if (!isProgrammaticFill) {
         inputRevision++;
         manuallyEdited.add(target);
+        autofilledLoginFields.delete(target);
         if (["username", "email"].includes(detect.classifyDetailedField(describeElement(target)))) {
           remembered = null;
           lastFilledLogin = null;

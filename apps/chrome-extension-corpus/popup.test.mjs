@@ -260,6 +260,14 @@ before(async () => {
         }
       },
       badges() { return [...trackedFields.values()].filter(entry=>entry.btn.isConnected && entry.btn.style.display!=='none').length; },
+      menuState() {
+        return [popupHost.isConnected, ...[...trackedFields.values()].map(({btn}) =>
+          btn.querySelector('button[data-lv-pill-part="caret"]').getAttribute('aria-expanded'))];
+      },
+      clickFirstLogin() {
+        popupShadow.querySelector('[data-lv-popup-list]').firstElementChild.dispatchEvent(
+          new MouseEvent('mousedown', {button:0, bubbles:true, cancelable:true}));
+      },
       newPassword() { openSuggestionsForField(document.getElementById('new'), {quickFillIfSingle:true,userAsked:true}); },
       pickPassword(index) { chooseSuggestion(getFilteredPopupSuggestions()[index]); },
       recent(id) { lastFilledLogin = {itemId:id, host:location.hostname, at:Date.now()}; },
@@ -1555,6 +1563,50 @@ test('admin hint beats a recent client, field menu owns the viewport and release
     assert.ok(high.fits && high.below && !high.banner);
     assert.ok(await run('return fieldMenu.dismissMenu()'));
     assert.ok((await run('return fieldMenu.header()')).height > 0);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('selected login collapses immediately and stays closed when the site refocuses filled fields', async () => {
+  const item = {id:'login', kind:'login', username:'demo@example.org', password:'fixture', has_password:true};
+  const fixture = {accounts:[], vaults:[], items:[item], fillDelay:250};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const waitForMenu = async () => {
+    for (let i=0; i<60 && !(await run('return fieldMenu.text()')).includes(item.username); i++) await wait(35);
+    assert.match(await run('return fieldMenu.text()'), /demo@example.org/);
+  };
+  try {
+    await page.evaluate(`document.querySelector('form').onsubmit = event => event.preventDefault();
+      document.querySelector('[name=password]').addEventListener('input', event => {
+        requestAnimationFrame(() => event.target.focus());
+      }, {once:true});`);
+    for (let i=0; i<60 && await run('return fieldMenu.badges()')!==2; i++) await wait(35);
+    await page.focus('[name=email]');
+    await waitForMenu();
+    const afterChoice = await run('fieldMenu.clickFirstLogin(); return fieldMenu.menuState()');
+    for (let i=0; i<60 && !await page.evaluate('document.activeElement.name === "password"'); i++) await wait(35);
+    assert.equal(await page.evaluate('document.activeElement.name'), 'password');
+    assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll("input"), el => el.value)'), [item.username,item.password]);
+    await wait(450);
+    assert.deepEqual(await run('return fieldMenu.menuState()'), [false,'false','false']);
+    assert.deepEqual(afterChoice, [false,'false','false']);
+    assert.equal(await run('return fieldMenu.badges()'), 2);
+    assert.equal(await run('return fieldMenu.enterConsumed()'), false);
+    await page.focus('[name=email]');
+    await wait(250);
+    assert.equal(await run('return fieldMenu.text()'), '');
+    await run('fieldMenu.startEmail()');
+    await waitForMenu();
+    assert.equal(await run('return fieldMenu.enterConsumed()'), true);
+    assert.equal(await run('return fieldMenu.text()'), '');
+    await wait(450);
+    await page.evaluate('document.querySelector("[name=password]").value = ""');
+    await page.focus('[name=password]');
+    await waitForMenu();
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
