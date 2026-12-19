@@ -26,8 +26,8 @@ struct Brand {
     svg: Option<String>,
 }
 
-// The 51 drawings and matching rules are data from the shipped offline catalogue.
 type BrandTile = (Brand, Option<Arc<Image>>);
+// UPS artwork: https://commons.wikimedia.org/wiki/File:United_Parcel_Service_logo_2014.svg
 static BRANDS: LazyLock<Vec<BrandTile>> = LazyLock::new(|| {
     let rows: Vec<Brand> = serde_json::from_str(include_str!("../assets/brands.json")).expect("bundled brand catalogue");
     rows.into_iter().map(|mut brand| {
@@ -72,15 +72,18 @@ fn brand_for(title: &str, hosts: &[String]) -> Option<usize> {
             return Some(index);
         }
     }
+    // Domain-only brands must match the saved host when one is present.
+    let title_allowed = |brand: &Brand| hosts.is_empty() || !brand.keywords.is_empty();
     // A URL used as a title must not lend its redirect target's brand to the page.
     let raw = title.trim();
     if raw.contains("://") || (!raw.contains(char::is_whitespace) && raw.contains('.')) {
-        return normalize_host(raw).and_then(|host| brand_for("", &[host]));
+        return normalize_host(raw).and_then(|host| brand_for("", &[host]))
+            .filter(|&index| title_allowed(&BRANDS[index].0));
     }
     let title = fold(title);
     BRANDS.iter().position(|(brand, _)| {
-        brand.keywords.iter().any(|key| word(&title, key, false))
-            || brand.domains.iter().any(|domain| word(&title, domain, true))
+        title_allowed(brand) && (brand.keywords.iter().any(|key| word(&title, key, false))
+            || brand.domains.iter().any(|domain| word(&title, domain, true)))
     })
 }
 
@@ -302,13 +305,29 @@ mod tests {
         assert_eq!(super::suggested_title("mail.google.com"), "Google");
         assert_eq!(super::suggested_title("mon-site.co.uk"), "Mon Site");
         assert_eq!(super::suggested_title("auth.exemple.workers.dev"), "Exemple");
-        assert_eq!(BRANDS.len(), 51);
+        assert_eq!(BRANDS.len(), 52);
         assert!(BRANDS.iter().all(|(brand, svg)| svg.is_some() != brand.letters.is_some()));
         let google = brand_for("Gmail", &[]).unwrap();
         assert_eq!(super::normalize_host("HTTPS://MAIL.GOOGLE.COM").as_deref(), Some("mail.google.com"));
         assert_eq!(brand_for("Microsoft", &hosts(&["https://exemple.fr".into(), "HTTPS://MAIL.GOOGLE.COM/inbox".into()])), Some(google));
         assert_eq!(brand_for("nongoogle", &["notgoogle.com".into()]), None);
         assert_eq!(brand_for("", &["google.com.exemple.fr".into()]), None);
+    }
+
+    #[test]
+    fn ups_uses_the_same_offline_shield_on_the_site_and_sign_in_subdomains() {
+        let ups = brand_for("", &["ups.com".into()]).unwrap();
+        assert!(BRANDS[ups].1.is_some());
+        for url in ["https://www.ups.com", "https://id.ups.com/login", "UPS.COM"] {
+            let domains = hosts(&[url.into()]);
+            assert_eq!(brand_for("Parcel", &domains), Some(ups));
+            assert_eq!(super::suggested_title(&domains[0]), "UPS");
+        }
+        for domain in ["signups.example.org", "notups.com", "ups.com.example.org", "fake-ups.com"] {
+            assert_ne!(brand_for("Ups", &[domain.into()]), Some(ups));
+            assert_ne!(brand_for("id.ups.com", &[domain.into()]), Some(ups));
+            assert_ne!(brand_for("Account ups.com", &[domain.into()]), Some(ups));
+        }
     }
 
     #[test]
