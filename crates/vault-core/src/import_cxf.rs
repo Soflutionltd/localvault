@@ -775,82 +775,28 @@ fn url_encode_basic(input: &str) -> String {
 }
 
 fn parse_timestamp_field(value: Option<&Value>) -> Option<u64> {
-    let val = value?;
-    if let Some(n) = val.as_u64() {
-        return normalize_unix_seconds(n);
-    }
-    if let Some(n) = val.as_i64()
-        && n > 0
-    {
-        return normalize_unix_seconds(n as u64);
-    }
-    if let Some(f) = val.as_f64()
-        && f > 0.0
-    {
-        return normalize_unix_seconds(f as u64);
-    }
-    if let Some(s) = val.as_str() {
-        let trimmed = s.trim();
-        if let Ok(n) = trimmed.parse::<u64>() {
-            return normalize_unix_seconds(n);
-        }
-        return parse_iso8601_to_unix(trimmed);
-    }
-    None
-}
+    use chrono::{DateTime, NaiveDate, NaiveDateTime, Utc};
 
-fn normalize_unix_seconds(raw: u64) -> Option<u64> {
-    if raw == 0 {
-        return None;
-    }
-    // Heuristic: timestamps above year ~5138 in seconds are milliseconds
-    if raw > 100_000_000_000 {
-        Some(raw / 1000)
+    let value = value?;
+    let seconds = if let Some(raw) = value.as_u64().or_else(|| value.as_str()?.trim().parse().ok()) {
+        if raw > 100_000_000_000 { raw / 1000 } else { raw }
+    } else if let Some(number) = value.as_f64() {
+        if number > 100_000_000_000.0 { (number / 1000.0) as u64 } else { number as u64 }
     } else {
-        Some(raw)
-    }
-}
-
-/// Parses basic ISO-8601 UTC date/datetime strings like `2026-08-31T14:42:40Z` or `2026-08-31`.
-fn parse_iso8601_to_unix(input: &str) -> Option<u64> {
-    let bytes = input.as_bytes();
-    if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    let year: i64 = input[0..4].parse().ok()?;
-    let month: u32 = input[5..7].parse().ok()?;
-    let day: u32 = input[8..10].parse().ok()?;
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let (hour, min, sec) = if bytes.len() >= 19 && (bytes[10] == b'T' || bytes[10] == b' ') {
-        let h: u32 = input[11..13].parse().ok()?;
-        let m: u32 = input[14..16].parse().ok()?;
-        let s: u32 = input[17..19].parse().ok()?;
-        if h > 23 || m > 59 || s > 59 {
-            return None;
-        }
-        (h, m, s)
-    } else {
-        (0, 0, 0)
+        let text = value.as_str()?.trim();
+        let timestamp = if let Ok(date) = DateTime::parse_from_rfc3339(text) {
+            date.timestamp()
+        } else if let Ok(date) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+            date.and_hms_opt(0, 0, 0)?.and_utc().timestamp()
+        } else {
+            // Older exports also use UTC without an explicit offset.
+            NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M:%S%.f")
+                .or_else(|_| NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f"))
+                .ok()?.and_utc().timestamp()
+        };
+        u64::try_from(timestamp).ok()?
     };
-    let days = days_from_civil(year, month, day)?;
-    let total = days
-        .checked_mul(86_400)?
-        .checked_add(i64::from(hour) * 3_600 + i64::from(min) * 60 + i64::from(sec))?;
-    u64::try_from(total).ok()
-}
-
-/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
-fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
-    let y = year - if month <= 2 { 1 } else { 0 };
-    let era = y.div_euclid(400);
-    let yoe = (y - era * 400) as u64;
-    let m = u64::from(month);
-    let d = u64::from(day);
-    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + (doe as i64) - 719_468)
+    (seconds > 0 && seconds <= Utc::now().timestamp() as u64).then_some(seconds)
 }
 
 pub(crate) fn normalize_b64url_str(raw: &str) -> String {
@@ -1073,7 +1019,7 @@ pub(crate) fn build_cxf_export_json(
             );
             pk_obj.insert("userHandle".into(), Value::String(user_handle));
             pk_obj.insert("key".into(), Value::String(key_b64));
-            if let Some(ts) = pk.created_at_unix {
+            if let Some(ts) = crate::passkey_creation_seconds(pk.created_at_unix, &item.tags) {
                 pk_obj.insert("creationAt".into(), Value::Number(ts.into()));
             }
             credentials.push(Value::Object(pk_obj));
@@ -1152,7 +1098,7 @@ pub(crate) fn build_cxf_export_json(
         let created_unix = item
             .passkeys
             .iter()
-            .filter_map(|pk| pk.created_at_unix)
+            .filter_map(|pk| crate::passkey_creation_seconds(pk.created_at_unix, &item.tags))
             .min()
             .unwrap_or(modified_unix);
 

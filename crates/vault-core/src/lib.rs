@@ -61,6 +61,7 @@ pub use import_gauth::{
 };
 pub use kdf::KdfParams;
 pub use listing::{CardNetwork, ListLine, card_network, card_number, field_value, list_line, masked_card_number};
+pub use migration::passkey_creation_seconds;
 pub use model::{
     AUTOFILL_RULE_KIND, ApplyReport, Attachment, Conflict, CustomField, IdentityPublic, Item,
     ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES, MemberInfo, Passkey, Role, SSO_PROVIDER_KIND,

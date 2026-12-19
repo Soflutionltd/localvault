@@ -1,6 +1,38 @@
 //! Identity matching shared by 1Password archives and Apple Credential Exchange.
+use chrono::{Datelike, Local, TimeZone};
+
 use crate::error::{Error, Result};
 use crate::model::{Item, ItemDraft, ItemKind, Passkey, normalize_host};
+
+const MONTH_NAMES: [&str; 12] = [
+    "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
+    "décembre",
+];
+
+// Older imports copied the login timestamp to undated passkeys. Do not present an
+// exact match with an import marker as a verified creation date.
+fn matches_import_tag(date: chrono::DateTime<Local>, tags: &[String]) -> bool {
+    tags.iter().filter_map(|tag| tag.trim().strip_prefix("Imported ")).any(|marker| {
+        let local = date.naive_local();
+        let utc = date.naive_utc();
+        [local, utc].into_iter().any(|time| {
+            let suffix = time.format("%-d %Y %H:%M:%S").to_string();
+            marker == format!("{} {suffix}", MONTH_NAMES[time.month0() as usize])
+                || marker == format!("{} {suffix}", time.format("%B"))
+        })
+    })
+}
+
+/// Use the same evidence for display and for repairing a legacy import.
+pub fn passkey_creation_seconds(stamp: Option<u64>, tags: &[String]) -> Option<u64> {
+    let raw = stamp?;
+    let seconds = if raw > 100_000_000_000 { raw / 1000 } else { raw };
+    if seconds == 0 {
+        return None;
+    }
+    let date = Local.timestamp_opt(i64::try_from(seconds).ok()?, 0).single()?;
+    (!matches_import_tag(date, tags)).then_some(seconds)
+}
 
 fn normalized_id(value: &str) -> String {
     value
@@ -15,7 +47,7 @@ fn same_key(left: &Passkey, right: &Passkey) -> bool {
         && normalized_id(&left.credential_id) == normalized_id(&right.credential_id)
 }
 
-pub(crate) fn contains_key(keys: &[Passkey], incoming: &Passkey) -> Result<bool> {
+pub(crate) fn matching_key(keys: &[Passkey], incoming: &Passkey) -> Result<Option<usize>> {
     if incoming.rp_id.is_empty()
         || incoming.credential_id.is_empty()
         || incoming.private_key_pkcs8_b64.is_empty()
@@ -25,7 +57,11 @@ pub(crate) fn contains_key(keys: &[Passkey], incoming: &Passkey) -> Result<bool>
             "Incomplete passkey. The source must include the key and its identifiers.".into(),
         ));
     }
-    if let Some(saved) = keys.iter().find(|key| same_key(key, incoming)) {
+    let mut matches = keys.iter().enumerate().filter(|(_, key)| same_key(key, incoming));
+    if let Some((index, saved)) = matches.next() {
+        if matches.next().is_some() {
+            return Err(Error::AmbiguousImport);
+        }
         if normalized_id(&saved.user_handle_b64) != normalized_id(&incoming.user_handle_b64)
             || zeroize::Zeroizing::new(normalized_id(&saved.private_key_pkcs8_b64))
                 != zeroize::Zeroizing::new(normalized_id(&incoming.private_key_pkcs8_b64))
@@ -34,18 +70,41 @@ pub(crate) fn contains_key(keys: &[Passkey], incoming: &Passkey) -> Result<bool>
                 "Conflicting passkey. The saved key was not replaced.".into(),
             ));
         }
-        return Ok(true);
+        return Ok(Some(index));
     }
-    Ok(false)
+    Ok(None)
+}
+
+pub(crate) enum KeyMerge {
+    Added,
+    DateRepaired,
+    Unchanged,
+}
+
+pub(crate) fn merge_key(
+    keys: &mut Vec<Passkey>,
+    incoming: Passkey,
+    tags: &[String],
+) -> Result<KeyMerge> {
+    let Some(index) = matching_key(keys, &incoming)? else {
+        keys.push(incoming);
+        return Ok(KeyMerge::Added);
+    };
+    let saved = &mut keys[index];
+    if let Some(seconds) = passkey_creation_seconds(incoming.created_at_unix, tags)
+        && passkey_creation_seconds(saved.created_at_unix, tags).is_none()
+    {
+        saved.created_at_unix = Some(seconds);
+        return Ok(KeyMerge::DateRepaired);
+    }
+    Ok(KeyMerge::Unchanged)
 }
 
 pub(crate) fn unique_keys(draft: &mut ItemDraft) -> Result<u64> {
     let mut skipped = 0;
     for key in std::mem::take(&mut draft.passkeys) {
-        if contains_key(&draft.passkeys, &key)? {
+        if !matches!(merge_key(&mut draft.passkeys, key, &draft.tags)?, KeyMerge::Added) {
             skipped += 1;
-        } else {
-            draft.passkeys.push(key);
         }
     }
     Ok(skipped)
@@ -72,6 +131,12 @@ pub(crate) fn conflicting_fields(item: &Item, draft: &ItemDraft) -> bool {
     (!item.password.is_empty() && !draft.password.is_empty() && item.password != draft.password)
         || (item.totp_uri.is_some() && draft.totp_uri.is_some() && item.totp_uri != draft.totp_uri)
         || (!item.notes.is_empty() && !draft.notes.is_empty() && item.notes != draft.notes)
+        // An incoming tag must not turn a trusted date into an import marker,
+        // either on this run or on a later replay.
+        || (!draft.tags.is_empty() && item.passkeys.iter().any(|key| {
+            passkey_creation_seconds(key.created_at_unix, &item.tags).is_some()
+                && passkey_creation_seconds(key.created_at_unix, &draft.tags).is_none()
+        }))
         || draft.custom_fields.iter().any(|field| {
             item.custom_fields.iter().any(|saved| {
                 saved.section == field.section

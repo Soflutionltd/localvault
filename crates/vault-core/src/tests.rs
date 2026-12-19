@@ -1726,6 +1726,88 @@ fn device_transfer_enriches_only_the_destination_and_repeats_cleanly() {
 }
 
 #[test]
+fn reimport_passkey_repairs_only_the_date_and_repeats_cleanly() {
+    let (_dir, mut store) = fresh("dates.db");
+    let vault = store.ensure_personal_vault().unwrap();
+    let mut payload = device_transfer("Personal");
+    let item = &mut payload["accounts"][0]["items"][0];
+    item["creationAt"] = serde_json::json!(1_771_784_719);
+    let mut original = crate::import_cxf::parse_cxf_passkey(item["credentials"][2].as_object().unwrap()).unwrap();
+    original.created_at_unix = Some(1_771_784_719_000);
+    original.sign_count = 47;
+    let mut other = original.clone();
+    other.credential_id = "another-key".into();
+    other.created_at_unix = None;
+    let mut draft = login("Sample", "https://sample.example", "keep");
+    draft.username = "Sample@example".into();
+    draft.tags.push("Imported février 22 2026 18:25:19".into());
+    draft.passkeys = vec![other.clone(), original.clone()];
+    let saved = store.put_item(vault, draft).unwrap();
+    item["credentials"].as_array_mut().unwrap().remove(1);
+    item["credentials"][1]["userDisplayName"] = serde_json::json!("Changed");
+    item["credentials"][1]["key"] = serde_json::json!("YWJjZA==");
+    for invalid in [serde_json::Value::Null, serde_json::json!("2026-02-31"), serde_json::json!(0),
+                    serde_json::json!("2026-11-18garbage"), serde_json::json!("9999-12-01")] {
+        payload["accounts"][0]["items"][0]["credentials"][1]["creationAt"] = invalid;
+        let report = store.import_credential_exchange(&payload.to_string()).unwrap();
+        assert_eq!((report.items_created, report.items_updated, report.items_deferred), (0, 0, 0));
+    }
+    payload["accounts"][0]["items"][0]["credentials"][1]["creationAt"] =
+        serde_json::json!("2026-11-18T13:00:00+01:00");
+    for field in ["key", "userHandle"] {
+        let mut conflict = payload.clone();
+        conflict["accounts"][0]["items"][0]["credentials"][1][field] = serde_json::json!("eHl6");
+        assert!(store.import_credential_exchange(&conflict.to_string()).is_err());
+        assert!(store.get_item(saved.id).unwrap().passkeys == saved.passkeys);
+    }
+    for expected in [1, 0] {
+        let report = store.import_credential_exchange(&payload.to_string()).unwrap();
+        assert_eq!((report.items_created, report.items_updated, report.passkeys_imported), (0, expected, 0));
+        assert_eq!(report.passkeys_skipped, 1 - expected);
+    }
+    payload["accounts"][0]["items"][0]["credentials"][1]["creationAt"] = serde_json::json!(1_700_000_000);
+    assert_eq!(store.import_credential_exchange(&payload.to_string()).unwrap().items_updated, 0);
+    original.created_at_unix = Some(1_795_003_200);
+    let after = store.get_item(saved.id).unwrap();
+    assert!(after.passkeys == [other, original]);
+    assert!(after.password == saved.password);
+    assert_eq!(store.list_items(vault).unwrap().len(), 1);
+}
+
+#[test]
+fn reimport_passkey_archive_fills_missing_date_without_adding_a_key() {
+    let (_dir, mut store) = fresh("archive-dates.db");
+    let vault = store.ensure_personal_vault().unwrap();
+    let mut credential = device_transfer("Personal")["accounts"][0]["items"][0]["credentials"][2].clone();
+    for (date, created, updated) in [(None, 1, 0), (Some(1_795_003_200_000u64), 0, 1), (None, 0, 0),
+                                     (Some(1_795_003_200_000), 0, 0)] {
+        credential["creationDate"] = serde_json::json!(date);
+        let source = serde_json::json!({"accounts":[{"vaults":[{"attrs":{"name":"Personal","type":"P"},
+            "items":[{"categoryUuid":"001","createdAt":1_771_784_719,"overview":{"title":"Sample"},
+            "details":{"sections":[{"fields":[{"value":{"passkey":credential}}]}]}}]}]}]});
+        let archive = make_test_1pux(r#"{"version":3}"#, &source.to_string());
+        let report = store.import_1password_1pux_bytes(&archive, OnePuxImportMode::PreserveVaults).unwrap();
+        assert_eq!((report.imported, report.items_updated, report.passkeys_imported), (created, updated, created));
+        let items = store.list_items(vault).unwrap();
+        assert_eq!((items.len(), items[0].passkeys.len()), (1, 1));
+        assert_eq!(items[0].passkeys[0].created_at_unix, (created == 0).then_some(1_795_003_200));
+    }
+
+    credential["creationDate"] = serde_json::json!(1_700_000_000);
+    let conflicting = serde_json::json!({"accounts":[{"vaults":[{"attrs":{"name":"Personal","type":"P"},
+        "items":[{"categoryUuid":"001","overview":{"title":"Sample","tags":["Imported November 18 2026 12:00:00"]},
+        "details":{"sections":[{"fields":[{"value":{"passkey":credential}}]}]}}]}]}]});
+    let archive = make_test_1pux(r#"{"version":3}"#, &conflicting.to_string());
+    for _ in 0..2 {
+        let report = store.import_1password_1pux_bytes(&archive, OnePuxImportMode::PreserveVaults).unwrap();
+        assert_eq!((report.items_conflicting, report.items_updated, report.imported), (1, 0, 0));
+        let item = store.list_items(vault).unwrap().remove(0);
+        assert!(item.tags.is_empty());
+        assert_eq!(item.passkeys[0].created_at_unix, Some(1_795_003_200));
+    }
+}
+
+#[test]
 fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
     let (_d, mut store) = fresh("cxf-passkeys.db");
     let personal = store.ensure_personal_vault().unwrap();

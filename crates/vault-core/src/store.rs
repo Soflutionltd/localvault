@@ -33,7 +33,7 @@ use crate::import_cxf::{
     normalize_b64url_str, parse_cxf_json,
 };
 use crate::kdf::{KdfParams, zeroize_key};
-use crate::migration::{conflicting_fields, contains_key, find_item, unique_keys};
+use crate::migration::{KeyMerge, conflicting_fields, find_item, matching_key, merge_key, unique_keys};
 use crate::model::{
     AccountGuardRecord, ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
@@ -4420,11 +4420,12 @@ impl Store {
             }
         }
         for pk in draft.passkeys {
-            if !contains_key(&current.passkeys, &pk)? {
-                current.passkeys.push(pk);
-                added_pks += 1;
-                updated_meta = true;
+            match merge_key(&mut current.passkeys, pk, &current.tags)? {
+                KeyMerge::Added => added_pks += 1,
+                KeyMerge::DateRepaired => (),
+                KeyMerge::Unchanged => continue,
             }
+            updated_meta = true;
         }
 
         if updated_meta {
@@ -4683,7 +4684,7 @@ impl Store {
             // The macOS provider retains incomplete records for a later retry.
             if provider_keys.is_some() {
                 let [key] = entry.draft.passkeys.as_slice() else { continue };
-                if contains_key(&[], key).is_err() {
+                if matching_key(&[], key).is_err() {
                     continue;
                 }
             } else {
@@ -4757,7 +4758,7 @@ impl Store {
             let receipt = if provider_keys.is_some() {
                 let [key] = draft.passkeys.as_slice() else { continue };
                 if let Some(index) = matched_idx
-                    && contains_key(&all_existing[index].passkeys, key).is_err()
+                    && matching_key(&all_existing[index].passkeys, key).is_err()
                 {
                     continue;
                 }
@@ -4782,13 +4783,15 @@ impl Store {
                 let mut changed = false;
 
                 for pk in draft.passkeys {
-                    if contains_key(&existing.passkeys, &pk)? {
-                        passkeys_skipped += 1;
-                    } else {
-                        existing.passkeys.push(pk);
-                        passkeys_imported += 1;
-                        changed = true;
+                    match merge_key(&mut existing.passkeys, pk, &existing.tags)? {
+                        KeyMerge::Added => passkeys_imported += 1,
+                        KeyMerge::DateRepaired => (),
+                        KeyMerge::Unchanged => {
+                            passkeys_skipped += 1;
+                            continue;
+                        }
                     }
+                    changed = true;
                 }
 
                 // Backfill missing fields without overwriting existing user data

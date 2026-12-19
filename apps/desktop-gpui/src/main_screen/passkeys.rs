@@ -28,22 +28,8 @@ fn passkey_timestamp(created_at_unix: Option<u64>) -> Option<chrono::DateTime<Lo
     i64::try_from(milliseconds).ok().and_then(|ms| Local.timestamp_millis_opt(ms).single())
 }
 
-// Older imports copied the login timestamp to undated passkeys. Do not present an
-// exact match with an import marker as a verified creation date.
-fn matches_import_tag(date: chrono::DateTime<Local>, tags: &[String]) -> bool {
-    tags.iter().filter_map(|tag| tag.trim().strip_prefix("Imported ")).any(|marker| {
-        let local = date.naive_local();
-        let utc = date.naive_utc();
-        [local, utc].into_iter().any(|time| {
-            let suffix = time.format("%-d %Y %H:%M:%S").to_string();
-            marker == format!("{} {suffix}", MONTH_NAMES[time.month0() as usize])
-                || marker == format!("{} {suffix}", time.format("%B"))
-        })
-    })
-}
-
 pub(crate) fn passkey_date(stamp: Option<u64>, tags: &[String]) -> String {
-    let Some(date) = passkey_timestamp(stamp).filter(|date| !matches_import_tag(*date, tags)) else {
+    let Some(date) = passkey_timestamp(vault_core::passkey_creation_seconds(stamp, tags)) else {
         return tr("Saved in LocalVault").into();
     };
     if crate::language::code() == "fr" {
