@@ -361,7 +361,16 @@ impl Node {
     }
 
     pub fn backup_folder_now(&self) -> Result<Option<FolderBackupEntry>> {
-        let Some(root_dir) = self.backup_root() else {
+        self.write_snapshot(self.backup_root())
+    }
+
+    /// A user-requested folder backup must never silently land in the local recovery cache.
+    pub fn backup_configured_folder_now(&self) -> Result<Option<FolderBackupEntry>> {
+        self.write_snapshot(self.sync_folder())
+    }
+
+    fn write_snapshot(&self, root: Option<PathBuf>) -> Result<Option<FolderBackupEntry>> {
+        let Some(root_dir) = root else {
             return Ok(None);
         };
         let entry =

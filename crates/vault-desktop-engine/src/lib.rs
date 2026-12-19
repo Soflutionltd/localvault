@@ -4363,7 +4363,7 @@ pub async fn dispatch(
         Command::RunAutoBackup { account_id } => {
             let node = node_for_account(state, account_id.as_deref())?;
             let entry = node
-                .backup_folder_now()
+                .backup_configured_folder_now()
                 .map_err(|err| err.to_string())?
                 .ok_or_else(|| "aucun dossier de sauvegarde configuré".to_string())?;
             Ok(json!({ "entry": entry }))
