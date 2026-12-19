@@ -165,6 +165,7 @@ function isForeignFrame(rulesText = "") {
   /** @type {HTMLInputElement | HTMLSelectElement | null} */
   let currentField = null;
   const manuallyEdited = new WeakSet();
+  const autofilledLoginFields = new WeakSet();
   let fieldEdited = false;
   let inputRevision = 0;
   let currentGroup = "login";
@@ -952,14 +953,6 @@ function isForeignFrame(rulesText = "") {
       "Lege in einer LocalVault-Identität ein gewohntes Passwort fest, um es hier zu verwenden.",
       "Defina uma palavra-passe habitual numa identidade do LocalVault para a usar aqui.",
     ][Math.max(0, cardLocale)],
-    locked: [
-      "Unlock your other accounts in LocalVault to check for usual passwords.",
-      "Déverrouillez vos autres comptes dans LocalVault pour y rechercher un mot de passe habituel.",
-      "Desbloquea tus otras cuentas en LocalVault para buscar contraseñas habituales.",
-      "Sblocca gli altri account in LocalVault per cercare le password abituali.",
-      "Entsperre deine anderen Konten in LocalVault, um nach gewohnten Passwörtern zu suchen.",
-      "Desbloqueie as outras contas no LocalVault para procurar palavras-passe habituais.",
-    ][Math.max(0, cardLocale)],
     unavailable: [
       "Couldn’t check for usual passwords. Try again shortly.",
       "Impossible de vérifier les mots de passe habituels. Réessayez dans un instant.",
@@ -1053,6 +1046,15 @@ function isForeignFrame(rulesText = "") {
     const quickFillIfSingle = Boolean(options.quickFillIfSingle);
     const forceOpen = Boolean(options.forceOpen);
     const userAsked = Boolean(options.userAsked);
+    // Sites can refocus either field after rendering the filled pair. Only the
+    // badge should reopen suggestions until the field is edited or cleared.
+    if (group === "login" && autofilledLoginFields.has(target)) {
+      if (!target.value) autofilledLoginFields.delete(target);
+      else if (!userAsked) {
+        closePopup();
+        return;
+      }
+    }
     if (group === "totp" && !userAsked && controls.some(control =>
       control.value && ["totp", "totp-digit"].includes(detect.classifyDetailedField(control)))) {
       closePopup();
@@ -1170,7 +1172,7 @@ function isForeignFrame(rulesText = "") {
         location.href === url && !pageExcluded && prefs.desktopIntegration;
       const loadPasswords = (attempt) => {
         if (!active()) return;
-        askExtension({ cmd: "autofill_profiles" }, response => {
+        askExtension({ cmd: "autofill_profiles", usualPassword: true }, response => {
           if (!active()) return;
           if (isLockedResponse(response)) return handleLockedFieldResponse();
           if (hostStatus.browser_autofill_only) return closePopup();
@@ -1181,6 +1183,7 @@ function isForeignFrame(rulesText = "") {
             .sort(detect.compareFavoritesFirstAlphabetically)
             .map(profile => ({
               _type: "usual-password", id: profile.id, vault_id: profile.vault_id,
+              account_id: response.usual_account_id,
               title: "Utiliser le mot de passe habituel",
               subtitle: [profile.title, profile.subtitle].filter(Boolean).join(" · ") || "Identité",
             }));
@@ -1189,7 +1192,7 @@ function isForeignFrame(rulesText = "") {
             profiles.some(profile => typeof profile.has_usual_password !== "boolean");
           const selected = suggestions[activeIndex];
           const reason = opening ? accountText.opening : unavailable ? usualPasswordText.unavailable
-            : response.has_locked_accounts ? usualPasswordText.locked : usualPasswordText.setup;
+            : usualPasswordText.setup;
           suggestions = [
             { _type: "generate", title: "Générer un mot de passe fort", subtitle: "20 caractères" },
             ...usual,
@@ -2453,7 +2456,8 @@ function isForeignFrame(rulesText = "") {
       if (foreign || hostStatus.browser_autofill_only || !newPasswordMenu) return;
       closePopup();
       const generation = suggestionGeneration;
-      sendRuntimeMessage({cmd: "reveal", itemId: entry.id}, item => {
+      sendRuntimeMessage({cmd: "reveal", usualPassword: true, itemId: entry.id,
+        accountId: entry.account_id, vaultId: entry.vault_id}, item => {
         if (generation !== suggestionGeneration || field.value !== previousValue || location.href !== url ||
             !prefs.desktopIntegration || !item || item.ok === false || item.kind !== "identity" || item.vault_id !== entry.vault_id ||
             currentField !== field || !field.isConnected || !isFieldVisible(field) || pageExcluded ||
@@ -2677,6 +2681,7 @@ function isForeignFrame(rulesText = "") {
 
   function revealAndFillLogin(itemId, field, totpStep, options = {}) {
     if (foreign || isApiInput(field)) return;
+    if (!options.fromFlow) closePopup();
     const requestedAt = inputRevision;
     if (options.fromFlow && !totpStep) pendingPasswordFields.add(field);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
@@ -2739,6 +2744,7 @@ function isForeignFrame(rulesText = "") {
             structured.login.username.element.form === directPasswordField.form)
         ) {
           fillEmailOrUsername(structured.login.username.element, item.username, loginCtx.controls);
+          autofilledLoginFields.add(structured.login.username.element);
         }
         // The site's input handlers may restore the previous address synchronously.
         if (switchField && (!field.isConnected || !switchField.isConnected ||
@@ -2755,6 +2761,7 @@ function isForeignFrame(rulesText = "") {
         };
         if (passwordTarget && item.password) {
           setControlValue(passwordTarget, item.password);
+          autofilledLoginFields.add(passwordTarget);
           highlightFilledControl(passwordTarget);
           filledPassword = true;
           if (isAutofillOnly) {
@@ -6044,6 +6051,7 @@ function isForeignFrame(rulesText = "") {
       if (!isProgrammaticFill) {
         inputRevision++;
         manuallyEdited.add(target);
+        autofilledLoginFields.delete(target);
         if (["username", "email"].includes(detect.classifyDetailedField(describeElement(target)))) {
           remembered = null;
           lastFilledLogin = null;

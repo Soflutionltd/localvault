@@ -663,7 +663,28 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   }).catch(() => {});
 });
 
-async function sendNative(command, backgroundMatch = false) {
+// An identity belongs to one account, even if a vault is shared. Resolve the
+// scope again on click so a change of account cannot redirect the reveal.
+async function usualPasswordScope(selection, enabledIds) {
+  const catalog = await queueNative({cmd: "vaults", vault_ids: enabledIds});
+  if (catalog?.locked || catalog?.unlocked === false) return {locked:true};
+  if (!catalog?.ok || !Array.isArray(catalog.accounts) || !Array.isArray(catalog.vaults)) return null;
+  const open = catalog.accounts.filter(account => account.unlocked && typeof account.id === "string" && account.id);
+  let accountId = selection?.accountId;
+  if (!accountId && open.length === 1) accountId = open[0].id;
+  if (!accountId && open.length > 1) {
+    const status = await queueNative({cmd: "status"});
+    if (status?.locked || status?.unlocked === false) return {locked:true};
+    if (!status?.unlocked || status.browser_autofill_only) return null;
+    accountId = status.active_account_id;
+  }
+  if (!open.some(account => account.id === accountId)) return null;
+  const vaultIds = catalog.vaults.filter(vault => vault.account_id === accountId && !vault.autofill_only &&
+    vault.id && (!enabledIds.length || enabledIds.includes(vault.id))).map(vault => vault.id);
+  return vaultIds.length ? {accountId, vaultIds} : null;
+}
+
+async function sendNative(command, backgroundMatch = false, usualPassword = false) {
   if (!scopedCommands.has(command.cmd)) return queueNative(command);
   const generation = scopeGeneration;
   const lock = lockGeneration;
@@ -685,11 +706,29 @@ async function sendNative(command, backgroundMatch = false) {
     const passkey = command.cmd.startsWith("passkey_");
     if (passkey && selection && command.account_id && command.account_id !== selection.accountId) return empty;
     if (command.cmd === "passkey_register" && ids.length && !ids.includes(command.vault_id)) return empty;
-    const stale = () => generation !== scopeGeneration || ((passkey || command.cmd === "matches") && lock !== lockGeneration);
+    const stale = () => generation !== scopeGeneration || ((passkey || command.cmd === "matches" || usualPassword) && lock !== lockGeneration);
     if (stale()) return empty;
+    let accountId = selection?.accountId;
+    if (usualPassword) {
+      const scope = await usualPasswordScope(selection, ids);
+      if (!scope || stale()) return empty;
+      if (scope.locked) return {ok:false, locked:true};
+      accountId = scope.accountId;
+      ids = scope.vaultIds;
+      if (command.cmd === "reveal") {
+        if (command.account_id !== accountId || !ids.includes(command.vault_id)) return empty;
+        ids = [command.vault_id];
+      }
+    }
     const cmd = command.cmd === "passkey_vaults" ? "vaults" : command.cmd;
-    const answer = await queueNative({ ...command, cmd, vault_ids: ids, scope_account_id: selection?.accountId }, backgroundMatch);
+    const answer = await queueNative({ ...command, cmd, vault_ids: ids, scope_account_id: accountId }, backgroundMatch);
     if (stale()) return empty;
+    if (usualPassword && command.cmd === "reveal" &&
+        (answer?.account_id !== accountId || answer.vault_id !== command.vault_id ||
+         answer.item_id !== command.item_id || answer.kind !== "identity")) return empty;
+    if (usualPassword && Array.isArray(answer?.identities)) {
+      answer.usual_account_id = accountId;
+    }
     if (command.cmd === "matches" && Array.isArray(answer?.matches)) {
       const project = LocalVaultDetect.localProject(command.url);
       if (project) answer.matches = answer.matches.filter(item => LocalVaultDetect.matchesProject(item, project));
@@ -702,7 +741,7 @@ async function sendNative(command, backgroundMatch = false) {
       for (const key of ["matches", "items", "identities", "cards", "passkeys"]) {
         if (Array.isArray(answer[key])) {
           answer[key] = answer[key].filter((item) => ids.includes(item?.vault_id) &&
-            (!selection || !item.account_id || item.account_id === selection.accountId));
+            (!accountId || !item.account_id || item.account_id === accountId));
         }
       }
       if (answer.vault_id && !ids.includes(answer.vault_id)) return empty;
@@ -2271,7 +2310,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
     const backgroundMatch = message.cmd === "matches" && !popup && sender.tab?.active === false;
-    const response = await sendNative(command, backgroundMatch);
+    const usualPassword = message.usualPassword === true && ["autofill_profiles", "reveal"].includes(command.cmd);
+    const response = await sendNative(command, backgroundMatch, usualPassword);
     if (discardStaleMatches()) return;
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
