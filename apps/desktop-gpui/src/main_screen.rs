@@ -4078,6 +4078,11 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
             Template::Document => item.attachments.first().map(|a| a.name.clone()).unwrap_or_default(),
             Template::Passport => item.custom_fields.iter().find(|f| f.name == "Numéro" && f.kind == "text")
                 .map(|f| f.value.to_string()).unwrap_or_default(),
+            Template::Native(ItemKind::Login) | Template::Email => item.custom_fields.iter()
+                .find(|field| field_slot(&field.kind, &field.name, !field.section.trim().is_empty()) == FieldSlot::Email
+                    && !field.value.trim().is_empty())
+                .map(|field| field.value.trim().to_owned())
+                .unwrap_or(line.subtitle),
             Template::Native(ItemKind::SecureNote) => item.notes.lines().next().unwrap_or_default().chars().take(72).collect(),
             _ => line.subtitle,
         },
@@ -5087,6 +5092,29 @@ mod tests {
         assert_eq!(leaked.history[0].1, leaked.report.score);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn login_list_prefers_the_first_visible_email_and_falls_back_to_the_username() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::demo::open_demo_vault(&dir.path().join("vault.db"), "correct horse").unwrap();
+        let mut login = store.list_all_items().unwrap().into_iter()
+            .find(|item| item.kind == super::ItemKind::Login).unwrap();
+        login.username = "user42".into();
+        let field = |kind: &str, section: &str, value: &str| vault_core::CustomField {
+            name: "E-mail".into(), kind: kind.into(), section: section.into(),
+            value: zeroize::Zeroizing::new(value.into()),
+        };
+        login.custom_fields = vec![
+            field("email", "Recovery", "backup@example.org"),
+            field("password", "", "hidden"),
+            field("email", "", "  "),
+        ];
+        assert_eq!(super::item_row(login.clone(), None).subtitle, "user42");
+        login.custom_fields.push(field("text", "", "second@example.org"));
+        assert_eq!(super::item_row(login.clone(), None).subtitle, "second@example.org");
+        login.custom_fields.insert(0, field("email", "", " first@example.org "));
+        assert_eq!(super::item_row(login, None).subtitle, "first@example.org");
     }
 
     #[test]
