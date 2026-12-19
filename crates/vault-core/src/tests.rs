@@ -1910,7 +1910,7 @@ fn editor_removes_only_confirmed_keys_atomically_even_when_moving() {
     let last = ("b.example.org".to_string(), "shared-id".to_string());
     let mut changed = draft.clone();
     changed.password = Zeroizing::new("updated".into());
-    let cleared = store.edit_removing_passkeys(vault, changed, &[last.clone()]).unwrap();
+    let cleared = store.edit_removing_passkeys(vault, changed, std::slice::from_ref(&last)).unwrap();
     assert!(cleared.passkeys.is_empty());
     assert_eq!(store.item_history(saved.id).unwrap()[0].action, crate::ItemAction::PasswordChanged);
     store.add_passkey(saved.id, edited.passkeys[0].clone()).unwrap();
