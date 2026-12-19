@@ -1881,6 +1881,46 @@ fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
 }
 
 #[test]
+fn editor_removes_only_confirmed_keys_atomically_even_when_moving() {
+    let (_dir, mut store) = fresh("passkey-edit.db");
+    let vault = store.ensure_personal_vault().unwrap();
+    let mut draft = login("Account", "https://example.org", "synthetic");
+    let mut initial = draft.clone();
+    for rp in ["a.example.org", "b.example.org"] {
+        initial.passkeys.push(crate::Passkey {
+            credential_id: "shared-id".into(), rp_id: rp.into(), rp_name: String::new(),
+            user_name: "member".into(), user_display_name: String::new(), user_handle_b64: "test".into(),
+            private_key_pkcs8_b64: Zeroizing::new("synthetic".into()), created_at_unix: None, sign_count: 0,
+        });
+    }
+    let saved = store.put_item(vault, initial).unwrap();
+    draft.id = Some(saved.id);
+    draft.title = "Updated".into();
+    let first = ("a.example.org".into(), "shared-id".into());
+    let missing = ("a.example.org".into(), "missing".into());
+    assert!(store.edit_removing_passkeys(vault, draft.clone(), &[first.clone(), missing]).is_err());
+    let original = store.get_item(saved.id).unwrap();
+    assert_eq!(original.title, "Account");
+    assert_eq!(original.passkeys.len(), 2);
+    let edited = store.edit_removing_passkeys(vault, draft.clone(), &[first]).unwrap();
+    assert_eq!(edited.title, "Updated");
+    assert_eq!(edited.passkeys.len(), 1);
+    assert_eq!(edited.passkeys[0].rp_id, "b.example.org");
+    assert_eq!(store.item_history(saved.id).unwrap()[0].action, crate::ItemAction::PasskeyRemoved);
+    let last = ("b.example.org".to_string(), "shared-id".to_string());
+    let mut changed = draft.clone();
+    changed.password = Zeroizing::new("updated".into());
+    let cleared = store.edit_removing_passkeys(vault, changed, &[last.clone()]).unwrap();
+    assert!(cleared.passkeys.is_empty());
+    assert_eq!(store.item_history(saved.id).unwrap()[0].action, crate::ItemAction::PasswordChanged);
+    store.add_passkey(saved.id, edited.passkeys[0].clone()).unwrap();
+    let other = store.create_vault("Other", VaultKind::Shared).unwrap();
+    let moved = store.edit_removing_passkeys(other, draft, &[last]).unwrap();
+    assert_eq!(moved.vault_id, other);
+    assert!(store.get_item(moved.id).unwrap().passkeys.is_empty());
+}
+
+#[test]
 fn passkey_registration_preserves_every_credential_returned_to_the_site() {
     let (_directory, mut store) = fresh("passkey-registration.db");
     let vault = store.ensure_personal_vault().unwrap();

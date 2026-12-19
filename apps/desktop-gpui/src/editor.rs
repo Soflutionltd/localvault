@@ -13,7 +13,7 @@ use vault_core::{CustomField, Item, ItemDraft, ItemKind, PasswordOptions, genera
 use zeroize::Zeroizing;
 
 use crate::language::tr;
-use crate::main_screen::{BadgeSize, Revision, item_badge};
+use crate::main_screen::{BadgeSize, Revision, item_badge, passkeys};
 use crate::templates::{ALL, MARKER, Template, FieldSlot, field_slot};
 use crate::ui::{
     accent_color, accent_hover_color, detail_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA,
@@ -360,6 +360,7 @@ pub enum EditorEvent {
 pub struct SaveRequest {
     pub vault_id: Uuid,
     pub draft: ItemDraft,
+    pub(crate) removals: Vec<(String, String)>,
     pub is_edit: bool,
     pub(crate) origin: Option<(Uuid, Revision)>,
     pub(crate) destination: Option<(SharedString, bool)>,
@@ -436,7 +437,19 @@ enum MenuOwner {
     Section(usize),
 }
 
+// Keep only display metadata and stable identifiers in the form.
+struct PasskeyDraft {
+    rp: String,
+    credential: String,
+    identity: String,
+    date: String,
+    removable: bool,
+    removed: bool,
+}
+
 pub struct ItemEditor {
+    passkeys: Vec<PasskeyDraft>,
+    confirming_key: Option<usize>,
     logo: logos::LogoEditor,
     id: Option<Uuid>,
     template: Template,
@@ -646,6 +659,15 @@ impl ItemEditor {
         let subscription = cx.observe(&title, |_, _, cx| cx.notify());
         let mut editor = Self {
             logo: logos::LogoEditor::default(),
+            confirming_key: None,
+            passkeys: existing.into_iter().flat_map(|item| item.passkeys.iter().map(|key| PasskeyDraft {
+                rp: key.rp_id.clone(),
+                credential: key.credential_id.clone(),
+                identity: passkeys::passkey_identity(key),
+                date: passkeys::passkey_date(key.created_at_unix, &item.tags),
+                removable: !item.deleted && !item.archived && !key.credential_id.is_empty() && !key.rp_id.is_empty(),
+                removed: false,
+            })).collect(),
             id: existing.map(|item| item.id),
             template,
             kind,
@@ -909,6 +931,10 @@ impl ItemEditor {
 
     /// Escape leaves what is open, innermost first: the tag being typed, a menu, then the form.
     fn escape(&mut self, cx: &mut Context<Self>) {
+        if self.confirming_key.take().is_some() {
+            cx.notify();
+            return;
+        }
         if self.tag_input.take().is_some() {
             // Nothing is kept of the tag.
         } else if self.logo.menu {
@@ -980,6 +1006,8 @@ impl ItemEditor {
         SaveRequest {
             vault_id: self.vault_id,
             is_edit: self.id.is_some(),
+            removals: self.passkeys.iter().filter(|key| key.removed)
+                .map(|key| (key.rp.clone(), key.credential.clone())).collect(),
             origin: self.origin,
             destination: self.chosen_vault().map(|vault| (vault.vault_name.clone(), vault.shared)),
             draft: ItemDraft {
@@ -1131,6 +1159,48 @@ impl ItemEditor {
             )
     }
 
+    fn passkey_row(&self, index: usize, key: &PasskeyDraft, cx: &mut Context<Self>) -> Div {
+        let asking = self.confirming_key == Some(index);
+        let mut row = div().flex().flex_col().gap(px(8.)).py(px(10.)).px(px(14.));
+        let mut line = div().flex().items_center().gap(px(10.)).child(
+            Self::main_cell()
+                .child(Self::field_name(tr("Passkey")))
+                .when(!key.identity.is_empty(), |cell| cell.child(div().truncate().text_size(px(14.)).child(key.identity.clone())))
+                .child(div().text_size(px(12.)).text_color(rgb(secondary_color())).child(key.date.clone())),
+        );
+        if key.removable && !asking {
+            line = line.child(Self::remove_button(("ask-passkey", index))
+                .debug_selector(|| format!("ask-passkey-{index}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.confirming_key = Some(index);
+                    cx.notify();
+                })));
+        }
+        row = row.child(line);
+        if asking {
+            row = row.child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr("Remove this passkey?")))
+                .child(div().text_size(px(12.)).text_color(rgb(secondary_color()))
+                    .child(tr("Saving removes this passkey from LocalVault only. It stays registered on the website.")))
+                .child(Self::actions()
+                    .child(small_button(("keep-passkey", index), tr("Cancel"), ButtonTone::Secondary)
+                        .debug_selector(|| format!("keep-passkey-{index}"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirming_key = None;
+                            cx.notify();
+                        })))
+                    .child(small_button(("remove-passkey", index), tr("Remove"), ButtonTone::Danger)
+                        .debug_selector(|| format!("remove-passkey-{index}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.confirming_key == Some(index) {
+                                this.passkeys[index].removed = true;
+                                this.confirming_key = None;
+                                cx.notify();
+                            }
+                        }))));
+        }
+        row
+    }
+
     fn login_card(&self, cx: &mut Context<Self>) -> Option<Div> {
         let login = self.template == Template::Native(ItemKind::Login) || self.urls.iter().any(|(_, u)| !u.read(cx).value().is_empty());
         let mut rows = Rows::default();
@@ -1226,6 +1296,11 @@ impl ItemEditor {
                         cx.notify();
                     })),
             );
+        }
+        for (index, key) in self.passkeys.iter().enumerate() {
+            if !key.removed {
+                rows.push(self.passkey_row(index, key, cx));
+            }
         }
         if self.show_totp {
             rows.push(
@@ -1963,6 +2038,43 @@ mod tests {
     use std::collections::HashSet;
 
     use super::{looks_like_a_site, parse_recovery_codes, recovery_codes_json};
+
+    #[gpui_kit::test]
+    fn passkey_removal_is_confirmed_and_stays_in_the_draft(cx: &mut gpui_kit::TestAppContext) {
+        use super::{ItemEditor, ItemKind};
+        use gpui_kit::{AppContext as _, Modifiers, component::Root};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::demo::open_demo_vault(&dir.path().join("vault.db"), "snapshot").unwrap();
+        let mut item = store.list_all_items().unwrap().into_iter()
+            .find(|item| item.kind == ItemKind::Login).unwrap();
+        item.passkeys = vec![vault_core::Passkey {
+            credential_id: "one".into(), rp_id: "example.org".into(), rp_name: String::new(),
+            user_name: "member".into(), user_display_name: String::new(), user_handle_b64: "test".into(),
+            private_key_pkcs8_b64: "synthetic".to_owned().into(), created_at_unix: None, sign_count: 0,
+        }];
+        cx.update(gpui_kit::init);
+        let mut editor = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let form = cx.new(|cx| ItemEditor::new(
+                ItemKind::Login.into(), Some(&item), Vec::new(), item.vault_id, window, cx,
+            ));
+            editor = Some(form.clone());
+            Root::new(form, window, cx)
+        });
+        let editor = editor.unwrap();
+        cx.run_until_parked();
+        for action in ["ask-passkey-0", "keep-passkey-0", "ask-passkey-0", "remove-passkey-0"] {
+            assert!(editor.read_with(cx, |form, cx| form.request(cx).removals.is_empty()));
+            let button = cx.debug_bounds(action).expect("passkey action");
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+        }
+        let request = editor.read_with(cx, |form, cx| form.request(cx));
+        assert_eq!(request.removals, vec![("example.org".to_owned(), "one".to_owned())]);
+        assert!(request.draft.passkeys.is_empty());
+        assert_eq!(item.passkeys.len(), 1);
+    }
 
     #[gpui_kit::test]
     fn identity_labels_route_clicks_and_tab_to_values(cx: &mut gpui_kit::TestAppContext) {

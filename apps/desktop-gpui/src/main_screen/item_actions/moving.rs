@@ -17,7 +17,11 @@ pub(crate) fn save_draft(store: &mut Store, request: SaveRequest) -> vault_core:
         return Err(Error::ItemNotFound);
     }
     if vault == request.vault_id {
-        return store.put_item(vault, request.draft);
+        return if request.removals.is_empty() {
+            store.put_item(vault, request.draft)
+        } else {
+            store.edit_removing_passkeys(vault, request.draft, &request.removals)
+        };
     }
     let (name, shared) = request.destination.ok_or(Error::AccessDenied)?;
     let choice = Destination {
@@ -28,7 +32,11 @@ pub(crate) fn save_draft(store: &mut Store, request: SaveRequest) -> vault_core:
     if !destinations(store, &current, Move)?.contains(&choice) {
         return Err(Error::AccessDenied);
     }
-    store.move_edited_item(choice.id, request.draft)
+    if request.removals.is_empty() {
+        store.move_edited_item(choice.id, request.draft)
+    } else {
+        store.edit_removing_passkeys(choice.id, request.draft, &request.removals)
+    }
 }
 
 // The drag payload never carries the decrypted record or a clipboard representation.

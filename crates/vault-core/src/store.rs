@@ -3151,6 +3151,45 @@ impl Store {
 
     pub fn put_item(&mut self, vault_id: uuid::Uuid, draft: ItemDraft) -> Result<Item> {
         let (item, previous, action) = self.prepare_item(vault_id, draft)?;
+        self.commit_prepared_edit(item, previous, action)
+    }
+
+    /// Apply confirmed removals to the same revision as the edit, including a move.
+    /// An empty draft.passkeys alone always preserves the vault's existing keys.
+    pub fn edit_removing_passkeys(
+        &mut self,
+        destination: uuid::Uuid,
+        draft: ItemDraft,
+        removals: &[(String, String)],
+    ) -> Result<Item> {
+        if removals.is_empty() || !draft.passkeys.is_empty() || !self.role_of(destination)?.can_write() {
+            return Err(Error::AccessDenied);
+        }
+        let source = self.get_item(draft.id.ok_or(Error::ItemNotFound)?)?.vault_id;
+        let (mut item, previous, action) = self.prepare_item(source, draft)?;
+        let previous = previous.ok_or(Error::ItemNotFound)?;
+        if previous.archived {
+            return Err(Error::AccessDenied);
+        }
+        for (rp, credential) in removals {
+            if credential.is_empty() || rp.is_empty() {
+                return Err(Error::AccessDenied);
+            }
+            let matches = |key: &Passkey| key.rp_id == *rp && key.credential_id == *credential;
+            let index = item.passkeys.iter().position(matches).ok_or(Error::ItemNotFound)?;
+            item.passkeys.remove(index);
+            if item.passkeys.iter().any(matches) {
+                return Err(Error::AccessDenied);
+            }
+        }
+        if destination != source {
+            return self.commit_move(previous, item, destination);
+        }
+        let action = if action == ItemAction::PasswordChanged { action } else { ItemAction::PasskeyRemoved };
+        self.commit_prepared_edit(item, Some(previous), action)
+    }
+
+    fn commit_prepared_edit(&mut self, item: Item, previous: Option<Item>, action: ItemAction) -> Result<Item> {
         self.commit_item(&item, item.updated.ts, item.updated.counter, action)?;
         if item.link_id.is_some()
             && let Some(previous) = previous.as_ref()

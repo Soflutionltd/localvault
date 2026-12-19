@@ -1,8 +1,6 @@
-//! The passkeys of an entry, as the shipped app's detail shows them: one violet row per key,
-//! with the day it was made, and a way to remove it that asks first.
+//! Read-only passkey metadata for the detail view and the editor.
 
 use vault_core::Passkey;
-use vault_desktop_engine::Command;
 
 use super::*;
 use crate::language::tr;
@@ -55,93 +53,39 @@ pub(crate) fn passkey_date(stamp: Option<u64>, tags: &[String]) -> String {
     }
 }
 
-pub(super) fn passkey_identity(passkey: &Passkey) -> String {
+pub(crate) fn passkey_identity(passkey: &Passkey) -> String {
     let account = if passkey.user_name.trim().is_empty() { &passkey.user_display_name } else { &passkey.user_name };
     [passkey.rp_id.trim(), account.trim()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
 }
 
-impl MainScreen {
-    fn remove_passkey(&mut self, item_id: Uuid, credential_id: String, cx: &mut Context<Self>) {
-        self.passkey_to_remove = None;
-        let Some(engine) = self.item_engine(item_id) else {
-            return self.show_toast(tr("Passkeys cannot be removed from this vault.").into(), cx);
-        };
-        let removing = cx.background_spawn(async move {
-            engine.run(Command::RemovePasskey { item_id: item_id.to_string(), credential_id })
-        });
-        cx.spawn(async move |this, cx| {
-            let removed = removing.await;
-            this.update(cx, |this, cx| match removed {
-                Ok(_) => {
-                    this.notify_item(item_id);
-                    this.reload(cx);
-                    this.show_toast(tr("Passkey removed").into(), cx);
-                }
-                Err(_) => this.show_toast(tr("Could not remove the passkey.").into(), cx),
-            })
-        })
-        .detach();
-    }
-
-    /// `.passkey-row`: the key and its date, and at the right the bin then the glyph. The bin
-    /// turns the row into a question before anything is removed.
-    pub(super) fn passkey_row(&self, item: &Item, index: usize, passkey: &Passkey, cx: &mut Context<Self>) -> Div {
-        let item_id = item.id;
-        let credential_id = passkey.credential_id.clone();
-        let can_remove = !item.deleted && !item.archived && !credential_id.is_empty()
-            && self.vaults.iter().any(|vault| vault.id == item.vault_id && vault.writable);
-        let asking = can_remove && self.passkey_to_remove.as_deref() == Some(credential_id.as_str());
-        let mut right = div().flex_none().flex().items_center().gap(px(6.));
-        if asking {
-            let confirmed = credential_id.clone();
-            right = right
+pub(super) fn passkey_row(passkey: &Passkey, tags: &[String]) -> Div {
+    let identity = passkey_identity(passkey);
+    div()
+        .py(px(13.))
+        .px(px(16.))
+        .gap(px(14.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .bg(linear_gradient(90., linear_color_stop(rgba_hex(VIOLET, 0.03), 0.), linear_color_stop(rgba_hex(VIOLET, 0.12), 1.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
                 .child(
-                    small_button(("passkey-remove", index), tr("Remove"), ButtonTone::Danger)
-                        .on_click(cx.listener(move |this, _, _, cx| this.remove_passkey(item_id, confirmed.clone(), cx))),
+                    div()
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(VIOLET))
+                        .child(tr("Passkey")),
                 )
-                .child(small_button(("passkey-keep", index), tr("Cancel"), ButtonTone::Secondary).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.passkey_to_remove = None;
-                        cx.notify();
-                    },
-                )));
-        } else if can_remove {
-            let asked = credential_id.clone();
-            right = right.child(icon_button(("passkey-bin", index), paths::TRASH, 14., secondary_color()).on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.passkey_to_remove = Some(asked.clone());
-                    cx.notify();
-                },
-            )));
-        }
-        let identity = passkey_identity(passkey);
-        div()
-            .py(px(13.))
-            .px(px(16.))
-            .gap(px(14.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .bg(linear_gradient(90., linear_color_stop(rgba_hex(VIOLET, 0.03), 0.), linear_color_stop(rgba_hex(VIOLET, 0.12), 1.)))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(VIOLET))
-                            .child(if asking { tr("Remove this passkey?") } else { tr("Passkey") }),
-                    )
-                    .when(!identity.is_empty(), |column| column.child(div().truncate().text_size(px(13.5)).child(identity)))
-                    .child(div().truncate().text_size(px(12.)).text_color(rgb(secondary_color())).child(passkey_date(passkey.created_at_unix, &item.tags))),
-            )
-            .child(right.child(crate::ui::passkey_glyph(21., 0x5b46c4)))
-    }
+                .when(!identity.is_empty(), |column| column.child(div().truncate().text_size(px(13.5)).child(identity)))
+                .child(div().truncate().text_size(px(12.)).text_color(rgb(secondary_color())).child(passkey_date(passkey.created_at_unix, tags))),
+        )
+        .child(crate::ui::passkey_glyph(21., 0x5b46c4))
 }
 
 #[cfg(test)]

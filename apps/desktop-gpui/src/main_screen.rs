@@ -32,7 +32,7 @@ mod insights;
 mod icons;
 mod links;
 mod markdown;
-mod passkeys;
+pub(crate) mod passkeys;
 mod system;
 mod transfer;
 mod item_actions;
@@ -655,8 +655,6 @@ pub struct MainScreen {
     large_type: Option<entry_views::LargeType>,
     /// The QR code of the Wi-Fi entry that is shown.
     wifi_qr: entry_views::WifiQr,
-    /// The passkey the person asked to remove, until they confirm or cancel.
-    passkey_to_remove: Option<String>,
     engine: Option<Engine>,
     /// The settings, shown over the whole screen while they are open.
     organization_account: bool,
@@ -808,7 +806,6 @@ impl MainScreen {
             attachment_preview: None,
             large_type: None,
             wifi_qr: entry_views::WifiQr::Hidden,
-            passkey_to_remove: None,
             modal: None,
             engine: snapshot.engine,
             organization_account: snapshot.account_id.as_deref().is_some_and(|id| crate::settings::AccountType::load(id).is_organization()),
@@ -1099,7 +1096,6 @@ impl MainScreen {
     fn select_item(&mut self, id: Uuid, cx: &mut Context<Self>) {
         if matches!(self.popover, Some(Popover::Alerts(_) | Popover::Item(_))) { self.popover = None }
         self.revealed.clear();
-        self.passkey_to_remove = None;
         self.journal = insights::Journal::Closed;
         let outcome = self.with_item(id, |store| readable_item(store, id));
         match outcome {
@@ -1227,7 +1223,6 @@ impl MainScreen {
         if matches!(self.popover, Some(Popover::Alerts(_) | Popover::Item(_))) { self.popover = None }
         self.attachment_preview = None;
         self.close_large_type(cx);
-        self.passkey_to_remove = None;
         self.wifi_qr = entry_views::WifiQr::Hidden;
         self.selected = None;
         self.detail = None;
@@ -1408,6 +1403,7 @@ impl MainScreen {
         let is_edit = request.is_edit;
         let moving = request.origin.is_some_and(|(id, _)| id != request.vault_id);
         let previous = request.draft.id.filter(|_| moving);
+        let refresh_autofill = !request.removals.is_empty();
         let outcome = self.with_store(source.as_ref(), |store| item_actions::save_draft(store, request));
         match outcome {
             Ok(saved) => {
@@ -1423,6 +1419,17 @@ impl MainScreen {
                     self.nav = Nav::Vault(saved.vault_id);
                 }
                 self.saved_item(saved.id, cx);
+                // AutoFill reads the store again, so refresh only after the save released its lock.
+                if refresh_autofill && let Some(engine) = self.item_engine(saved.id) {
+                    let refresh = cx.background_spawn(async move {
+                        engine.run(vault_desktop_engine::Command::SyncMacosAutofill)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        if let Err(message) = refresh.await {
+                            this.update(cx, |this, cx| this.show_toast(message.into(), cx)).ok();
+                        }
+                    }).detach();
+                }
                 let done = crate::language::tr(if moving { "Item moved." } else if is_edit { "Item updated." } else { "Item saved." });
                 self.show_toast(done.into(), cx);
                 if attach && self.engine.is_some() { self.pick_document(saved.id, cx) }
@@ -3242,8 +3249,8 @@ impl MainScreen {
             let label = if field.name.is_empty() { crate::language::tr("Website") } else { &field.name };
             card.push(self.value_row(("field", index), label.to_owned(), &field.value, RowKind::Link, cx));
         }
-        for (index, passkey) in item.passkeys.iter().enumerate() {
-            card.push(self.passkey_row(item, index, passkey, cx));
+        for passkey in &item.passkeys {
+            card.push(passkeys::passkey_row(passkey, &item.tags));
         }
         if let Some(uri) = &item.totp_uri {
             card.push(self.totp_row(item.id, uri, cx));
