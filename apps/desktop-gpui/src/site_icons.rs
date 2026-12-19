@@ -27,6 +27,7 @@ struct Brand {
 }
 
 type BrandTile = (Brand, Option<Arc<Image>>);
+// npm artwork: https://github.com/npm/logos/blob/master/npm%20logo/classic/npm-2009.svg
 // UPS artwork: https://commons.wikimedia.org/wiki/File:United_Parcel_Service_logo_2014.svg
 static BRANDS: LazyLock<Vec<BrandTile>> = LazyLock::new(|| {
     let rows: Vec<Brand> = serde_json::from_str(include_str!("../assets/brands.json")).expect("bundled brand catalogue");
@@ -305,13 +306,23 @@ mod tests {
         assert_eq!(super::suggested_title("mail.google.com"), "Google");
         assert_eq!(super::suggested_title("mon-site.co.uk"), "Mon Site");
         assert_eq!(super::suggested_title("auth.exemple.workers.dev"), "Exemple");
-        assert_eq!(BRANDS.len(), 52);
+        assert_eq!(BRANDS.len(), 53);
         assert!(BRANDS.iter().all(|(brand, svg)| svg.is_some() != brand.letters.is_some()));
         let google = brand_for("Gmail", &[]).unwrap();
         assert_eq!(super::normalize_host("HTTPS://MAIL.GOOGLE.COM").as_deref(), Some("mail.google.com"));
         assert_eq!(brand_for("Microsoft", &hosts(&["https://exemple.fr".into(), "HTTPS://MAIL.GOOGLE.COM/inbox".into()])), Some(google));
         assert_eq!(brand_for("nongoogle", &["notgoogle.com".into()]), None);
         assert_eq!(brand_for("", &["google.com.exemple.fr".into()]), None);
+    }
+
+    #[test]
+    fn npm_uses_the_bundled_wordmark_only_for_its_domains() {
+        let npm = brand_for("", &["npmjs.com".into()]).unwrap();
+        assert!(BRANDS[npm].1.is_some());
+        for url in ["https://www.npmjs.com/", "https://registry.npmjs.org/"] {
+            assert_eq!(brand_for("Account", &hosts(&[url.into()])), Some(npm));
+        }
+        assert_ne!(brand_for("www.npmjs.com", &["npmjs.com.example.org".into()]), Some(npm));
     }
 
     #[test]
