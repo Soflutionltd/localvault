@@ -212,7 +212,7 @@ impl UnlockScreen {
         });
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
-                this.schedule_touch(window, cx);
+                this.touch_on_return(window, cx);
                 #[cfg(target_os = "macos")]
                 this.collect_pending_passkeys(cx);
             } else {
@@ -533,7 +533,7 @@ impl UnlockScreen {
         self.use_password(None, window, cx);
     }
 
-    /// Keep a manual choice or failed attempt in password mode until retry or a fresh lock.
+    /// Keep password mode until an explicit retry or a new foreground visit.
     fn use_password(&mut self, error: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>) {
         self.stop_touch();
         self.prefer_password();
@@ -607,6 +607,12 @@ impl UnlockScreen {
                     return;
                 }
                 this.stop_touch();
+                // AppKit can resign the key window before GPUI delivers its blur event.
+                // Discard a late result without switching the next visit to password mode.
+                if !touch_window(window).is_some_and(|(app, native)| app.isActive() && native.isKeyWindow()) {
+                    cx.notify();
+                    return;
+                }
                 match outcome {
                     Some(TouchOutcome::Success) if this.touch_ready() => this.open_remembered(window, cx),
                     Some(TouchOutcome::Success) => this.use_password(Some(this.touch_refusal().into()), window, cx),
@@ -930,7 +936,7 @@ impl UnlockScreen {
     fn show_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         tray::show(window, cx);
         // Showing an already active window does not produce an activation event.
-        self.schedule_touch(window, cx);
+        self.touch_on_return(window, cx);
     }
 
     /// Switch views without retaining the old screen, its draft or any revealed password.
@@ -1215,9 +1221,9 @@ impl UnlockScreen {
                     .text_size(px(12.))
                     .text_color(rgb(ink_color()))
                     .text_center()
-                    .child(if self.entry.prompt == Prompt::Touch {
+                    .child(if self.touch_active {
                         tr("Rest your finger on Touch ID to unlock LocalVault.")
-                    } else if self.touch_ready() {
+                    } else if self.entry.prompt == Prompt::Touch || self.touch_ready() {
                         tr("Unlock with Touch ID or your password")
                     } else {
                         tr("Unlock with your password")

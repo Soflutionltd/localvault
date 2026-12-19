@@ -205,6 +205,23 @@ impl UnlockScreen {
         prompt
     }
 
+    // Only a new foreground visit may retry after a cancelled evaluation.
+    // Leave an in-progress password, setup, recovery or second factor alone.
+    pub(super) fn touch_on_return(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if !self.touch_active && matches!(self.phase, Phase::Locked { .. })
+            && !self.form_active() && self.awaiting_code.is_none() && self.recovery.is_none()
+            && self.password.read(cx).value().is_empty()
+            && let Target::Account(account) = &self.target
+            && self.entry.manual_for.as_deref() == Some(&account.id)
+        {
+            self.entry.manual_for = None;
+            self.entry.prompt = self.login_prompt();
+            cx.notify();
+        }
+        self.schedule_touch(window, cx);
+    }
+
     pub(super) fn focus_entry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.entry.cancel_setup();
         self.entry.prompt = self.login_prompt();
@@ -969,6 +986,20 @@ mod tests {
         screen.update_in(cx, |screen, window, cx| screen.use_password(None, window, cx));
         cx.run_until_parked();
         assert!(cx.debug_bounds("entry-password").is_some());
+        screen.update_in(cx, |screen, window, cx| {
+            assert!(screen.pending_touch.is_none());
+            screen.password.update(cx, |field, cx| field.set_value("typing", window, cx));
+            screen.touch_on_return(window, cx);
+            assert!(screen.pending_touch.is_none());
+            assert_eq!(screen.password.read(cx).value().as_ref(), "typing");
+            assert_eq!(screen.entry.manual_for.as_deref(), Some("team"));
+            screen.password.update(cx, |field, cx| field.set_value("", window, cx));
+            screen.touch_on_return(window, cx);
+            assert!(screen.entry.manual_for.is_none());
+            assert_eq!(screen.pending_touch.is_some(), macos_embedded_touch::is_available());
+            screen.stop_touch();
+            assert!(screen.pending_touch.is_none());
+        });
     }
 
     #[cfg(target_os = "macos")]
