@@ -953,14 +953,6 @@ function isForeignFrame(rulesText = "") {
       "Lege in einer LocalVault-Identität ein gewohntes Passwort fest, um es hier zu verwenden.",
       "Defina uma palavra-passe habitual numa identidade do LocalVault para a usar aqui.",
     ][Math.max(0, cardLocale)],
-    locked: [
-      "Unlock your other accounts in LocalVault to check for usual passwords.",
-      "Déverrouillez vos autres comptes dans LocalVault pour y rechercher un mot de passe habituel.",
-      "Desbloquea tus otras cuentas en LocalVault para buscar contraseñas habituales.",
-      "Sblocca gli altri account in LocalVault per cercare le password abituali.",
-      "Entsperre deine anderen Konten in LocalVault, um nach gewohnten Passwörtern zu suchen.",
-      "Desbloqueie as outras contas no LocalVault para procurar palavras-passe habituais.",
-    ][Math.max(0, cardLocale)],
     unavailable: [
       "Couldn’t check for usual passwords. Try again shortly.",
       "Impossible de vérifier les mots de passe habituels. Réessayez dans un instant.",
@@ -1180,7 +1172,7 @@ function isForeignFrame(rulesText = "") {
         location.href === url && !pageExcluded && prefs.desktopIntegration;
       const loadPasswords = (attempt) => {
         if (!active()) return;
-        askExtension({ cmd: "autofill_profiles" }, response => {
+        askExtension({ cmd: "autofill_profiles", usualPassword: true }, response => {
           if (!active()) return;
           if (isLockedResponse(response)) return handleLockedFieldResponse();
           if (hostStatus.browser_autofill_only) return closePopup();
@@ -1191,6 +1183,7 @@ function isForeignFrame(rulesText = "") {
             .sort(detect.compareFavoritesFirstAlphabetically)
             .map(profile => ({
               _type: "usual-password", id: profile.id, vault_id: profile.vault_id,
+              account_id: response.usual_account_id,
               title: "Utiliser le mot de passe habituel",
               subtitle: [profile.title, profile.subtitle].filter(Boolean).join(" · ") || "Identité",
             }));
@@ -1199,7 +1192,7 @@ function isForeignFrame(rulesText = "") {
             profiles.some(profile => typeof profile.has_usual_password !== "boolean");
           const selected = suggestions[activeIndex];
           const reason = opening ? accountText.opening : unavailable ? usualPasswordText.unavailable
-            : response.has_locked_accounts ? usualPasswordText.locked : usualPasswordText.setup;
+            : usualPasswordText.setup;
           suggestions = [
             { _type: "generate", title: "Générer un mot de passe fort", subtitle: "20 caractères" },
             ...usual,
@@ -2463,7 +2456,8 @@ function isForeignFrame(rulesText = "") {
       if (foreign || hostStatus.browser_autofill_only || !newPasswordMenu) return;
       closePopup();
       const generation = suggestionGeneration;
-      sendRuntimeMessage({cmd: "reveal", itemId: entry.id}, item => {
+      sendRuntimeMessage({cmd: "reveal", usualPassword: true, itemId: entry.id,
+        accountId: entry.account_id, vaultId: entry.vault_id}, item => {
         if (generation !== suggestionGeneration || field.value !== previousValue || location.href !== url ||
             !prefs.desktopIntegration || !item || item.ok === false || item.kind !== "identity" || item.vault_id !== entry.vault_id ||
             currentField !== field || !field.isConnected || !isFieldVisible(field) || pageExcluded ||

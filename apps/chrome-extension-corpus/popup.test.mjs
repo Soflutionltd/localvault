@@ -102,7 +102,11 @@ before(async () => {
           await chrome.storage.session.set({reads: reads + 1});
           await new Promise(resolve => setTimeout(resolve, fixture.matchDelay));
         }
+        if (command.cmd === "status" && fixture.activeAccount) {
+          return {ok:true, unlocked:true, active_account_id:fixture.activeAccount};
+        }
         if (command.cmd === "autofill_profiles") {
+          if (fixture.trackScope) await chrome.storage.session.set({profileScope:command.scope_account_id || null});
           if (fixture.opening) {
             await chrome.storage.local.set({fixture:{...fixture,opening:false}});
             return {ok:true,identities:fixture.openingProfiles || [],cards:[],accounts_opening:true};
@@ -137,6 +141,9 @@ before(async () => {
           return {ok:true};
         }
         // An older host may ignore request filters. Never return an unrelated suggestion.
+        if (command.cmd === "vaults" && fixture.desktopLocked) {
+          return {ok:false,unlocked:false,error:'coffre verrouillé'};
+        }
         if (command.cmd === "vaults") return {ok: true, accounts, vaults};
         if (command.cmd === "matches") return {ok: true, matches: fixture.siteItems || items, locked_accounts: fixture.lockedAccounts || [], requested: command.vault_ids, scope: command.scope_account_id};
         if (command.cmd === "list_items" && fixture.globalSearch) {
@@ -153,6 +160,7 @@ before(async () => {
           return {ok:true, username:item.username, password:item.password, has_passkey:item.has_passkey, totp:'123456'};
         }
         if (command.cmd === "reveal" && fixture.preview) {
+          if (fixture.trackScope) await chrome.storage.session.set({revealScope:command.scope_account_id || null});
           const item = items.find(row => row.id === command.item_id);
           if (item?.kind === "identity") await chrome.storage.session.set({profileRead:item.id});
           if (item) return {...item, ok:true, item_id:item.id};
@@ -2408,13 +2416,94 @@ test('new password retries an empty first response without reading the identity 
   }, true);
 });
 
+test('new password scopes both lookup and choice to the open account even with a locked sibling', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    fixture.trackScope = true;
+    fixture.accounts.unshift({id:'two',name:'Other',unlocked:false});
+    fixture.profileStatus = {has_locked_accounts:true};
+    fixture.profiles.unshift({...fixture.profiles[1],title:'Camille',favorite:true,id:'duplicate'});
+    await set();
+    const menu = await openNew();
+    assert.match(menu, /Utiliser le mot de passe habituel.*Camille/);
+    assert.doesNotMatch(menu, /Déverrouillez|autres comptes|Test secret/);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get(['profileScope','profileRead'])"), {profileScope:'one'});
+    await run('fieldMenu.pickPassword(1)');
+    for (let i=0; i<60 && !(await values())[0]; i++) await wait(30);
+    assert.deepEqual(await values(), [' Test secret 5 ']);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get(['revealScope','profileRead'])"),
+      {revealScope:'one',profileRead:'profile'});
+  }, true);
+});
+
+test('new password excludes a second open account and rejects an account switch before the click', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    fixture.trackScope = true;
+    fixture.activeAccount = 'one';
+    fixture.accounts.unshift({id:'two',name:'Other',unlocked:true});
+    fixture.vaults.push({id:'w',name:'Other',account_id:'two'});
+    fixture.profiles.unshift({id:'foreign',kind:'identity',vault_id:'w',title:'Other',favorite:true,has_usual_password:true});
+    await set();
+    const menu = await openNew();
+    assert.match(menu, /Utiliser le mot de passe habituel.*Camille/);
+    assert.doesNotMatch(menu, /Other|Déverrouillez/);
+    fixture.activeAccount = 'two';
+    await set();
+    await run('fieldMenu.pickPassword(1)');
+    await wait(400);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get(['profileRead','revealScope'])"), {});
+    assert.deepEqual(await values(), ['']);
+  }, true);
+});
+
+test('new password honors the selected vault and never widens it if that account locks', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    const vaultId = '12345678-0000-4000-8000-000000000001';
+    fixture.activeAccount = 'two';
+    fixture.accounts.push({id:'two',name:'Other',unlocked:true});
+    fixture.vaults.push({id:vaultId,name:'Selected',account_id:'one'});
+    fixture.profiles.push({...fixture.profiles[0],id:'selected',vault_id:vaultId,title:'Selected'});
+    await set();
+    try {
+      await control.evaluate(`return chrome.storage.local.set({lv_suggestion_scope:{accountId:'one',vaultId:'${vaultId}'}})`);
+      const menu = await openNew();
+      assert.match(menu, /Utiliser le mot de passe habituel.*Selected/);
+      assert.doesNotMatch(menu, /Camille|Déverrouillez/);
+      fixture.accounts[0].unlocked = false;
+      await set();
+      await run('fieldMenu.pickPassword(1)');
+      await wait(350);
+      assert.deepEqual(await values(), ['']);
+      assert.deepEqual(await control.evaluate("return chrome.storage.session.get('profileRead')"), {});
+      assert.doesNotMatch(await openNew(), /Camille|Selected|Utiliser le mot de passe habituel|Déverrouillez/);
+    } finally {
+      await control.evaluate("return chrome.storage.local.remove('lv_suggestion_scope')");
+    }
+  }, true);
+});
+
+test('new password preserves a full desktop lock without opening suggestions on focus', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    fixture.desktopLocked = true;
+    await set();
+    const locked = await run('return chrome.runtime.sendMessage({cmd:"autofill_profiles",usualPassword:true}).then(reply=>reply.locked)');
+    assert.equal(locked, true);
+    await page.focus('#new');
+    await wait(350);
+    assert.equal(await run('return fieldMenu.text()'), '');
+    assert.deepEqual(await values(), ['']);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get('profileRead')"), {});
+  }, true);
+});
+
 test('new password lets the user recheck after unlocking without filling automatically', async () => {
   await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
     const profiles = fixture.profiles;
     fixture.profiles = [];
     fixture.profileStatus = {has_locked_accounts:true};
     await set();
-    assert.match(await openNew(), /Rechercher le mot de passe habituel.*Déverrouillez/);
+    const menu = await openNew();
+    assert.match(menu, /Rechercher le mot de passe habituel.*identité/);
+    assert.doesNotMatch(menu, /Déverrouillez|autres comptes/);
     fixture.profiles = profiles;
     fixture.profileStatus = {};
     await set();
@@ -2440,11 +2529,11 @@ test('new password never reopens after choosing the generator while accounts ope
   }, true);
 });
 
-test('new password distinguishes a locked account from unavailable or unconfigured identities', async () => {
+test('new password distinguishes unavailable and unconfigured identities regardless of locked accounts', async () => {
   await withPasswordChoices(async ({openNew,fixture,set}) => {
     fixture.profiles = [fixture.profiles[1]];
     for (const [status, message] of [
-      [{has_locked_accounts:true}, /Déverrouillez/],
+      [{has_locked_accounts:true}, /Mot de passe habituel.*identité/],
       [{profiles_unavailable:true}, /Réessayez/],
       [{}, /Mot de passe habituel.*identité/],
     ]) {
@@ -2453,7 +2542,7 @@ test('new password distinguishes a locked account from unavailable or unconfigur
       const menu = await openNew();
       assert.match(menu, /Générer un mot de passe fort/);
       assert.match(menu, message);
-      assert.doesNotMatch(menu, /Utiliser le mot de passe habituel|No secret/);
+      assert.doesNotMatch(menu, /Utiliser le mot de passe habituel|No secret|Déverrouillez|autres comptes/);
     }
   }, true);
 });
