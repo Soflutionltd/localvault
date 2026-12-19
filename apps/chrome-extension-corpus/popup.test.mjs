@@ -1506,6 +1506,20 @@ test('quick sign-in leaves a signed-in workspace and never targets a masked API 
   }
 });
 
+test('a detached field with a stale ARIA label does not abort autofill', async () => {
+  const page = await session.open('22-admin-icon.html');
+  try {
+    assert.equal(await page.inExtension('LocalVault', `
+      const detached = document.createElement('input');
+      detached.type = 'email';
+      detached.setAttribute('aria-labelledby', 'former-label');
+      return globalThis.LocalVaultFields.describeElement(detached).type;
+    `, 8000), 'email');
+  } finally {
+    await page.close();
+  }
+});
+
 test('admin hint beats a recent client, field menu owns the viewport and releases the pill', async () => {
   const page = await session.open('22-admin-icon.html');
   const run = code => page.inExtension('LocalVault', code, 8000);

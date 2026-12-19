@@ -2902,7 +2902,7 @@ function isForeignFrame(rulesText = "") {
       const desc = describeElement(element);
       const labelledBy = element.getAttribute("aria-labelledby");
       if (!desc.label && labelledBy) {
-        desc.label = labelledBy.split(/\s+/).map(id => element.getRootNode().getElementById(id)?.textContent || "").join(" ");
+        desc.label = labelledBy.split(/\s+/).map(id => element.getRootNode().getElementById?.(id)?.textContent || "").join(" ");
       }
       if (["country", "state"].includes(detect.classifyDetailedField(desc))) controls.push({ ...desc, element });
     }
