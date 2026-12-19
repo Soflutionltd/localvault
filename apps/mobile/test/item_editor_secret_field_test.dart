@@ -2,8 +2,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
+import 'package:mobile/services/biometric_store.dart';
+import 'package:mobile/src/rust/api/vault.dart';
 
 void main() {
+  test('pinned addresses keep distinct keys independent of display order', () {
+    const first = MobileCustomField(name: 'Email', kind: 'email', section: '', value: 'a@example.org');
+    const second = MobileCustomField(name: 'Email', kind: 'email', section: '', value: 'b@example.org');
+    const site = MobileCustomField(name: 'Site', kind: 'url', section: '', value: 'https://example.org');
+    final keys = PinnedFieldRef.customKeys([first, site, second]);
+    expect(keys.toSet(), hasLength(3));
+    expect(keys, isNot(contains('custom:Email')));
+    expect(keys[1], 'custom:Site');
+    expect(keys.join(), isNot(contains('example.org')));
+    expect(PinnedFieldRef.customKeys([first, second, site]).indexOf(keys[2]), 1);
+    expect(PinnedFieldRef.customKeys([first]), isNot(contains(keys[2])));
+  });
+
   test('only root email and website fields join the login block', () {
     expect(itemFieldSlot('email', 'Personal', ''), ItemFieldSlot.email);
     expect(itemFieldSlot('text', ' E-mail ', ''), ItemFieldSlot.email);

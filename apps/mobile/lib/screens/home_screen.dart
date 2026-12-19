@@ -1987,14 +1987,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       } else if (ref.fieldKey.startsWith('url:')) {
         final idx = int.tryParse(ref.fieldKey.substring(4)) ?? 0;
         if (idx >= 0 && idx < detail.urls.length) value = detail.urls[idx];
-      } else if (ref.fieldKey.startsWith('custom:')) {
-        final name = ref.fieldKey.substring(7);
-        for (final f in detail.customFields) {
-          if (f.name == name) {
-            value = f.value;
-            break;
-          }
-        }
+      } else if (ref.fieldKey.startsWith('custom:') || ref.fieldKey.startsWith('custom-slot:')) {
+        final index = PinnedFieldRef.customKeys(detail.customFields).indexOf(ref.fieldKey);
+        if (index >= 0) value = detail.customFields[index].value;
       }
       if (value.isEmpty) {
         _snack('Champ vide ou introuvable dans « $itemTitle ».');

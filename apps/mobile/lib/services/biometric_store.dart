@@ -21,7 +21,7 @@ enum ItemSortMode {
 /// Reference to a field pinned on the Home screen. Never stores secret values outside the encrypted vault.
 class PinnedFieldRef {
   final String itemId;
-  final String fieldKey; // 'username' | 'password' | 'url:0' | 'custom:<name>'
+  final String fieldKey; // 'username' | 'password' | 'url:0' | 'custom:<name>' | 'custom-slot:…'
   final String fieldLabel;
   final bool secret;
 
@@ -31,6 +31,23 @@ class PinnedFieldRef {
     required this.fieldLabel,
     required this.secret,
   });
+
+  // Use stored order, independent of presentation. A legacy name-only pin must
+  // stop matching if the name becomes ambiguous. Never store the field value.
+  static List<String> customKeys(List<MobileCustomField> fields) {
+    final counts = <String, int>{};
+    final seen = <String, int>{};
+    for (final field in fields) {
+      counts[field.name] = (counts[field.name] ?? 0) + 1;
+    }
+    return fields.map((field) {
+      final name = field.name;
+      final count = counts[name]!;
+      if (count == 1 && name.isNotEmpty) return 'custom:$name';
+      final position = seen[name] = (seen[name] ?? 0) + 1;
+      return 'custom-slot:${jsonEncode([count, position, field.kind, name])}';
+    }).toList(growable: false);
+  }
 
   Map<String, dynamic> toJson() => {
         'itemId': itemId,

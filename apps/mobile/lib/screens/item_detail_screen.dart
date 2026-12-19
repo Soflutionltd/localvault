@@ -44,6 +44,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   bool _revealRecoveryCodes = false;
   final Set<int> _revealedFields = <int>{};
   Set<String> _pinnedFieldKeys = <String>{};
+  List<String> _customKeys = const [];
   String? _copiedFieldKey;
   Timer? _copiedHighlightTimer;
   String? _totpCode;
@@ -79,6 +80,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       if (!mounted) return;
       setState(() {
         _item = detail;
+        _customKeys = PinnedFieldRef.customKeys(detail.customFields);
         _usageJson = detail.usageJson;
         _usageRequest++;
         _pinnedFieldKeys = pinnedKeys;
@@ -1287,7 +1289,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     return _detailRow(
       label,
       field.value,
-      fieldKey: 'custom:$label',
+      fieldKey: _customKeys[idx],
       secret: isSec || isCard,
       maskedOverride: isCard && !revealed ? _maskCard(field.value) : null,
       revealed: revealed,
