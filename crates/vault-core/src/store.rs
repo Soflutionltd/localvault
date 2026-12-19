@@ -4950,9 +4950,24 @@ impl Store {
         }
         let snapshot = match bytes[4] {
             1 => decrypt_backup_v1(passphrase, bytes)?,
-            2 => decrypt_backup_v2_with_password(passphrase, bytes)?,
+            2 => decrypt_backup_v2_with_password(passphrase, bytes, None)?,
             _ => return Err(Error::BadBackup),
         };
+        write_restored_snapshot(path, &snapshot)
+    }
+
+    /// Restore a v2 file without a recovery kit. Verify the archived second
+    /// factor before writing anything, and preserve the original password.
+    pub fn restore_password_snapshot(
+        path: &Path,
+        password: &str,
+        bytes: &[u8],
+        code: &str,
+    ) -> Result<()> {
+        if path.exists() {
+            return Err(Error::AlreadyExists);
+        }
+        let snapshot = decrypt_backup_v2_with_password(password, bytes, Some(code))?;
         write_restored_snapshot(path, &snapshot)
     }
 
@@ -5021,15 +5036,7 @@ impl Store {
 
         let mut snapshot = decrypt_backup_v2_payload(&identity, &header, header_bytes, cipher)?;
         if let Some(code) = proof {
-            let guard = snapshot.totp_guard.as_mut().ok_or_else(|| Error::Message(
-                "Cette sauvegarde ne contient pas la double authentification du compte.".into()))?;
-            let key = Zeroizing::new(derive_totp_guard_key(&identity)?);
-            let nonce = as_array::<24>(guard.nonce.clone())?;
-            let plain = Zeroizing::new(aead_decrypt(&key, &nonce, b"localvault-totp-guard-v1", &guard.secret_ct)?);
-            let secret = std::str::from_utf8(&plain).map_err(|_| Error::Corrupt)?;
-            let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Clock)?.as_secs();
-            guard.last_used_step = crate::totp::verify_totp_code(secret, code, now, Some(guard.last_used_step))?
-                .ok_or_else(|| Error::Totp("code 2FA incorrect, expiré ou déjà utilisé".into()))?;
+            verify_snapshot_totp(&mut snapshot, &identity, code)?;
         }
         let kdf = KdfParams {
             memory_kib: snapshot.memory_kib,
@@ -5730,8 +5737,28 @@ fn decrypt_backup_v1(passphrase: &str, bytes: &[u8]) -> Result<Snapshot> {
     serde_json::from_slice(&plain).map_err(|_| Error::BadBackup)
 }
 
-fn decrypt_backup_v2_with_password(passphrase: &str, bytes: &[u8]) -> Result<Snapshot> {
+fn verify_snapshot_totp(snapshot: &mut Snapshot, identity: &[u8; 64], code: &str) -> Result<()> {
+    let guard = snapshot.totp_guard.as_mut().ok_or_else(|| Error::Message(
+        "Cette sauvegarde ne contient pas la double authentification du compte.".into()))?;
+    let key = Zeroizing::new(derive_totp_guard_key(identity)?);
+    let nonce = as_array::<24>(guard.nonce.clone())?;
+    let plain = Zeroizing::new(aead_decrypt(&key, &nonce, b"localvault-totp-guard-v1", &guard.secret_ct)?);
+    let secret = std::str::from_utf8(&plain).map_err(|_| Error::Corrupt)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|_| Error::Clock)?.as_secs();
+    guard.last_used_step = crate::totp::verify_totp_code(secret, code, now, Some(guard.last_used_step))?
+        .ok_or_else(|| Error::Totp("code 2FA incorrect, expiré ou déjà utilisé".into()))?;
+    Ok(())
+}
+
+fn decrypt_backup_v2_with_password(
+    passphrase: &str,
+    bytes: &[u8],
+    device_code: Option<&str>,
+) -> Result<Snapshot> {
     let (header, header_bytes, cipher) = parse_backup_v2(bytes)?;
+    if device_code.is_some() && header.recovery_slot.is_some() {
+        return Err(Error::BadBackup);
+    }
     let kdf = KdfParams {
         memory_kib: header.memory_kib,
         iterations: header.iterations,
@@ -5754,12 +5781,14 @@ fn decrypt_backup_v2_with_password(passphrase: &str, bytes: &[u8]) -> Result<Sna
         identity_vec.zeroize();
         return Err(Error::BadBackup);
     }
-    let mut identity = [0u8; 64];
+    let mut identity = Zeroizing::new([0u8; 64]);
     identity.copy_from_slice(&identity_vec);
     identity_vec.zeroize();
-    let res = decrypt_backup_v2_payload(&identity, &header, header_bytes, cipher);
-    identity.zeroize();
-    res
+    let mut snapshot = decrypt_backup_v2_payload(&identity, &header, header_bytes, cipher)?;
+    if let Some(code) = device_code {
+        verify_snapshot_totp(&mut snapshot, &identity, code)?;
+    }
+    Ok(snapshot)
 }
 
 fn decrypt_backup_v2_payload(

@@ -23,6 +23,7 @@ use crate::devices_page::{
     note, problem, sidebar, sidebar_back, sidebar_row, veil,
 };
 use crate::engine::Engine;
+use crate::language::tr;
 use crate::avatar::Avatar;
 use crate::settings::PRIMARY_ACCOUNT_ID;
 use crate::ui::{
@@ -354,6 +355,7 @@ pub struct RecoveryModal {
     guardian: bool,
     way: Way,
     file: Option<(String, bool)>,
+    file_password: Entity<InputState>,
     verification: Entity<InputState>,
     code: Entity<InputState>,
     new_password: Entity<InputState>,
@@ -392,7 +394,8 @@ impl RecoveryModal {
         let modal = Self {
             way: if account.is_none() && way == Way::Code { Way::Guardian } else { way },
             file: None,
-            verification: line("Code à 6 chiffres", false, window, cx),
+            file_password: line(tr("Password"), true, window, cx),
+            verification: line(tr("6-digit code"), true, window, cx),
             code: line("LV-XXXX-XXXX-XXXX-…", true, window, cx),
             new_password: line("12 caractères minimum", true, window, cx),
             confirm: line("Confirmer", true, window, cx),
@@ -437,6 +440,9 @@ impl RecoveryModal {
     /// Gives the keyboard to the first field.
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         match self.way {
+            Way::File if matches!(self.file, Some((_, false))) => {
+                self.file_password.update(cx, |state, cx| state.focus(window, cx))
+            }
             Way::File => self.code.update(cx, |state, cx| state.focus(window, cx)),
             Way::Code => self.code.update(cx, |state, cx| state.focus(window, cx)),
             Way::Guardian => self.restore_code.update(cx, |state, cx| state.focus(window, cx)),
@@ -487,10 +493,10 @@ impl RecoveryModal {
         }
         self.error = None;
         let read = |state: &Entity<InputState>, cx: &App| Zeroizing::new(state.read(cx).value().to_string());
-        if self.way == Way::File && !matches!(self.file, Some((_, true))) {
+        if self.way == Way::File && self.file.is_none() {
             return self.refuse("Choisissez une sauvegarde automatique .lvbk.", cx);
         }
-        if self.way != Way::Guardian {
+        if self.way == Way::Code || (self.way == Way::File && matches!(self.file, Some((_, true)))) {
             let (key, password, confirm) = (read(&self.code, cx), read(&self.new_password, cx), read(&self.confirm, cx));
             if let Some(message) = recovery_problem(&key, &password, &confirm) {
                 return self.refuse(message, cx);
@@ -504,12 +510,19 @@ impl RecoveryModal {
         // What is asked of the backend, the account it gives back and the password that opens it.
         let (command, account_id, password) = match (self.way, &self.account) {
             (Way::File, _) => {
-                let Some((path, _)) = &self.file else { return };
+                let Some((path, supports_key)) = &self.file else { return };
                 if otp.len() != 6 || !otp.bytes().all(|b| b.is_ascii_digit()) {
-                    return self.refuse("Saisissez le code à six chiffres de votre application d’authentification.", cx);
+                    return self.refuse(tr("Enter the six-digit code from your authenticator app."), cx);
                 }
-                let password = read(&self.new_password, cx);
-                let recovery = self.code.read(cx).value().trim().to_owned();
+                let (password, recovery) = if *supports_key {
+                    (read(&self.new_password, cx), Some(self.code.read(cx).value().trim().to_owned()))
+                } else {
+                    let password = read(&self.file_password, cx);
+                    if password.is_empty() {
+                        return self.refuse(tr("Enter the password used when this backup was created."), cx);
+                    }
+                    (password, None)
+                };
                 let command = Command::RestoreOnNewDevice { totp_code: otp, path: path.clone(), password: password.to_string(), recovery };
                 (command, PRIMARY_ACCOUNT_ID.to_string(), password)
             }
@@ -582,7 +595,7 @@ impl RecoveryModal {
             .gap(px(8.))
             .child(field_label("Code de récupération"))
             .child(field(&self.code).font_family(FONT_MONO))
-            .child(field_label(if self.way == Way::File { "Code 2FA du compte LocalVault" } else { "Code 2FA du compte, si activé" }))
+            .child(field_label(if self.way == Way::File { tr("LocalVault account 2FA code") } else { "Code 2FA du compte, si activé" }))
             .when(self.way == Way::File, |form| form.child(note("Dans votre application d’authentification, ouvrez l’entrée LocalVault créée à l’inscription et saisissez les six chiffres affichés maintenant.")))
             .child(field(&self.verification))
             .child(field_label("Nouveau mot de passe"))
@@ -668,7 +681,10 @@ impl Render for RecoveryModal {
                         let name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string();
                         form = form.child(note(name));
                         form = if *supports_key { form.child(self.code_form(cx)) } else {
-                            form.child(problem("Ce fichier a été créé sans clé de récupération. Choisissez une sauvegarde plus récente."))
+                            form.child(field_label(tr("Account password at the time of backup")))
+                                .child(field(&self.file_password))
+                                .child(field_label(tr("LocalVault account 2FA code")))
+                                .child(field(&self.verification))
                         };
                     }
                     form
@@ -682,7 +698,7 @@ impl Render for RecoveryModal {
                     .justify_end()
                     .child(button("recovery-cancel", "Annuler", ButtonTone::Ghost, !self.busy).on_click(cx.listener(|this, _, _, cx| this.close(cx))))
                     .child(
-                        button("recovery-submit", if self.busy { working } else { submit }, ButtonTone::Primary, !self.busy && (self.way != Way::File || matches!(self.file, Some((_, true)))))
+                        button("recovery-submit", if self.busy { working } else { submit }, ButtonTone::Primary, !self.busy && (self.way != Way::File || self.file.is_some()))
                             .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             );

@@ -578,7 +578,7 @@ pub enum Command {
         totp_code: String,
         path: String,
         password: String,
-        recovery: String,
+        recovery: Option<String>,
     },
     RecoverWithCode {
         #[serde(default)]
@@ -8737,7 +8737,7 @@ fn restore_on_new_device(
     dest: &Path,
     source: &Path,
     password: &str,
-    recovery: String,
+    recovery: Option<String>,
     device: &str,
     totp_code: &str,
 ) -> Result<(), String> {
@@ -8753,11 +8753,15 @@ fn restore_on_new_device(
     let staged = dir.join("vault.db");
     let result = (|| {
         let bytes = fs::read(source).map_err(io)?;
-        let key = Zeroizing::new(recovery);
-        if password.chars().count() < 12 {
-            return Err("Utilisez au moins 12 caractères.".into());
+        if let Some(recovery) = recovery {
+            let key = Zeroizing::new(recovery);
+            if password.chars().count() < 12 {
+                return Err("Utilisez au moins 12 caractères.".into());
+            }
+            ui(Store::restore_kit_snapshot(&staged, &key, password, &bytes, totp_code))?;
+        } else {
+            ui(Store::restore_password_snapshot(&staged, password, &bytes, totp_code))?;
         }
-        ui(Store::restore_kit_snapshot(&staged, &key, password, &bytes, totp_code))?;
         {
             let mut store = ui(Store::open(&staged, password))?;
             ui(store.set_device_id(device))?;
@@ -11469,7 +11473,7 @@ mod protected_restore_tests {
         assert!(fs::read(&downloaded).unwrap() == bytes);
         drop(snapshot);
         let code = totp_now(&secret).unwrap().code;
-        restore_on_new_device(&fresh, &downloaded, &new_password, key.to_string(), "fresh", &code).unwrap();
+        restore_on_new_device(&fresh, &downloaded, &new_password, Some(key.to_string()), "fresh", &code).unwrap();
         let restored = Store::open(&fresh, &new_password).unwrap();
         let login = restored.get_item(item).unwrap();
         assert!(login.password.as_str() == credential.as_str());
@@ -11477,6 +11481,52 @@ mod protected_restore_tests {
         assert!(login.attachments[0].decode_bytes().unwrap().as_slice() == contents);
         drop(restored);
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn password_restore_without_kit_requires_authenticator_and_empty_destination() {
+        let dir = std::env::temp_dir().join(format!("lv-password-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("backup.lvbk");
+        let dest = dir.join("new.db");
+        let password = Zeroizing::new(Uuid::new_v4().to_string());
+        let mut source = Store::create(&dir.join("source.db"), &password, &KdfParams::testing()).unwrap();
+        let vault = source.ensure_personal_vault().unwrap();
+        let restore = |pass: &str, otp: &str| restore_on_new_device(&dest, &file, pass, None, "fresh", otp);
+        std::fs::write(&file, source.export_auto_backup().unwrap()).unwrap();
+        assert!(restore(&password, "000000").is_err());
+        assert!(!dest.exists());
+
+        let secret = generate_totp_secret().unwrap();
+        let past = now_epoch_secs() - 180;
+        source.set_time_ms(past * 1000);
+        let expired = vault_core::totp_for_base32_at(&secret, past).unwrap();
+        source.enable_account_totp(&password, &secret, &expired).unwrap();
+        let without_kit = source.export_auto_backup().unwrap();
+        source.create_recovery_code().unwrap();
+        std::fs::write(&file, source.export_auto_backup().unwrap()).unwrap();
+        drop(source);
+        let current = || totp_now(&secret).unwrap().code;
+        assert!(restore(&password, &current()).is_err());
+        assert!(!dest.exists());
+        std::fs::write(&file, without_kit).unwrap();
+        assert!(restore("wrong", &current()).is_err());
+        assert!(restore(&password, "").is_err());
+        assert!(restore(&password, "invalid").is_err());
+        assert!(!dest.exists());
+        let accepted = current();
+        restore(&password, &accepted).unwrap();
+        let mut restored = Store::open(&dest, &password).unwrap();
+        assert_eq!(restored.list_vaults().unwrap()[0].id, vault);
+        assert!(restored.has_account_totp().unwrap().is_some());
+        restored.set_device_id("fresh").unwrap();
+        assert!(!restored.needs_totp_on_this_device().unwrap());
+        restored.set_device_id("other").unwrap();
+        assert!(restored.needs_totp_on_this_device().unwrap());
+        assert!(!restored.verify_account_totp(&accepted).unwrap());
+        drop(restored);
+        assert!(restore(&password, &current()).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -11497,9 +11547,9 @@ mod protected_restore_tests {
         let key = store.create_recovery_code().unwrap();
         std::fs::write(&file, store.export_auto_backup().unwrap()).unwrap();
         drop(store);
-        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", "").is_err());
+        assert!(restore_on_new_device(&dest, &file, password, Some(key.to_string()), "new", "").is_err());
         assert!(!dest.exists());
-        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", &otp).is_err());
+        assert!(restore_on_new_device(&dest, &file, password, Some(key.to_string()), "new", &otp).is_err());
         assert!(!dest.exists());
         let current = totp_now(&secret).unwrap().code;
         let other = loop {
@@ -11508,17 +11558,17 @@ mod protected_restore_tests {
                 break candidate;
             }
         };
-        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", &other).is_err());
+        assert!(restore_on_new_device(&dest, &file, password, Some(key.to_string()), "new", &other).is_err());
         assert!(!dest.exists());
-        assert!(restore_on_new_device(&dest, &file, password, "invalid".into(), "new", &current).is_err());
+        assert!(restore_on_new_device(&dest, &file, password, Some("invalid".into()), "new", &current).is_err());
         assert!(!dest.exists());
         #[cfg(feature = "gpui-unlock")]
         assert!(!device::login_seen(&dest));
         let new_password = "new-password-only-for-test";
-        restore_on_new_device(&dest, &file, new_password, key.to_string(), "new", &current).unwrap();
+        restore_on_new_device(&dest, &file, new_password, Some(key.to_string()), "new", &current).unwrap();
         #[cfg(feature = "gpui-unlock")]
         assert!(device::login_seen(&dest));
-        assert!(restore_on_new_device(&dest, &file, password, key.to_string(), "new", &current).is_err());
+        assert!(restore_on_new_device(&dest, &file, password, Some(key.to_string()), "new", &current).is_err());
         assert!(Store::open(&dest, password).is_err());
         let mut restored = Store::open(&dest, new_password).unwrap();
         assert!(!restored.verify_account_totp(&current).unwrap());
