@@ -10350,13 +10350,15 @@ mod tests {
             "accounts": [{"id": "localvault-macos-autofill", "items": [{
                 "id": credential, "title": "MonApp", "scope": {"urls": ["https://monapp.example"]},
                 "credentials": [{"type":"passkey", "rpId":"monapp.example", "rpName":"MonApp",
-                    "userName":"member@example.org", "credentialId":credential, "key":material}]
+                    "userName":"member@example.org", "userHandle":"AQ", "credentialId":credential, "key":material}]
             }]}]
         }).to_string();
         assert!(apply_provider_batch(&state, "another", &batch("AQ")).is_err());
         assert!(apply_provider_batch(&state, id, "invalid").is_err());
         let metadata = batch("AQ").replace(&material, "");
         assert!(apply_provider_batch(&state, id, &metadata).unwrap().is_empty());
+        let incomplete = batch("AQ").replace(r#""userHandle":"AQ""#, r#""userHandle":"""#);
+        assert!(apply_provider_batch(&state, id, &incomplete).unwrap().is_empty());
         let known = vec![("monapp.example".to_owned(), "AQ".to_owned())];
         assert_eq!(apply_provider_batch(&state, id, &batch("AQ")).unwrap(), known);
         assert_eq!(apply_provider_batch(&state, id, &batch("AQ")).unwrap(), known);

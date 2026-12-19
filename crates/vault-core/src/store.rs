@@ -4641,7 +4641,15 @@ impl Store {
                 deferrals.invalid_totp += 1;
                 continue;
             }
-            passkeys_skipped += unique_keys(&mut entry.draft)?;
+            // The macOS provider retains incomplete records for a later retry.
+            if provider_keys.is_some() {
+                let [key] = entry.draft.passkeys.as_slice() else { continue };
+                if contains_key(&[], key).is_err() {
+                    continue;
+                }
+            } else {
+                passkeys_skipped += unique_keys(&mut entry.draft)?;
+            }
             let name = entry.collection_name.as_deref().unwrap_or("").trim();
             let resolved_vault_id = if let Some(vid) = target_vault_id {
                 vid
@@ -4685,8 +4693,8 @@ impl Store {
                 continue;
             };
             let draft = entry.draft;
-            let matched_idx = if transfer {
-                match cxf_match(&all_existing, &draft, Some(resolved_vault_id), true) {
+            let matched_idx = if transfer || provider_keys.is_some() {
+                match cxf_match(&all_existing, &draft, Some(resolved_vault_id), transfer) {
                     CxfMatch::Existing(index) => Some(index),
                     CxfMatch::New if target_vault_id.is_none() => None,
                     // Selecting one key must never create a second login, even on a stale device.
@@ -4700,25 +4708,17 @@ impl Store {
                 find_item(&all_existing, &draft, scoped.then_some(resolved_vault_id), false)?
             };
 
-            // The provider emits one complete key per entry. Never acknowledge
-            // metadata alone, or a duplicate with different signing material.
-            if let Some(keys) = provider_keys.as_deref_mut() {
+            let receipt = if provider_keys.is_some() {
                 let [key] = draft.passkeys.as_slice() else { continue };
-                if key.rp_id.is_empty() || key.credential_id.is_empty() || key.private_key_pkcs8_b64.is_empty() {
-                    continue;
-                }
                 if let Some(index) = matched_idx
-                    && all_existing[index].passkeys.iter().any(|known| {
-                        known.rp_id.eq_ignore_ascii_case(&key.rp_id)
-                            && normalize_b64url_str(&known.credential_id) == normalize_b64url_str(&key.credential_id)
-                            && known.private_key_pkcs8_b64 != key.private_key_pkcs8_b64
-                    })
+                    && contains_key(&all_existing[index].passkeys, key).is_err()
                 {
                     continue;
                 }
-                // The caller receives identifiers only if all writes succeed.
-                keys.push((key.rp_id.clone(), key.credential_id.clone()));
-            }
+                Some((key.rp_id.clone(), key.credential_id.clone()))
+            } else {
+                None
+            };
             if let Some(idx) = matched_idx {
                 if all_existing[idx].vault_id != resolved_vault_id {
                     return Err(Error::AmbiguousImport);
@@ -4793,6 +4793,9 @@ impl Store {
                 all_existing.push(saved);
                 items_created += 1;
                 passkeys_imported += pk_count;
+            }
+            if let (Some(keys), Some(receipt)) = (provider_keys.as_deref_mut(), receipt) {
+                keys.push(receipt);
             }
         }
 
