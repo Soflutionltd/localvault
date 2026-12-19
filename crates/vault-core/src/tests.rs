@@ -1445,8 +1445,52 @@ fn apple_import_preserves_existing_passwords_and_defers_cross_vault_matches() {
 }
 
 #[test]
+fn apple_import_does_not_treat_unconfirmed_legacy_phone_as_standalone() {
+    let (_mac_dir, mut mac) = fresh("desktop.db");
+    let (_phone_dir, mut phone) = fresh("phone.db");
+    let personal = mac.ensure_personal_vault().unwrap();
+    mac.enroll_own_device(&phone.identity().unwrap()).unwrap();
+    sync(&mut mac, &mut phone);
+    let payload = apple_login("Studio").to_string();
+    let route = &phone.preview_apple_destinations(&payload).unwrap()[0];
+    assert_eq!(route.target, crate::AppleVaultTarget::Personal(Some(personal)));
+    assert_eq!(phone.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    assert_eq!(phone.list_vaults().unwrap().len(), 1);
+    sync(&mut phone, &mut mac);
+    assert_eq!(mac.list_items(personal).unwrap().len(), 1);
+}
+
+#[test]
+fn apple_import_only_enrolls_confirmed_active_devices() {
+    let (_local, mut store) = fresh("local.db");
+    let (_linked, linked) = fresh("linked.db");
+    let (_lost, lost) = fresh("lost.db");
+    let (_pending, pending) = fresh("pending.db");
+    let linked = linked.identity().unwrap();
+    let lost = lost.identity().unwrap();
+    let pending = pending.identity().unwrap();
+    store.ensure_personal_vault().unwrap();
+    for device in [&linked, &lost] {
+        store.mark_own_device(device, true).unwrap();
+        store.enroll_own_device(device).unwrap();
+    }
+    store.mark_own_device(&pending, false).unwrap();
+    assert_eq!(store.revoke_device_all_vaults(&lost.ed25519).unwrap(), 1);
+    assert!(store.create_vault("Manual", VaultKind::Imported).is_err());
+    let payload = apple_login("Studio").to_string();
+    assert_eq!(store.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    let studio = store.list_vaults().unwrap().into_iter().find(|v| v.name == "Studio").unwrap();
+    assert_eq!(studio.kind, VaultKind::Imported);
+    assert_eq!(store.list_members(studio.id).unwrap().len(), 2);
+    assert!(store.vaults_for_member(&linked.x25519).unwrap().contains(&studio.id));
+    for device in [&lost, &pending] {
+        assert!(!store.vaults_for_member(&device.x25519).unwrap().contains(&studio.id));
+    }
+}
+
+#[test]
 fn apple_import_protects_missing_vaults_from_grants_on_another_device() {
-    let (_a, mut desktop) = fresh("desktop.db");
+    let (desktop_dir, mut desktop) = fresh("desktop.db");
     let (_b, mut phone) = fresh("phone.db");
     let (_c, guest) = fresh("guest.db");
     let personal = desktop.ensure_personal_vault().unwrap();
@@ -1460,12 +1504,30 @@ fn apple_import_protects_missing_vaults_from_grants_on_another_device() {
     sync(&mut desktop, &mut phone);
     assert!(!phone.has_full_access(&guest_id.ed25519).unwrap());
     let payload = apple_login("Studio").to_string();
-    assert_eq!(phone.preview_apple_destinations(&payload).unwrap()[0].target, crate::AppleVaultTarget::Personal(Some(personal)));
+    assert_eq!(phone.preview_apple_destinations(&payload).unwrap()[0].target, crate::AppleVaultTarget::Create);
     assert_eq!(phone.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    let studio = phone.list_vaults().unwrap().into_iter().find(|v| v.name == "Studio").unwrap();
+    assert_eq!(studio.kind, VaultKind::Imported);
+    let mac_key = desktop.identity().unwrap().x25519;
+    let legacy_ids = phone.vaults_for_sync(&mac_key, false).unwrap();
+    assert!(!legacy_ids.contains(&studio.id));
+    assert!(legacy_ids.contains(&personal));
+    assert!(phone.vaults_for_sync(&mac_key, true).unwrap().contains(&studio.id));
     sync(&mut phone, &mut desktop);
-    assert_eq!(desktop.list_items(personal).unwrap().len(), 1);
-    assert_eq!(desktop.list_vaults().unwrap().len(), 2);
-    assert!(!desktop.vaults_for_member(&guest_id.x25519).unwrap().contains(&personal));
+    assert!(desktop.list_items(personal).unwrap().is_empty());
+    assert_eq!(desktop.list_vaults().unwrap().len(), 3);
+    assert_eq!(desktop.list_items(studio.id).unwrap().len(), 1);
+    assert_eq!(desktop.list_members(studio.id).unwrap().len(), 2);
+    assert!(desktop.has_full_access(&guest_id.ed25519).unwrap());
+    assert!(!desktop.full_access_vaults().unwrap().contains(&studio.id));
+    let visible = desktop.vaults_for_member(&guest_id.x25519).unwrap();
+    assert!(!visible.contains(&personal));
+    assert!(!visible.contains(&studio.id));
+    assert_eq!(visible.len(), 1);
+    drop(desktop);
+    let desktop = Store::open(&desktop_dir.path().join("desktop.db"), "correct-horse").unwrap();
+    assert_eq!(desktop.list_items(studio.id).unwrap().len(), 1);
+    assert!(!desktop.vaults_for_member(&guest_id.x25519).unwrap().contains(&studio.id));
 }
 
 #[test]

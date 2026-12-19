@@ -47,6 +47,83 @@ async fn blank_computer_receives_phone_authorization_then_syncs_both_ways() {
 }
 
 #[tokio::test]
+async fn apple_import_creates_vaults_on_the_phone_and_syncs_them_to_the_paired_mac() {
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac_dir = tempfile::tempdir().unwrap();
+    let tablet_dir = tempfile::tempdir().unwrap();
+    let tablet = bind_node(tablet_dir.path(), "tablet.db", "Tablet").await;
+    let guest_dir = tempfile::tempdir().unwrap();
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let guest = bind_node(guest_dir.path(), "guest.db", "Guest").await;
+    let guest_id = guest.store().lock().unwrap().identity().unwrap();
+    let (personal, office) = {
+        let mut store = mac.store().lock().unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let office = store.create_vault("Office", VaultKind::Shared).unwrap();
+        store.grant_full_access(&guest_id, "guest@example.org").unwrap();
+        (personal, office)
+    };
+    phone.connect_with_pairing(&mac.pairing_payload().unwrap()).await.unwrap();
+    tablet.connect_with_pairing(&mac.pairing_payload().unwrap()).await.unwrap();
+    let payload = serde_json::json!({"accounts":[{
+        "collections":[
+            {"title":"Studio","items":[{"item":"sample"}]},
+            {"title":"Travel","items":[{"item":"trip"}]}
+        ],
+        "items":[
+            {"id":"sample","title":"Sample","scope":{"urls":["https://sample.example"]},
+                "credentials":[{"type":"basic-auth","userName":{"value":"user@example.org"},"password":{"value":"fixture"}}]},
+            {"id":"trip","title":"Trip","scope":{"urls":["https://trip.example"]},
+                "credentials":[{"type":"basic-auth","userName":{"value":"user@example.org"},"password":{"value":"fixture"}}]}
+        ]
+    }]}).to_string();
+    let studio = {
+        let mut store = phone.store().lock().unwrap();
+        let report = store.import_apple_exchange(&payload, None).unwrap();
+        assert_eq!((report.items_created, report.items_deferred), (2, 0));
+        store.list_vaults().unwrap().into_iter().find(|v| v.name == "Studio").unwrap().id
+    };
+    phone.notify_local_change();
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert_eq!(titles(&mac, studio), vec!["Sample"]);
+    assert!(titles(&mac, personal).is_empty());
+    {
+        let mut store = mac.store().lock().unwrap();
+        let vaults = store.list_vaults().unwrap();
+        assert_eq!(vaults.len(), 4);
+        let travel = vaults.iter().find(|v| v.name == "Travel").unwrap();
+        assert_eq!(store.list_items(travel.id).unwrap().len(), 1);
+        assert_eq!(store.vaults_for_member(&guest_id.x25519).unwrap(), vec![office]);
+        let mut draft = draft_of(&store.list_items(studio).unwrap()[0]);
+        draft.notes = Zeroizing::new("Updated on desktop".into());
+        store.put_item(studio, draft).unwrap();
+    }
+    tablet.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert_eq!(titles(&tablet, studio), vec!["Sample"]);
+    assert_eq!(tablet.store().lock().unwrap().list_vaults().unwrap().len(), 4);
+    mac.sync_with(phone.endpoint_addr()).await.unwrap();
+    {
+        let mut store = phone.store().lock().unwrap();
+        assert_eq!(store.list_items(studio).unwrap()[0].notes.as_str(), "Updated on desktop");
+        let repeat = store.import_apple_exchange(&payload, None).unwrap();
+        assert_eq!((repeat.items_created, repeat.items_updated, repeat.items_deferred), (0, 0, 0));
+        assert_eq!(store.list_vaults().unwrap().len(), 4);
+    }
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert_eq!(mac.store().lock().unwrap().vaults_for_member(&guest_id.x25519).unwrap(), vec![office]);
+    let tablet_id = tablet.store().lock().unwrap().identity().unwrap();
+    mac.store().lock().unwrap().revoke(studio, &tablet_id.ed25519).unwrap();
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    tablet.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert!(!tablet.store().lock().unwrap().list_vaults().unwrap().iter().any(|v| v.id == studio));
+    tablet.shutdown().await;
+    phone.shutdown().await;
+    mac.shutdown().await;
+    guest.shutdown().await;
+}
+
+#[tokio::test]
 async fn two_nodes_pair_sync_and_converge() {
     let alice_dir = tempfile::tempdir().unwrap();
     let bob_dir = tempfile::tempdir().unwrap();

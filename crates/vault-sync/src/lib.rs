@@ -172,6 +172,20 @@ struct Hello {
 #[derive(Serialize, Deserialize)]
 struct Marks {
     marks: Vec<Watermark>,
+    #[serde(default)]
+    supports_imported: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LegacyMarks {
+    marks: Vec<Watermark>,
+}
+
+fn decode_marks(bytes: &[u8], codec: WireCodec) -> Result<Marks> {
+    decode::<Marks>(bytes, codec).or_else(|_| {
+        let previous = decode::<LegacyMarks>(bytes, codec)?;
+        Ok(Marks { marks: previous.marks, supports_imported: false })
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1067,11 +1081,12 @@ async fn exchange(
     let peer = authorize(inner, &remote, &peer_hello)?;
     record_peer_success(inner, &remote.to_string());
     let marks = local_marks(inner, &peer.x25519)?;
-    let their_marks: Marks = roundtrip(&mut send, &mut recv, &Marks { marks }, codec).await?;
+    let ours = Marks { marks, supports_imported: true };
+    let ((), incoming) = tokio::try_join!(write_frame(&mut send, &ours, codec), read_frame_bytes(&mut recv))?;
+    let their_marks = decode_marks(&incoming, codec)?;
     let inner_export = Arc::clone(inner);
     let peer_x = peer.x25519;
-    let their_marks_vec = their_marks.marks;
-    let bundle = tokio::task::spawn_blocking(move || export_for(&inner_export, &peer_x, &their_marks_vec))
+    let bundle = tokio::task::spawn_blocking(move || export_for(&inner_export, &peer_x, &their_marks))
         .await
         .map_err(|_| Error::Protocol)??;
     let their_bundle = roundtrip_bundle(&mut send, &mut recv, &bundle, codec).await?;
@@ -1418,10 +1433,10 @@ fn local_marks(inner: &Inner, peer_x: &[u8; 32]) -> Result<Vec<Watermark>> {
         .collect())
 }
 
-fn export_for(inner: &Inner, peer_x: &[u8; 32], marks: &[Watermark]) -> Result<SyncBundle> {
+fn export_for(inner: &Inner, peer_x: &[u8; 32], peer: &Marks) -> Result<SyncBundle> {
     let store = lock_store(inner);
-    let ids = store.vaults_for_member(peer_x)?;
-    let mut bundle = store.export_ops_since(&ids, marks)?;
+    let ids = store.vaults_for_sync(peer_x, peer.supports_imported)?;
+    let mut bundle = store.export_ops_since(&ids, &peer.marks)?;
     bundle.account_guard = store.account_guard_for(peer_x)?;
     Ok(bundle)
 }
@@ -1632,6 +1647,18 @@ fn build_endpoint_addr(endpoint_id: &str, addrs: &[String]) -> Result<EndpointAd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_peers_can_keep_syncing_without_receiving_imported_vaults() {
+        let current = Marks { marks: Vec::new(), supports_imported: true };
+        let legacy = LegacyMarks { marks: Vec::new() };
+        for codec in [WireCodec::PostcardV2, WireCodec::JsonV1] {
+            let frame = encode(&current, codec);
+            assert!(decode::<LegacyMarks>(&frame, codec).unwrap().marks.is_empty());
+            assert!(decode_marks(&frame, codec).unwrap().supports_imported);
+            assert!(!decode_marks(&encode(&legacy, codec), codec).unwrap().supports_imported);
+        }
+    }
 
     #[test]
     fn bundles_cross_between_builds_with_and_without_transfers() {

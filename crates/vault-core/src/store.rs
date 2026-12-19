@@ -1375,6 +1375,14 @@ impl Store {
     }
 
     pub fn create_vault(&mut self, name: &str, kind: VaultKind) -> Result<uuid::Uuid> {
+        // Do not let client-supplied kinds opt manual creation out of company policy.
+        if kind == VaultKind::Imported {
+            return Err(Error::AccessDenied);
+        }
+        self.create_vault_inner(name, kind)
+    }
+
+    fn create_vault_inner(&mut self, name: &str, kind: VaultKind) -> Result<uuid::Uuid> {
         let name = name.trim();
         if name.is_empty() {
             return Err(Error::Message("nom de coffre vide".into()));
@@ -1423,7 +1431,24 @@ impl Store {
         self.stamp_member(&mut member)?;
         let member = self.sign_member(member)?;
         let wrapped = self.sign_wrap(id, version, x25519, &dek)?;
-        let grants = self.company_grants(id, version, &dek, &owners)?;
+        let mut grants = self.company_grants(id, version, &dek, &owners)?;
+        if kind == VaultKind::Imported {
+            // Commit the owner, linked devices and wraps together, before the first item.
+            for device in self.linked_import_devices()? {
+                let mut linked = MemberRecord {
+                    x25519: device.x25519,
+                    ed25519: device.ed25519,
+                    role: Role::Admin,
+                    ..member.clone()
+                };
+                self.stamp_member(&mut linked)?;
+                grants.push((
+                    self.sign_member(linked)?,
+                    self.sign_wrap(id, version, device.x25519, &dek)?,
+                    None,
+                ));
+            }
+        }
         let tx = self.conn.transaction()?;
         insert_vault(&tx, &record)?;
         for (person, key, label) in grants {
@@ -1435,7 +1460,7 @@ impl Store {
         insert_wrap(&tx, &wrapped)?;
         tx.commit()?;
         self.cache_dek(id, version, dek);
-        if kind != VaultKind::Personal {
+        if kind == VaultKind::Shared {
             self.reconcile_full_access();
         }
         Ok(id)
@@ -1619,11 +1644,19 @@ impl Store {
     }
 
     pub fn vaults_for_member(&self, x25519: &[u8; 32]) -> Result<Vec<uuid::Uuid>> {
-        // Les membres retirés restent exportés, sinon la révocation ne leur parvient jamais.
-        let mut stmt = self
-            .conn
-            .prepare("SELECT vault_id FROM members WHERE x25519_pub = ?1")?;
-        let rows = stmt.query_map(params![x25519.as_slice()], |row| row.get::<_, Vec<u8>>(0))?;
+        self.vaults_for_sync(x25519, true)
+    }
+
+    /// Keep sending revocations, but never send an unknown signed vault kind to an old peer.
+    pub fn vaults_for_sync(&self, x25519: &[u8; 32], supports_imported: bool) -> Result<Vec<uuid::Uuid>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.vault_id FROM members m JOIN vaults v ON m.vault_id = v.id
+             WHERE m.x25519_pub = ?1 AND (?2 OR v.kind != ?3)",
+        )?;
+        let rows = stmt.query_map(
+            params![x25519.as_slice(), supports_imported, VaultKind::Imported.as_str()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
         let mut ids = Vec::new();
         for row in rows {
             ids.push(uuid_of(row?)?);
@@ -4367,7 +4400,7 @@ impl Store {
                     let name = source.as_deref().unwrap_or_default().trim().to_lowercase();
                     if matches!(name.as_str(), "personal" | "personnel" | "private" | "privé") {
                         personal.clone()
-                    } else if self.can_create_unshared_vault()? {
+                    } else if self.apple_import_vault_kind()?.is_some() {
                         Create
                     } else {
                         personal.clone()
@@ -4380,18 +4413,57 @@ impl Store {
         Ok(routes)
     }
 
-    // Ordinary vault creation can grant company owners and full-access members access.
-    // Never opt imported credentials into those grants.
-    fn can_create_unshared_vault(&self) -> Result<bool> {
-        // Each paired device has its own full-access list and can reconcile it on sync.
-        if self.own_devices()?.len() > 1 || self.company_anchor()?.is_some() {
-            return Ok(false);
+    // A pairing row can outlive a revocation. Require the exact key pair to still
+    // own Personal. A membership signed by somebody else cannot establish pairing.
+    fn linked_import_devices(&self) -> Result<Vec<IdentityPublic>> {
+        let actor = self.actor()?;
+        ensure_own_devices(&self.conn)?;
+        let mut devices = Vec::new();
+        for vault in self.member_vaults()? {
+            if vault.kind != VaultKind::Personal || vault.role != Role::Owner {
+                continue;
+            }
+            for member in self.active_members(vault.id)? {
+                if member.ed25519 == actor || member.role != Role::Owner {
+                    continue;
+                }
+                let paired: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM own_device WHERE ed25519 = ?1 AND x25519 = ?2)",
+                    params![member.ed25519.as_slice(), member.x25519.as_slice()],
+                    |row| row.get(0),
+                )?;
+                let device = IdentityPublic { ed25519: member.ed25519, x25519: member.x25519 };
+                if (paired || member.signer_ed25519 == actor) && !devices.contains(&device) {
+                    devices.push(device);
+                }
+            }
+        }
+        Ok(devices)
+    }
+
+    fn apple_import_vault_kind(&self) -> Result<Option<VaultKind>> {
+        if self.company_anchor()?.is_some() {
+            return Ok(None);
+        }
+        if self.own_devices()?.len() > 1 {
+            // The signed kind excludes this vault from automatic grants on every peer.
+            return Ok((!self.linked_import_devices()?.is_empty()).then_some(VaultKind::Imported));
+        }
+        // A legacy phone may still share Personal without a local pairing record.
+        // Never mistake that for a standalone device and create a local-only shared vault.
+        for vault in self.member_vaults()? {
+            if vault.kind == VaultKind::Personal && self.active_members(vault.id)?.len() > 1 {
+                return Ok(None);
+            }
         }
         let configured: bool = self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='full_access')",
             [], |row| row.get(0),
         )?;
-        Ok(!configured || !self.conn.query_row("SELECT EXISTS(SELECT 1 FROM full_access)", [], |row| row.get::<_, bool>(0))?)
+        if configured && self.conn.query_row("SELECT EXISTS(SELECT 1 FROM full_access)", [], |row| row.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        Ok(Some(VaultKind::Shared))
     }
 
     /// Apple hands off a live credential. Check every key before writing the first entry.
@@ -4526,10 +4598,8 @@ impl Store {
                             deferrals.unmatched_login += 1;
                             continue;
                         }
-                        if !self.can_create_unshared_vault()? {
-                            return Err(Error::AccessDenied);
-                        }
-                        let id = self.create_vault(name, VaultKind::Shared)?;
+                        let kind = self.apple_import_vault_kind()?.ok_or(Error::AccessDenied)?;
+                        let id = self.create_vault_inner(name, kind)?;
                         if let Some(routes) = &mut destinations {
                             routes.insert(entry.collection_name.clone(), Existing(id));
                         }
@@ -5037,8 +5107,42 @@ impl Store {
         self.refresh_deks()?;
         self.reanchor_admin_records()?;
         self.renew_keys_after_removals()?;
+        if bundle.vaults.iter().any(|vault| vault.kind == VaultKind::Imported) {
+            self.relay_imported_vaults()?;
+        }
         self.reconcile_full_access();
         Ok(report)
+    }
+
+    // Two phones may each be paired only to the same desktop. Relay a new vault
+    // only when the linked creator admitted this device, never from a guest share.
+    fn relay_imported_vaults(&mut self) -> Result<()> {
+        let devices = self.linked_import_devices()?;
+        if devices.len() < 2 {
+            return Ok(());
+        }
+        let actor = self.actor()?;
+        for vault in self.member_vaults()? {
+            if vault.kind != VaultKind::Imported || vault.role != Role::Admin {
+                continue;
+            }
+            let creator = self.vault_record(vault.id)?.creator_ed25519;
+            let members = self.all_members(vault.id)?;
+            let linked_creator = members.iter().any(|member| {
+                member.ed25519 == creator && !member.removed && member.role == Role::Admin
+                    && devices.iter().any(|device| device.ed25519 == creator && device.x25519 == member.x25519)
+            });
+            if !linked_creator || !members.iter().any(|m| m.ed25519 == actor && m.signer_ed25519 == creator) {
+                continue;
+            }
+            for device in &devices {
+                // A previous membership, including a revocation, takes precedence.
+                if !members.iter().any(|m| m.ed25519 == device.ed25519 || m.x25519 == device.x25519) {
+                    self.invite_unchecked(vault.id, device, Role::Admin)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn export_backup(&self, passphrase: &str) -> Result<Vec<u8>> {
