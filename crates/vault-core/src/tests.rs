@@ -1396,6 +1396,80 @@ fn apple_login(collection: &str) -> serde_json::Value {
 }
 
 #[test]
+fn apple_import_preserves_distinct_logins_on_repeat() {
+    check_apple_import_order(false);
+    check_apple_import_order(true);
+}
+
+fn check_apple_import_order(reverse: bool) {
+    let (_dir, mut store) = fresh("apple-identities.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let team = store.create_vault("Team", VaultKind::Shared).unwrap();
+    let original = store.put_item(primary, login("Social", "https://social.example", "original")).unwrap();
+    let mut local = login("Gateway", "http://127.0.0.1:8080", "local");
+    local.username.clear();
+    let gateway = store.put_item(team, local).unwrap();
+    let mut payload = serde_json::json!({"accounts":[{
+        "id":"a","collections":[{"title":"Team","items":[{"item":"blank"},{"item":"local"}]}],
+        "items":[
+            {"id":"blank","title":"Social","scope":{"urls":["https://social.example/login"]},
+             "credentials":[{"type":"basic-auth","password":{"value":"separate"}}]},
+            {"id":"personal","title":"Social","scope":{"urls":["https://social.example"]},
+             "credentials":[{"type":"basic-auth","userName":{"value":"second"},"password":{"value":"personal"}}]},
+            {"id":"local","title":"Gateway","scope":{"urls":["http://127.0.0.1:9090"]},
+             "credentials":[{"type":"basic-auth","userName":{"value":"operator"},"password":{"value":"new"}}]}
+        ]
+    }]});
+    if reverse {
+        payload["accounts"][0]["items"].as_array_mut().unwrap().reverse();
+    }
+    let payload = payload.to_string();
+    let routes = store.preview_apple_destinations(&payload).unwrap();
+    assert!(routes.iter().any(|r| r.source.is_none() && r.target == crate::AppleVaultTarget::Personal(Some(primary))));
+    let first = store.import_apple_exchange(&payload, None).unwrap();
+    assert_eq!((first.items_created, first.items_updated, first.items_deferred), (3, 0, 0));
+    let repeat = store.import_apple_exchange(&payload, None).unwrap();
+    assert_eq!((repeat.items_created, repeat.items_updated, repeat.items_deferred), (0, 0, 0));
+    let personal = store.list_items(primary).unwrap();
+    let shared = store.list_items(team).unwrap();
+    assert_eq!((personal.len(), shared.len()), (2, 3));
+    assert!(personal.iter().any(|i| i.username == "second" && i.password.as_str() == "personal"));
+    assert!(shared.iter().any(|i| i.username.is_empty() && i.password.as_str() == "separate"));
+    assert!(shared.iter().any(|i| i.username == "operator" && i.password.as_str() == "new"));
+    for saved in [original, gateway] {
+        assert!(saved.same_linked_content(&store.get_item(saved.id).unwrap()));
+    }
+}
+
+#[test]
+fn apple_import_keeps_uncertain_passwords_and_same_local_service_pending() {
+    let (_dir, mut store) = fresh("apple-conflicts.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let team = store.create_vault("Team", VaultKind::Shared).unwrap();
+    store.put_item(primary, login("Sample", "https://sample.example", "incoming")).unwrap();
+    let mut payload = apple_login("Team");
+    let entry = &mut payload["accounts"][0]["items"][0];
+    entry["credentials"] = serde_json::json!([{"type":"basic-auth","password":{"value":"incoming"}}]);
+    assert_eq!(store.import_apple_exchange(&payload.to_string(), None).unwrap().items_deferred, 1);
+    assert!(store.list_items(team).unwrap().is_empty());
+
+    for (saved, incoming) in [
+        ("http://localhost", "http://localhost:80/path"),
+        ("http://[::1]:8080", "http://[::1]:8080/login"),
+        ("https://service.example:8443", "https://service.example:9443"),
+    ] {
+        let mut existing = login("Gateway", saved, "existing");
+        existing.username.clear();
+        let original = store.put_item(team, existing).unwrap();
+        let mut candidate = apple_login("Team");
+        candidate["accounts"][0]["items"][0]["scope"]["urls"] = serde_json::json!([incoming]);
+        let report = store.import_apple_exchange(&candidate.to_string(), None).unwrap();
+        assert_eq!((report.items_created, report.items_updated, report.items_deferred), (0, 0, 1));
+        assert!(original.same_linked_content(&store.get_item(original.id).unwrap()));
+    }
+}
+
+#[test]
 fn apple_import_recreates_vault_once_without_inviting_anyone() {
     let (_dir, mut store) = fresh("apple-create.db");
     let primary = store.ensure_personal_vault().unwrap();

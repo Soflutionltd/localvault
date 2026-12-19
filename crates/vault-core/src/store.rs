@@ -4612,7 +4612,7 @@ impl Store {
             (None, true) => None,
         };
         let vaults = self.list_vaults()?;
-        let writable_vaults: HashSet<uuid::Uuid> = vaults.iter()
+        let mut writable_vaults: HashSet<uuid::Uuid> = vaults.iter()
             .filter(|v| v.role.can_write())
             .map(|v| v.id)
             .collect();
@@ -4651,6 +4651,8 @@ impl Store {
                 passkeys_skipped += unique_keys(&mut entry.draft)?;
             }
             let name = entry.collection_name.as_deref().unwrap_or("").trim();
+            let reviewed = destinations.is_some()
+                && (!name.is_empty() || !entry.draft.username.trim().is_empty());
             let resolved_vault_id = if let Some(vid) = target_vault_id {
                 vid
             } else if transfer {
@@ -4665,15 +4667,20 @@ impl Store {
                 };
                 match destination {
                     Existing(id) | Personal(Some(id)) => id,
-                    Personal(None) => self.ensure_personal_vault()?,
+                    Personal(None) => {
+                        let id = self.ensure_personal_vault()?;
+                        writable_vaults.insert(id);
+                        id
+                    }
                     Create => {
                         // An existing login in another vault must not leave an empty vault behind.
-                        if !matches!(cxf_match(&all_existing, &entry.draft, None, true), CxfMatch::New) {
+                        if !matches!(cxf_match(&all_existing, &entry.draft, None, true, reviewed.then_some(&writable_vaults)), CxfMatch::New) {
                             deferrals.unmatched_login += 1;
                             continue;
                         }
                         let kind = self.apple_import_vault_kind()?.ok_or(Error::AccessDenied)?;
                         let id = self.create_vault_inner(name, kind)?;
+                        writable_vaults.insert(id);
                         if let Some(routes) = &mut destinations {
                             routes.insert(entry.collection_name.clone(), Existing(id));
                         }
@@ -4694,7 +4701,7 @@ impl Store {
             };
             let draft = entry.draft;
             let matched_idx = if transfer || provider_keys.is_some() {
-                match cxf_match(&all_existing, &draft, Some(resolved_vault_id), transfer) {
+                match cxf_match(&all_existing, &draft, Some(resolved_vault_id), transfer, reviewed.then_some(&writable_vaults)) {
                     CxfMatch::Existing(index) => Some(index),
                     CxfMatch::New if target_vault_id.is_none() => None,
                     // Selecting one key must never create a second login, even on a stale device.
@@ -7415,10 +7422,34 @@ enum CxfMatch {
     Deferred,
 }
 
-fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: Option<uuid::Uuid>, transfer: bool) -> CxfMatch {
+// Keep loopback ports local to import matching. Changing domain normalization
+// globally would also change browser autofill and passkey scope.
+fn loopback_service(urls: &[String]) -> Option<(String, u16)> {
+    let [address] = urls else { return None };
+    let url = url::Url::parse(address.trim()).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    let local = match url.host()? {
+        url::Host::Domain(name) => name == "localhost",
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    if !local { return None; }
+    Some((url.host_str()?.to_owned(), url.port_or_known_default()?))
+}
+
+fn cxf_match(
+    existing: &[Item],
+    draft: &ItemDraft,
+    vault_id: Option<uuid::Uuid>,
+    transfer: bool,
+    reviewed_vaults: Option<&HashSet<uuid::Uuid>>,
+) -> CxfMatch {
     let user = draft.username.trim();
     let mut matched = None;
     let mut elsewhere = false;
+    let local = if transfer && draft.passkeys.is_empty() { loopback_service(&draft.urls) } else { None };
     let hosts: HashSet<_> = draft.urls.iter().filter_map(|url| crate::model::normalize_host(url))
         .chain(draft.passkeys.iter().map(|pk| pk.rp_id.to_lowercase())).collect();
     for (index, item) in existing.iter().enumerate() {
@@ -7428,6 +7459,13 @@ fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: Option<uuid::Uuid>,
         let same_user = item.username.trim().eq_ignore_ascii_case(user);
         if !same_key && (draft.kind != item.kind
             || (!same_user && !user.is_empty() && !item.username.trim().is_empty())) {
+            continue;
+        }
+        if let Some((host, port)) = &local
+            && item.passkeys.is_empty()
+            && let Some((other_host, other_port)) = loopback_service(&item.urls)
+            && host == &other_host && *port != other_port
+        {
             continue;
         }
         let same_title = draft.title.trim().eq_ignore_ascii_case(item.title.trim());
@@ -7445,16 +7483,39 @@ fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: Option<uuid::Uuid>,
             continue;
         }
         if Some(item.vault_id) != vault_id {
+            // The order of a bulk import must not matter. A password-only
+            // login in another writable vault cannot identify a named account
+            // on the same site when both have distinct passwords.
+            if same_host && !same_key && !item.archived && item.link_id.is_none()
+                && reviewed_vaults.is_some_and(|ids| ids.contains(&item.vault_id))
+                && user.is_empty() != item.username.trim().is_empty()
+                && (if user.is_empty() {
+                    draft.passkeys.is_empty() && draft.totp_uri.is_none()
+                } else {
+                    item.passkeys.is_empty() && item.totp_uri.is_none()
+                })
+                && !item.password.is_empty() && !draft.password.is_empty()
+                && item.password != draft.password
+            {
+                continue;
+            }
             if transfer && same_key {
                 return CxfMatch::Deferred;
             }
             elsewhere = true;
             continue;
         }
+        // A password-only replay can be recognized, but must never enrich an
+        // unidentified login. Only an exact replay has no fields to backfill.
+        let unchanged_password = user.is_empty() && same_user && same_title && same_host
+            && reviewed_vaults.is_some_and(|ids| ids.contains(&item.vault_id))
+            && draft.passkeys.is_empty() && draft.totp_uri.is_none()
+            && !draft.password.is_empty() && draft.password == item.password
+            && draft.urls == item.urls;
         // Never guess between identities, restore an archive, or attach a secret to a namesake.
         if item.archived || item.link_id.is_some() || matched.is_some() || !same_user || item.kind != draft.kind
             || (!same_key && !same_host && !hosts.is_empty() && !item.urls.is_empty())
-            || (transfer && !same_key && (user.is_empty() || !same_host))
+            || (transfer && !same_key && !unchanged_password && (user.is_empty() || !same_host))
         {
             return CxfMatch::Deferred;
         }
