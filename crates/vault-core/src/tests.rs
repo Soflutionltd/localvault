@@ -1761,7 +1761,7 @@ fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
             "items": [
                 {
                     "id": "item-1",
-                    "creationAt": "2026-08-31T14:42:40Z",
+                    "creationAt": "2026-02-22T18:25:19Z",
                     "title": "monapp.example",
                     "scope": { "urls": ["https://monapp.example"] },
                     "credentials": [
@@ -1772,6 +1772,7 @@ fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
                         },
                         {
                             "type": "passkey",
+                            "creationAt": "2026-08-31T14:42:40Z",
                             "credentialId": "cred-monapp-001",
                             "rpId": "monapp.example",
                             "rpName": "MonApp",
@@ -1824,6 +1825,11 @@ fn cxf_import_merges_passkeys_with_creation_date_and_preserves_on_edit() {
         reloaded.passkeys[0].private_key_pkcs8_b64.as_str(),
         "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg"
     );
+
+    // A login timestamp is not evidence of when its passkey was registered.
+    let undated = store.list_items(personal).unwrap().into_iter()
+        .find(|item| item.passkeys.iter().any(|key| key.credential_id == "cred-serviceb-002")).unwrap();
+    assert_eq!(undated.passkeys[0].created_at_unix, None);
 
     // Re-importing the exact same CXF skips duplicates cleanly
     let second = store.import_cxf_json(cxf, None).unwrap();

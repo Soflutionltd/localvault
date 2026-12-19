@@ -791,7 +791,7 @@ impl Render for Detached {
         }
         for key in &item.passkeys {
             let identity = passkeys::passkey_identity(key);
-            let date = passkeys::passkey_date(key.created_at_unix);
+            let date = passkeys::passkey_date(key.created_at_unix, &item.tags);
             let description = if identity.is_empty() { date } else { format!("{identity}\n{date}") };
             field(tr("Passkey"), &description, false);
         }

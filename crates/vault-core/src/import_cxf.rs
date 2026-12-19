@@ -287,13 +287,6 @@ fn parse_cxf_item(
         None
     };
 
-    let item_created = parse_timestamp_field(
-        obj.get("creationAt")
-            .or_else(|| obj.get("createdAt"))
-            .or_else(|| obj.get("created"))
-            .or_else(|| obj.get("creation_at")),
-    );
-
     let mut title = obj
         .get("title")
         .and_then(Value::as_str)
@@ -359,7 +352,7 @@ fn parse_cxf_item(
         match ctype.as_str() {
             "passkey" => {
                 inferred_kind = Some(ItemKind::Login);
-                if let Some(pk) = parse_cxf_passkey(cobj, item_created) {
+                if let Some(pk) = parse_cxf_passkey(cobj) {
                     if urls.is_empty() && !pk.rp_id.is_empty() {
                         urls.push(format!("https://{}", pk.rp_id));
                     }
@@ -592,7 +585,6 @@ fn parse_cxf_item(
 
 pub(crate) fn parse_cxf_passkey(
     obj: &serde_json::Map<String, Value>,
-    fallback_created: Option<u64>,
 ) -> Option<Passkey> {
     let credential_id = obj
         .get("credentialId")
@@ -659,14 +651,14 @@ pub(crate) fn parse_cxf_passkey(
         return None;
     }
 
+    // The parent login may predate the passkey by years. Only trust credential metadata.
     let created_at_unix = parse_timestamp_field(
         obj.get("creationAt")
             .or_else(|| obj.get("creationDate"))
             .or_else(|| obj.get("createdAt"))
             .or_else(|| obj.get("created_at"))
             .or_else(|| obj.get("created_at_unix")),
-    )
-    .or(fallback_created);
+    );
 
     let sign_count = obj
         .get("signCount")
@@ -782,7 +774,7 @@ fn url_encode_basic(input: &str) -> String {
     out
 }
 
-pub(crate) fn parse_timestamp_field(value: Option<&Value>) -> Option<u64> {
+fn parse_timestamp_field(value: Option<&Value>) -> Option<u64> {
     let val = value?;
     if let Some(n) = val.as_u64() {
         return normalize_unix_seconds(n);

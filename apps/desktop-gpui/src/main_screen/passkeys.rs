@@ -30,8 +30,22 @@ fn passkey_timestamp(created_at_unix: Option<u64>) -> Option<chrono::DateTime<Lo
     i64::try_from(milliseconds).ok().and_then(|ms| Local.timestamp_millis_opt(ms).single())
 }
 
-pub(super) fn passkey_date(stamp: Option<u64>) -> String {
-    let Some(date) = passkey_timestamp(stamp) else {
+// Older imports copied the login timestamp to undated passkeys. Do not present an
+// exact match with an import marker as a verified creation date.
+fn matches_import_tag(date: chrono::DateTime<Local>, tags: &[String]) -> bool {
+    tags.iter().filter_map(|tag| tag.trim().strip_prefix("Imported ")).any(|marker| {
+        let local = date.naive_local();
+        let utc = date.naive_utc();
+        [local, utc].into_iter().any(|time| {
+            let suffix = time.format("%-d %Y %H:%M:%S").to_string();
+            marker == format!("{} {suffix}", MONTH_NAMES[time.month0() as usize])
+                || marker == format!("{} {suffix}", time.format("%B"))
+        })
+    })
+}
+
+pub(crate) fn passkey_date(stamp: Option<u64>, tags: &[String]) -> String {
+    let Some(date) = passkey_timestamp(stamp).filter(|date| !matches_import_tag(*date, tags)) else {
         return tr("Saved in LocalVault").into();
     };
     if crate::language::code() == "fr" {
@@ -124,7 +138,7 @@ impl MainScreen {
                             .child(if asking { tr("Remove this passkey?") } else { tr("Passkey") }),
                     )
                     .when(!identity.is_empty(), |column| column.child(div().truncate().text_size(px(13.5)).child(identity)))
-                    .child(div().truncate().text_size(px(12.)).text_color(rgb(secondary_color())).child(passkey_date(passkey.created_at_unix))),
+                    .child(div().truncate().text_size(px(12.)).text_color(rgb(secondary_color())).child(passkey_date(passkey.created_at_unix, &item.tags))),
             )
             .child(right.child(crate::ui::passkey_glyph(21., 0x5b46c4)))
     }
@@ -150,6 +164,17 @@ mod tests {
         assert_eq!(passkey_identity(&key), "Member");
         key.user_display_name.clear();
         assert!(passkey_identity(&key).is_empty());
+    }
+
+    #[test]
+    fn legacy_import_markers_are_not_passkey_creation_dates() {
+        let stamp = Local.with_ymd_and_hms(2026, 2, 22, 19, 25, 19).single().unwrap().timestamp() as u64;
+        let tags = ["Imported février 22 2026 19:25:19".to_string()];
+        let undated = super::passkey_date(None, &[]);
+        assert_eq!(super::passkey_date(Some(stamp), &tags), undated);
+        assert_eq!(super::passkey_date(Some(stamp * 1000), &tags), undated);
+        assert_ne!(super::passkey_date(Some(stamp + 1), &tags), undated);
+        assert_ne!(super::passkey_date(Some(stamp), &[]), undated);
     }
 
     #[test]

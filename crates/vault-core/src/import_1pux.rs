@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 use zip::ZipArchive;
 
 use crate::error::{Error, Result};
-use crate::import_cxf::{parse_cxf_passkey, parse_timestamp_field};
+use crate::import_cxf::parse_cxf_passkey;
 use crate::model::{Attachment, CustomField, ItemDraft, ItemKind, MAX_ATTACHMENT_BYTES, Passkey};
 
 const MAX_ATTRIBUTES_BYTES: u64 = 1024 * 1024;
@@ -146,8 +146,6 @@ struct ItemEntry {
     category_uuid: Option<String>,
     #[serde(default, rename = "favIndex")]
     fav_index: i64,
-    #[serde(default, rename = "createdAt")]
-    created_at: Option<Value>,
     overview: Option<Overview>,
     details: Option<Details>,
 }
@@ -528,7 +526,6 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
     let category = entry.category_uuid.as_deref().unwrap_or("001");
     let kind = map_category(category);
     let favorite = entry.fav_index > 0;
-    let item_created_unix = parse_timestamp_field(entry.created_at.as_ref());
     let mut passkeys: Vec<Passkey> = Vec::new();
 
     let overview = entry.overview.unwrap_or(Overview {
@@ -699,7 +696,7 @@ fn convert_item(entry: ItemEntry) -> (ItemDraft, Vec<PendingAttachmentRef>) {
 
             if type_key_lower == "passkey" {
                 if let Some(obj) = raw_value.as_object()
-                    && let Some(pk) = parse_cxf_passkey(obj, item_created_unix)
+                    && let Some(pk) = parse_cxf_passkey(obj)
                 {
                     passkeys.push(pk);
                 }
