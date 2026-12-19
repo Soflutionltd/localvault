@@ -2139,13 +2139,17 @@ function appendPasskeyRow(card, pk) {
 }
 
   const card = el("div", "", "field-card");
-  if (item.username) appendFieldRow(card, "Nom d'utilisateur", item.username);
-  if (Array.isArray(item.passkeys) && item.passkeys.length > 0) {
-    for (const pk of item.passkeys) {
-      appendPasskeyRow(card, pk);
+  const fields = Array.isArray(item.custom_fields) ? item.custom_fields : [];
+  function appendPositionedFields(slot) {
+    for (const [index, field] of fields.entries()) {
+      if (!field?.value?.trim() || customFieldSlot(field) !== slot) continue;
+      const label = field.name || (slot === "email" ? editLabels().email : editLabels().website);
+      appendFieldRow(card, label, field.value, { fieldKey: `custom:${index}` });
     }
   }
-  if (isAutofillOnly && (item.has_password || item.kind === "login")) {
+  appendPositionedFields("email");
+  if (item.username?.trim()) appendFieldRow(card, "Nom d'utilisateur", item.username);
+  if (isAutofillOnly && (item.has_password || item.password)) {
     const row = el("div", "", "field-row");
     const info = el("div", "", "field-info");
     info.append(
@@ -2154,7 +2158,7 @@ function appendPasskeyRow(card, pk) {
     );
     row.append(info);
     card.append(row);
-  } else if (item.password) {
+  } else if (!isAutofillOnly && item.password) {
     const strength = detect.evaluatePasswordStrength(item.password);
     const row = el("div", "", "field-row");
     const info = el("div", "", "field-info");
@@ -2182,6 +2186,32 @@ function appendPasskeyRow(card, pk) {
     btnGroup.append(toggle, copy);
     row.append(info, btnGroup);
     card.append(row);
+  }
+  if (Array.isArray(item.urls) && item.urls.length > 0) {
+    for (const url of item.urls) {
+      if (!url?.trim()) continue;
+      const row = el("div", "", "field-row");
+      const info = el("div", "", "field-info");
+      info.append(el("div", editLabels().website, "field-label"));
+      const link = document.createElement("a");
+      link.href = url;
+      link.textContent = url;
+      link.className = "field-link";
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        ext.tabs.create({ url });
+      });
+      info.append(link);
+      row.append(info);
+      card.append(row);
+    }
+  }
+
+  appendPositionedFields("url");
+  if (Array.isArray(item.passkeys) && item.passkeys.length > 0) {
+    for (const pk of item.passkeys) {
+      appendPasskeyRow(card, pk);
+    }
   }
   if (item.totp) {
     const row = el("div", "", "field-row");
@@ -2249,7 +2279,7 @@ function appendPasskeyRow(card, pk) {
   let isStrictHostMatch = false;
   if (Array.isArray(item.custom_fields)) {
     for (const [index, field] of item.custom_fields.entries()) {
-      if (!field.value) continue;
+      if (!field?.value || customFieldSlot(field) !== "other") continue;
       if (field.kind === "recovery_codes") {
         recoveryEntries = detect.parseRecoveryCodes(field.value);
         continue;
@@ -2275,27 +2305,6 @@ function appendPasskeyRow(card, pk) {
     });
   }
   if (card.childElementCount > 0) right.append(card);
-
-  if (Array.isArray(item.urls) && item.urls.length > 0) {
-    const urlCard = el("div", "", "field-card");
-    for (const url of item.urls) {
-      const row = el("div", "", "field-row");
-      const info = el("div", "", "field-info");
-      info.append(el("div", "Site web", "field-label"));
-      const link = document.createElement("a");
-      link.href = url;
-      link.textContent = url;
-      link.className = "field-link";
-      link.addEventListener("click", (event) => {
-        event.preventDefault();
-        ext.tabs.create({ url });
-      });
-      info.append(link);
-      row.append(info);
-      urlCard.append(row);
-    }
-    right.append(urlCard);
-  }
 
   if (recoveryEntries.length > 0 || showRecoverySetup) {
     renderRecoveryCodesCard(right, item, recoveryEntries);
@@ -2669,12 +2678,12 @@ function isSecretCustomField(field) {
 }
 
 const extraFieldLabels = {
-  en: { cancel: "Cancel", add: "Add field", name: "Field name", value: "Value", type: "Field type", email: "Email", text: "Text", security: "Hidden", remove: "Remove field" },
-  fr: { cancel: "Annuler", add: "Ajouter un champ", name: "Nom du champ", value: "Valeur", type: "Type de champ", email: "E-mail", text: "Texte", security: "Masqué", remove: "Retirer le champ" },
-  es: { cancel: "Cancelar", add: "Añadir campo", name: "Nombre del campo", value: "Valor", type: "Tipo de campo", email: "Correo electrónico", text: "Texto", security: "Oculto", remove: "Quitar campo" },
-  it: { cancel: "Annulla", add: "Aggiungi campo", name: "Nome del campo", value: "Valore", type: "Tipo di campo", email: "E-mail", text: "Testo", security: "Nascosto", remove: "Rimuovi campo" },
-  de: { cancel: "Abbrechen", add: "Feld hinzufügen", name: "Feldname", value: "Wert", type: "Feldtyp", email: "E-Mail", text: "Text", security: "Verdeckt", remove: "Feld entfernen" },
-  pt: { cancel: "Cancelar", add: "Adicionar campo", name: "Nome do campo", value: "Valor", type: "Tipo de campo", email: "E-mail", text: "Texto", security: "Oculto", remove: "Remover campo" },
+  en: { website: "Website", cancel: "Cancel", add: "Add field", name: "Field name", value: "Value", type: "Field type", email: "Email", text: "Text", security: "Hidden", remove: "Remove field" },
+  fr: { website: "Site web", cancel: "Annuler", add: "Ajouter un champ", name: "Nom du champ", value: "Valeur", type: "Type de champ", email: "E-mail", text: "Texte", security: "Masqué", remove: "Retirer le champ" },
+  es: { website: "Sitio web", cancel: "Cancelar", add: "Añadir campo", name: "Nombre del campo", value: "Valor", type: "Tipo de campo", email: "Correo electrónico", text: "Texto", security: "Oculto", remove: "Quitar campo" },
+  it: { website: "Sito web", cancel: "Annulla", add: "Aggiungi campo", name: "Nome del campo", value: "Valore", type: "Tipo di campo", email: "E-mail", text: "Testo", security: "Nascosto", remove: "Rimuovi campo" },
+  de: { website: "Website", cancel: "Abbrechen", add: "Feld hinzufügen", name: "Feldname", value: "Wert", type: "Feldtyp", email: "E-Mail", text: "Text", security: "Verdeckt", remove: "Feld entfernen" },
+  pt: { website: "Site web", cancel: "Cancelar", add: "Adicionar campo", name: "Nome do campo", value: "Valor", type: "Tipo de campo", email: "E-mail", text: "Texto", security: "Oculto", remove: "Remover campo" },
 };
 
 function editLabels() {
@@ -2682,7 +2691,14 @@ function editLabels() {
   return extraFieldLabels[language] || extraFieldLabels.en;
 }
 
-function addCustomFieldEditor(form) {
+function customFieldSlot(field) {
+  if (field.section?.trim() || isSecretCustomField(field)) return "other";
+  if (field.kind === "email" || field.kind === "url") return field.kind;
+  if ((!field.kind || field.kind === "text") && /^e-?mail$/i.test(field.name?.trim())) return "email";
+  return "other";
+}
+
+function addCustomFieldEditor(form, emailAnchor) {
   const labels = editLabels();
   const drafts = new Set();
   const add = el("button", "+ " + labels.add, "btn btn-secondary btn-sm add-field");
@@ -2704,7 +2720,9 @@ function addCustomFieldEditor(form) {
     name.pattern = ".*\\S.*";
     value.required = true;
     value.type = "email";
+    const place = () => (kind.value === "email" ? emailAnchor : add).before(row);
     kind.addEventListener("change", () => {
+      place();
       name.required = kind.value !== "email";
       value.type = kind.value === "security" ? "password" : kind.value;
       (name.required && !name.value ? name : value).focus();
@@ -2721,7 +2739,7 @@ function addCustomFieldEditor(form) {
       add.focus();
     });
     row.append(kind, name, remove, value);
-    add.before(row);
+    place();
     value.focus();
   });
   form.append(add);
@@ -2749,12 +2767,15 @@ function renderEditItemPane(right, item) {
 
   addField("title", "Titre", item.title || "");
   let strictHostCheckbox = null;
-  let newFields;
+  // Move controls only. Submission keeps their original field indices.
+  const emailAnchor = document.createComment("end of emails");
+  const urlAnchor = document.createComment("end of websites");
+  form.append(emailAnchor);
   if (!item.kind || item.kind === "login") {
-    addField("url", "Site web", item.urls?.[0] || "", "url");
     addField("username", "Nom d'utilisateur", item.username || "");
-    newFields = addCustomFieldEditor(form);
     addField("password", "Mot de passe", item.password || "", "password");
+    addField("url", editLabels().website, item.urls?.[0] || "", "url");
+    form.append(urlAnchor);
     addField("totp", "Clé 2FA (Base32 ou otpauth://)", item.totp_uri || "", "password");
     const strictWrap = el("label", "", "edit-field");
     strictWrap.style.display = "flex";
@@ -2778,6 +2799,7 @@ function renderEditItemPane(right, item) {
     );
     form.append(strictWrap);
   }
+  if (!urlAnchor.parentNode) form.append(urlAnchor);
   const editableCustomFields = Array.isArray(item.custom_fields)
     ? item.custom_fields.filter(
         (f) => f && f.kind !== "recovery_codes" && f.kind !== "strict_host_match",
@@ -2790,9 +2812,12 @@ function renderEditItemPane(right, item) {
     const key = `cf_${index}`;
     const isSecret = isSecretCustomField(field);
     addField(key, field.name || `Champ ${index + 1}`, field.value || "", isSecret ? "password" : "text");
+    const slot = customFieldSlot(field);
+    if (slot === "email") emailAnchor.before(inputs[key].parentElement);
+    if (slot === "url") urlAnchor.before(inputs[key].parentElement);
     return { field, input: inputs[key], shownValue: inputs[key].value };
   });
-  if (!newFields) newFields = addCustomFieldEditor(form);
+  const newFields = addCustomFieldEditor(form, emailAnchor);
   addField("notes", "Notes", item.notes || "", "textarea");
 
   const saveBtn = el("button", "Enregistrer les modifications", "btn");
@@ -3057,9 +3082,9 @@ function renderCreatePane(right) {
 
   if (createKind === "login") {
     addInput("title", "Titre", pageInfo.domain || "", "text", "Ex. MonSite");
-    addInput("url", "Adresse du site", pageInfo.url || "", "text", "https://exemple.fr");
     addInput("username", "Identifiant / e-mail", "", "text", "nom@exemple.fr");
     addInput("password", "Mot de passe", generatedPassword, "text");
+    addInput("url", "Adresse du site", pageInfo.url || "", "text", "https://exemple.fr");
     addInput("totp", "Clé 2FA (optionnel : Base32 ou otpauth://)", "", "text", "Ex. JBSW Y3DP EHPK 3PXP");
     if (pageInfo.url) {
       const scanCreateBtn = el("button", "Scanner le QR 2FA de la page", "btn btn-secondary btn-sm");

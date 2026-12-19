@@ -805,6 +805,9 @@ test('editing keeps the site header and appends fields without replacing the log
     assert.equal(await popup("view.document.activeElement.type"), 'email');
     assert.equal(await popup("view.document.querySelector('.form-stack').checkValidity()"), false);
     await popup("view.document.activeElement.value = 'second@example.org'");
+    assert.deepEqual(await popup(`Array.from(view.document.querySelectorAll('.form-stack > div')).slice(1,5)
+      .map(row => row.querySelector('input:last-child')?.type || row.querySelector('input').type)`),
+      ['email','text','password','url']);
     await click('.add-field');
     await popup(`(() => {
       const row = view.document.querySelectorAll('.extra-field')[1];
@@ -815,10 +818,11 @@ test('editing keeps the site header and appends fields without replacing the log
       row.querySelector('input:last-child').value = '0007';
     })()`);
     await click('.add-field');
-    await click('.extra-field:has(+ .add-field) button');
+    await popup("view.document.activeElement.closest('.extra-field').querySelector('button').click()");
+    assert.equal(await popup("view.document.querySelectorAll('.extra-field').length"), 2);
     await click('.add-field');
     await popup(`(() => {
-      const row = view.document.querySelectorAll('.extra-field')[2];
+      const row = view.document.activeElement.closest('.extra-field');
       const type = row.querySelector('select');
       type.value = 'security';
       type.dispatchEvent(new view.Event('change'));
@@ -830,6 +834,10 @@ test('editing keeps the site header and appends fields without replacing the log
     await click('.form-stack button[type=submit]');
     await until("view.document.querySelector('#right-pane').textContent.includes('second@example.org')");
     const saved = await control.evaluate("return chrome.storage.local.get('fixture').then(({fixture}) => fixture.items[0])");
+    assert.deepEqual(await popup(`Array.from(view.document.querySelectorAll('#right-pane .field-row')).slice(0,4)
+      .map(row => row.querySelector('.field-value,.field-link')?.textContent)`),
+      ['second@example.org',item.username,'••••••••••••',page.url()]);
+    assert.equal(await popup("view.document.querySelectorAll('.passkey-row').length"), 0);
     assert.equal(saved.username, item.username);
     assert.equal(saved.password, item.password);
     assert.deepEqual(saved.custom_fields, [
@@ -840,6 +848,35 @@ test('editing keeps the site header and appends fields without replacing the log
       item.custom_fields[1],
     ]);
     assert.doesNotMatch(await popup("view.document.querySelector('#right-pane').textContent"), /synthetic|line1/);
+  } finally {
+    await popup('view.close()');
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a saved email stays first without a username and a passkey follows the site', async () => {
+  const page = await session.open('22-admin-icon.html');
+  const item = {id:'sample', account_id:'demo', vault_id:'v', account_name:'Demo', kind:'login',
+    title:'Workspace', urls:[page.url()], username:'', password:'fixture',
+    passkeys:[{rp_id:'example.org',user_name:'sample'}],
+    custom_fields:[
+      {name:'Reference',kind:'text',value:'0001',section:''},
+      {name:'E-mail',kind:'text',value:'member@example.org',section:''},
+    ]};
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items:[item], preview:true};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_locked:false})`);
+    await open('open');
+    await until("view.document.querySelector('.passkey-row')");
+    assert.deepEqual(await popup(`Array.from(view.document.querySelectorAll('#right-pane .field-row'),
+      row => row.classList.contains('passkey-row') ? 'passkey' : row.querySelector('.field-value,.field-link')?.textContent)`),
+      ['member@example.org','••••••••••••',page.url(),'passkey','0001']);
+    await popup("view.document.querySelector('.detail-vault-actions button').click()");
+    assert.deepEqual(await popup(`Array.from(view.document.querySelectorAll('.form-stack > .form-field input'),
+      input => input.type === 'password' ? 'masked' : input.value).slice(0,5)`),
+      [item.title,'member@example.org','','masked',page.url()]);
   } finally {
     await popup('view.close()');
     await page.close();
