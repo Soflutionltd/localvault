@@ -39,7 +39,24 @@ void main() {
   final preview = MobileTransferPreview(
     passwordsCount: BigInt.from(248),
     totalItems: BigInt.from(251),
-    collections: const ['Team'],
+    collections: const ['Team', 'Studio'],
+    routes: [
+      MobileTransferRoute(
+        source: 'Team',
+        entries: BigInt.from(69),
+        action: MobileTransferAction.existing,
+        vaultId: 'team',
+      ),
+      MobileTransferRoute(
+        source: 'Studio',
+        entries: BigInt.from(82),
+        action: MobileTransferAction.create,
+      ),
+      MobileTransferRoute(
+        entries: BigInt.from(100),
+        action: MobileTransferAction.personal,
+      ),
+    ],
   );
   const vault = MobileVault(
     id: 'team',
@@ -181,18 +198,26 @@ void main() {
     expect(find.text('Mots de passe détectés'), findsOneWidget);
     expect(find.textContaining('Depuis Example'), findsOneWidget);
     expect(find.text('Transfert vers Demo'), findsOneWidget);
-    await tap('Importer toutes les fiches');
+    await tap('Vérifier les coffres');
     expect(selected, isNull);
     expect(find.textContaining('Transfert vers Demo'), findsOneWidget);
+    expect(find.text('248'), findsNothing);
+    expect(find.text('Mots de passe détectés'), findsNothing);
+    expect(find.text('Sans coffre source (100)'), findsOneWidget);
+    expect(find.text('Personnel'), findsOneWidget);
+    expect(find.text('Créer sans invitation'), findsOneWidget);
+    expect(find.text('Team (69)'), findsOneWidget);
+    expect(find.text('Studio (82)'), findsOneWidget);
     await tester.tap(find.byTooltip('Précédent'));
     await tester.pumpAndSettle();
     expect(selected, isNull);
     expect(find.text('Tout importer'), findsNothing);
-    await tap('Importer toutes les fiches');
+    expect(find.text('248'), findsOneWidget);
+    await tap('Vérifier les coffres');
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(selected, isNull);
-    await tap('Importer toutes les fiches');
+    await tap('Vérifier les coffres');
     await tap('Tout importer');
     expect(selected, isNotNull);
     expect(selected!.key, isNull);
@@ -204,6 +229,54 @@ void main() {
       () => TransferKey.read('{"accounts":[null]}'),
       throwsFormatException,
     );
+  });
+
+  testWidgets('review explains private fallback and unavailable vaults', (
+    tester,
+  ) async {
+    final restricted = MobileTransferPreview(
+      passwordsCount: BigInt.two,
+      totalItems: BigInt.two,
+      collections: const ['Team', 'Studio'],
+      routes: [
+        MobileTransferRoute(
+          source: 'Team',
+          entries: BigInt.one,
+          action: MobileTransferAction.restricted,
+        ),
+        MobileTransferRoute(
+          source: 'Studio',
+          entries: BigInt.one,
+          action: MobileTransferAction.personal,
+        ),
+      ],
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () =>
+                  chooseTransfer(context, [], 'Demo', [], preview: restricted),
+              child: const Text('Start'),
+            ),
+          ),
+        ),
+      ),
+    );
+    for (final label in ['Start', 'Review vaults']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Personal'), findsOneWidget);
+    expect(
+      find.textContaining('could be shared automatically'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('restricted access'), findsOneWidget);
+    expect(find.text('Import all'), findsNothing);
+    expect(find.text('Import'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('a bulk transfer needs a separate confirmation', (tester) async {
@@ -228,7 +301,7 @@ void main() {
         ),
       ),
     );
-    for (final label in ['Start', 'Import all entries', 'Cancel']) {
+    for (final label in ['Start', 'Review vaults', 'Cancel']) {
       await tester.ensureVisible(find.text(label));
       await tester.pumpAndSettle();
       await tester.tap(find.text(label));

@@ -264,6 +264,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final current = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
         if (!isCurrent() || current?.id != active.id || !await accountTotpReady() || !isCurrent()) return;
         final report = await importCredentialExchange(
+          reviewedRoutes: preview.routes,
           jsonPayload: key == null ? payload : key.selectedPayload(vaultId: target!),
           accountId: active.id,
         );
@@ -274,8 +275,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           await _showTransferReport(report, preview: key == null ? preview : null);
         }
       }
-    } catch (_) {
+    } catch (error) {
       if (isCurrent()) {
+        if (error.toString().contains('TRANSFER_DESTINATIONS_CHANGED')) {
+          await _transferError(_text('Vaults changed. Review the destinations again.', 'Les coffres ont changé. Vérifiez à nouveau les destinations.'));
+          return;
+        }
         final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
         await _transferError(fr
             ? 'Transfert interrompu. Vérifiez le compte déverrouillé avant de réessayer.'
@@ -338,12 +343,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         TransferRow(Icons.password, _text('Passwords added', 'Mots de passe ajoutés'), value: '$passwords'),
         TransferRow(Icons.vpn_key_outlined, _text('Passkeys added', 'Clés d’accès ajoutées'), value: '$keys'),
         TransferRow(Icons.timer_outlined, _text('Authenticators added', 'Codes 2FA ajoutés'), value: '$codes'),
+        if (report.totalItems > changed + report.itemsDeferred)
+          TransferRow(Icons.check_circle_outline, _text('Entries unchanged', 'Fiches inchangées'), value: '${report.totalItems - changed - report.itemsDeferred}'),
         if (report.passkeysSkipped > BigInt.zero)
           TransferRow(Icons.info_outline, _text('Duplicate passkeys', 'Clés d’accès en double'), value: '${report.passkeysSkipped}'),
         TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.itemsCreated}'),
         TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
         if (report.itemsDeferred > BigInt.zero)
           TransferRow(Icons.info_outline, _text('Entries to review', 'Fiches à vérifier'), value: '${report.itemsDeferred}'),
+        if (report.deferredUnassigned > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('No destination selected', 'Aucune destination choisie'), value: '${report.deferredUnassigned}'),
+        if (report.deferredMissingVault > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Destination unavailable', 'Coffre de destination indisponible'), value: '${report.deferredMissingVault}'),
+        if (report.deferredAmbiguousVault > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Multiple possible vaults', 'Plusieurs coffres possibles'), value: '${report.deferredAmbiguousVault}'),
+        if (report.deferredReadOnly > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Restricted or read-only vault', 'Coffre restreint ou en lecture seule'), value: '${report.deferredReadOnly}'),
+        if (report.deferredUnsupported > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Unsupported entry type', 'Type de fiche non pris en charge'), value: '${report.deferredUnsupported}'),
+        if (report.deferredInvalidTotp > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Invalid 2FA setup', 'Configuration 2FA invalide'), value: '${report.deferredInvalidTotp}'),
+        if (report.deferredUnmatchedLogin > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('No unique editable login', 'Aucune fiche unique modifiable'), value: '${report.deferredUnmatchedLogin}'),
         if (preview != null && preview.collections.isNotEmpty)
           TransferRow(Icons.folder_outlined, _text('Source vaults', 'Coffres source'), value: preview.collections.join(', ')),
       ],
@@ -3354,6 +3375,6 @@ String? credentialTransferSource(String payload) {
 String credentialTransferSummary(MobileCxfReport report, {required bool french}) {
   final deferred = report.itemsDeferred;
   return french
-      ? 'À vérifier : $deferred. Les fiches concernées restent dans l’application d’origine.'
-      : 'To review $deferred. These entries remain in the source app.';
+      ? 'À vérifier : $deferred. Consultez le détail pour connaître les motifs.'
+      : 'To review: $deferred. See details for the reasons.';
 }

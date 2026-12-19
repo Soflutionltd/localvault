@@ -20,14 +20,68 @@ Future<TransferSelection?> chooseTransfer(
   );
   final origin = source?.split(' · ').first;
   final names = preview.collections;
-  final shared = names.any(
-    (name) => !const {
-      'personal',
-      'personnel',
-      'private',
-      'privé',
-    }.contains(name.trim().toLowerCase()),
+  final routes = preview.routes;
+  final review = routes.any(
+    (route) =>
+        route.action != MobileTransferAction.personal || route.source != null,
   );
+  final privateFallback = routes.any(
+    (route) =>
+        route.action == MobileTransferAction.personal &&
+        route.source != null &&
+        !const {
+          'personal',
+          'personnel',
+          'private',
+          'privé',
+        }.contains(route.source!.trim().toLowerCase()),
+  );
+  final excluded = routes.any(
+    (route) =>
+        route.action == MobileTransferAction.ambiguous ||
+        route.action == MobileTransferAction.restricted,
+  );
+  final existing = routes.any(
+    (route) => route.action == MobileTransferAction.existing,
+  );
+  final personal = text('Personal', 'Personnel');
+  final unassigned = text('No source vault', 'Sans coffre source');
+
+  Widget destinationRow(MobileTransferRoute route) {
+    final sourceName = route.source;
+    final label = sourceName == null
+        ? unassigned
+        : sourceName.isEmpty
+        ? text('Multiple vaults', 'Plusieurs coffres')
+        : sourceName;
+    final (icon, target) = switch (route.action) {
+      MobileTransferAction.personal => (Icons.shield_outlined, personal),
+      MobileTransferAction.existing => (
+        Icons.folder_outlined,
+        text('Existing vault', 'Coffre existant'),
+      ),
+      MobileTransferAction.create => (
+        Icons.create_new_folder_outlined,
+        text('Create without invitations', 'Créer sans invitation'),
+      ),
+      MobileTransferAction.ambiguous => (
+        Icons.info_outline,
+        text(
+          'Cannot import, ambiguous destination',
+          'Import impossible, destination ambiguë',
+        ),
+      ),
+      MobileTransferAction.restricted => (
+        Icons.lock_outline,
+        text(
+          'Cannot import, restricted access',
+          'Import impossible, accès restreint',
+        ),
+      ),
+    };
+    return TransferRow(icon, '$label (${route.entries})', value: target);
+  }
+
   final passwords = preview.passwordsCount;
   final count = passwords > BigInt.zero ? passwords : preview.totalItems;
   final duplicates = <(String, String), int>{};
@@ -121,7 +175,41 @@ Future<TransferSelection?> chooseTransfer(
               child: picker,
             );
           }
-          final review = shared && !confirming;
+          void importAll() =>
+              Navigator.pop<TransferSelection>(ctx, (key: null, target: null));
+          if (confirming) {
+            return TransferPage(
+              key: const ValueKey('destinations'),
+              title: text('Vaults', 'Coffres'),
+              icon: Icons.folder_outlined,
+              caption: destination,
+              onCancel: cancel,
+              onBack: () => update(() => confirming = false),
+              action: excluded
+                  ? text('Import', 'Importer')
+                  : text('Import all', 'Tout importer'),
+              onAction: importAll,
+              children: [
+                TransferGroup([
+                  for (final route in routes) destinationRow(route),
+                ]),
+                if (privateFallback)
+                  TransferNote(
+                    text(
+                      'Missing vaults could be shared automatically. Their entries go to Personal.',
+                      'Les coffres manquants pourraient être partagés automatiquement. Leurs fiches vont dans Personnel.',
+                    ),
+                  ),
+                if (existing)
+                  TransferNote(
+                    text(
+                      'Members of existing shared vaults can access entries imported into them.',
+                      'Les membres des coffres partagés existants auront accès aux fiches qui y seront importées.',
+                    ),
+                  ),
+              ],
+            );
+          }
           return TransferPage(
             title: origin == null
                 ? text('Import', 'Importer')
@@ -131,17 +219,13 @@ Future<TransferSelection?> chooseTransfer(
                 ? passwordCount(passwords, added: false)
                 : transferEntries(count, added: false),
             onCancel: cancel,
-            onBack: confirming ? () => update(() => confirming = false) : null,
             action: review
-                ? text('Import all entries', 'Importer toutes les fiches')
+                ? text('Review vaults', 'Vérifier les coffres')
                 : text('Import all', 'Tout importer'),
             onAction: review
                 ? () => update(() => confirming = true)
-                : () => Navigator.pop<TransferSelection>(ctx, (
-                    key: null,
-                    target: null,
-                  )),
-            secondary: keys.isEmpty || vaults.isEmpty || confirming
+                : importAll,
+            secondary: keys.isEmpty || vaults.isEmpty
                 ? null
                 : TextButton(
                     onPressed: () => update(() => picking = true),
@@ -163,26 +247,19 @@ Future<TransferSelection?> chooseTransfer(
                   text('Source vaults', 'Coffres source'),
                   value: names.isEmpty
                       ? text('Unspecified', 'Non précisés')
-                      : expanded || confirming || names.length <= 2
+                      : expanded || names.length <= 2
                       ? names.join(', ')
                       : '${names.length}',
-                  open: names.length <= 2 || confirming
+                  open: names.length <= 2
                       ? null
                       : () => update(() => expanded = !expanded),
                 ),
               ]),
-              if (shared)
+              if (!review && routes.isNotEmpty)
                 TransferNote(
                   text(
-                    'Members can access entries imported into matching shared vaults.',
-                    'Les membres des coffres partagés correspondants auront accès aux fiches importées.',
-                  ),
-                ),
-              if (names.isEmpty)
-                TransferNote(
-                  text(
-                    'Entries without a matching vault will be left out.',
-                    'Les fiches sans coffre correspondant seront ignorées.',
+                    'Entries without a source vault go to Personal.',
+                    'Les fiches sans coffre source vont dans Personnel.',
                   ),
                 ),
             ],

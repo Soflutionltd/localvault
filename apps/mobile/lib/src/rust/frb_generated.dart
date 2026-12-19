@@ -208,6 +208,7 @@ abstract class RustLibApi extends BaseApi {
   });
 
   Future<MobileCxfReport> crateApiVaultImportCredentialExchange({
+    required List<MobileTransferRoute> reviewedRoutes,
     required String jsonPayload,
     required String accountId,
   });
@@ -1619,6 +1620,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
   @override
   Future<MobileCxfReport> crateApiVaultImportCredentialExchange({
+    required List<MobileTransferRoute> reviewedRoutes,
     required String jsonPayload,
     required String accountId,
   }) {
@@ -1626,6 +1628,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_mobile_transfer_route(reviewedRoutes, serializer);
           sse_encode_String(jsonPayload, serializer);
           sse_encode_String(accountId, serializer);
           pdeCallFfi(
@@ -1640,7 +1643,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiVaultImportCredentialExchangeConstMeta,
-        argValues: [jsonPayload, accountId],
+        argValues: [reviewedRoutes, jsonPayload, accountId],
         apiImpl: this,
       ),
     );
@@ -1649,7 +1652,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiVaultImportCredentialExchangeConstMeta =>
       const TaskConstMeta(
         debugName: "import_credential_exchange",
-        argNames: ["jsonPayload", "accountId"],
+        argNames: ["reviewedRoutes", "jsonPayload", "accountId"],
       );
 
   @override
@@ -3839,6 +3842,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<MobileTransferRoute> dco_decode_list_mobile_transfer_route(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_mobile_transfer_route)
+        .toList();
+  }
+
+  @protected
   List<MobileVault> dco_decode_list_mobile_vault(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_mobile_vault).toList();
@@ -4049,8 +4060,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MobileCxfReport dco_decode_mobile_cxf_report(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 16)
+      throw Exception('unexpected arr length: expect 16 but see ${arr.length}');
     return MobileCxfReport(
       passwordsAdded: dco_decode_u_64(arr[0]),
       totpsAdded: dco_decode_u_64(arr[1]),
@@ -4061,6 +4072,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       passkeysImported: dco_decode_u_64(arr[6]),
       passkeysSkipped: dco_decode_u_64(arr[7]),
       totalItems: dco_decode_u_64(arr[8]),
+      deferredUnassigned: dco_decode_u_64(arr[9]),
+      deferredMissingVault: dco_decode_u_64(arr[10]),
+      deferredAmbiguousVault: dco_decode_u_64(arr[11]),
+      deferredReadOnly: dco_decode_u_64(arr[12]),
+      deferredUnsupported: dco_decode_u_64(arr[13]),
+      deferredInvalidTotp: dco_decode_u_64(arr[14]),
+      deferredUnmatchedLogin: dco_decode_u_64(arr[15]),
     );
   }
 
@@ -4428,15 +4446,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MobileTransferAction dco_decode_mobile_transfer_action(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return MobileTransferAction.values[raw as int];
+  }
+
+  @protected
   MobileTransferPreview dco_decode_mobile_transfer_preview(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return MobileTransferPreview(
-      passwordsCount: dco_decode_u_64(arr[0]),
-      totalItems: dco_decode_u_64(arr[1]),
-      collections: dco_decode_list_String(arr[2]),
+      routes: dco_decode_list_mobile_transfer_route(arr[0]),
+      passwordsCount: dco_decode_u_64(arr[1]),
+      totalItems: dco_decode_u_64(arr[2]),
+      collections: dco_decode_list_String(arr[3]),
+    );
+  }
+
+  @protected
+  MobileTransferRoute dco_decode_mobile_transfer_route(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return MobileTransferRoute(
+      source: dco_decode_opt_String(arr[0]),
+      entries: dco_decode_u_64(arr[1]),
+      action: dco_decode_mobile_transfer_action(arr[2]),
+      vaultId: dco_decode_opt_String(arr[3]),
     );
   }
 
@@ -4832,6 +4871,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<MobileTransferRoute> sse_decode_list_mobile_transfer_route(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <MobileTransferRoute>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_mobile_transfer_route(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<MobileVault> sse_decode_list_mobile_vault(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -5122,6 +5175,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_passkeysImported = sse_decode_u_64(deserializer);
     var var_passkeysSkipped = sse_decode_u_64(deserializer);
     var var_totalItems = sse_decode_u_64(deserializer);
+    var var_deferredUnassigned = sse_decode_u_64(deserializer);
+    var var_deferredMissingVault = sse_decode_u_64(deserializer);
+    var var_deferredAmbiguousVault = sse_decode_u_64(deserializer);
+    var var_deferredReadOnly = sse_decode_u_64(deserializer);
+    var var_deferredUnsupported = sse_decode_u_64(deserializer);
+    var var_deferredInvalidTotp = sse_decode_u_64(deserializer);
+    var var_deferredUnmatchedLogin = sse_decode_u_64(deserializer);
     return MobileCxfReport(
       passwordsAdded: var_passwordsAdded,
       totpsAdded: var_totpsAdded,
@@ -5132,6 +5192,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       passkeysImported: var_passkeysImported,
       passkeysSkipped: var_passkeysSkipped,
       totalItems: var_totalItems,
+      deferredUnassigned: var_deferredUnassigned,
+      deferredMissingVault: var_deferredMissingVault,
+      deferredAmbiguousVault: var_deferredAmbiguousVault,
+      deferredReadOnly: var_deferredReadOnly,
+      deferredUnsupported: var_deferredUnsupported,
+      deferredInvalidTotp: var_deferredInvalidTotp,
+      deferredUnmatchedLogin: var_deferredUnmatchedLogin,
     );
   }
 
@@ -5607,17 +5674,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  MobileTransferAction sse_decode_mobile_transfer_action(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return MobileTransferAction.values[inner];
+  }
+
+  @protected
   MobileTransferPreview sse_decode_mobile_transfer_preview(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_routes = sse_decode_list_mobile_transfer_route(deserializer);
     var var_passwordsCount = sse_decode_u_64(deserializer);
     var var_totalItems = sse_decode_u_64(deserializer);
     var var_collections = sse_decode_list_String(deserializer);
     return MobileTransferPreview(
+      routes: var_routes,
       passwordsCount: var_passwordsCount,
       totalItems: var_totalItems,
       collections: var_collections,
+    );
+  }
+
+  @protected
+  MobileTransferRoute sse_decode_mobile_transfer_route(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_source = sse_decode_opt_String(deserializer);
+    var var_entries = sse_decode_u_64(deserializer);
+    var var_action = sse_decode_mobile_transfer_action(deserializer);
+    var var_vaultId = sse_decode_opt_String(deserializer);
+    return MobileTransferRoute(
+      source: var_source,
+      entries: var_entries,
+      action: var_action,
+      vaultId: var_vaultId,
     );
   }
 
@@ -5996,6 +6091,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_mobile_transfer_route(
+    List<MobileTransferRoute> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_mobile_transfer_route(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_mobile_vault(
     List<MobileVault> self,
     SseSerializer serializer,
@@ -6214,6 +6321,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.passkeysImported, serializer);
     sse_encode_u_64(self.passkeysSkipped, serializer);
     sse_encode_u_64(self.totalItems, serializer);
+    sse_encode_u_64(self.deferredUnassigned, serializer);
+    sse_encode_u_64(self.deferredMissingVault, serializer);
+    sse_encode_u_64(self.deferredAmbiguousVault, serializer);
+    sse_encode_u_64(self.deferredReadOnly, serializer);
+    sse_encode_u_64(self.deferredUnsupported, serializer);
+    sse_encode_u_64(self.deferredInvalidTotp, serializer);
+    sse_encode_u_64(self.deferredUnmatchedLogin, serializer);
   }
 
   @protected
@@ -6524,14 +6638,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_mobile_transfer_action(
+    MobileTransferAction self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_mobile_transfer_preview(
     MobileTransferPreview self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_list_mobile_transfer_route(self.routes, serializer);
     sse_encode_u_64(self.passwordsCount, serializer);
     sse_encode_u_64(self.totalItems, serializer);
     sse_encode_list_String(self.collections, serializer);
+  }
+
+  @protected
+  void sse_encode_mobile_transfer_route(
+    MobileTransferRoute self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_String(self.source, serializer);
+    sse_encode_u_64(self.entries, serializer);
+    sse_encode_mobile_transfer_action(self.action, serializer);
+    sse_encode_opt_String(self.vaultId, serializer);
   }
 
   @protected

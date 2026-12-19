@@ -22,11 +22,18 @@ void main() {
       itemsCreated: BigInt.zero,
       itemsUpdated: BigInt.one,
       itemsDeferred: BigInt.two,
+      deferredUnassigned: BigInt.zero,
+      deferredMissingVault: BigInt.zero,
+      deferredAmbiguousVault: BigInt.one,
+      deferredReadOnly: BigInt.zero,
+      deferredUnsupported: BigInt.zero,
+      deferredInvalidTotp: BigInt.one,
+      deferredUnmatchedLogin: BigInt.zero,
       passkeysImported: BigInt.one,
       passkeysSkipped: BigInt.zero,
       totalItems: BigInt.from(3),
     );
     expect(credentialTransferSummary(report, french: true), contains('À vérifier : 2'));
-    expect(credentialTransferSummary(report, french: false), contains('To review 2'));
+    expect(credentialTransferSummary(report, french: false), contains('To review: 2'));
   });
 }

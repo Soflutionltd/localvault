@@ -1368,12 +1368,15 @@ fn wire__crate__api__vault__import_credential_exchange_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_reviewed_routes =
+                <Vec<crate::api::vault::MobileTransferRoute>>::sse_decode(&mut deserializer);
             let api_json_payload = <String>::sse_decode(&mut deserializer);
             let api_account_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::vault::import_credential_exchange(
+                        api_reviewed_routes,
                         api_json_payload,
                         api_account_id,
                     )?;
@@ -3784,6 +3787,20 @@ impl SseDecode for Vec<crate::api::vault::MobileSecurityAlert> {
     }
 }
 
+impl SseDecode for Vec<crate::api::vault::MobileTransferRoute> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::vault::MobileTransferRoute>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::vault::MobileVault> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4068,6 +4085,13 @@ impl SseDecode for crate::api::vault::MobileCxfReport {
         let mut var_passkeysImported = <u64>::sse_decode(deserializer);
         let mut var_passkeysSkipped = <u64>::sse_decode(deserializer);
         let mut var_totalItems = <u64>::sse_decode(deserializer);
+        let mut var_deferredUnassigned = <u64>::sse_decode(deserializer);
+        let mut var_deferredMissingVault = <u64>::sse_decode(deserializer);
+        let mut var_deferredAmbiguousVault = <u64>::sse_decode(deserializer);
+        let mut var_deferredReadOnly = <u64>::sse_decode(deserializer);
+        let mut var_deferredUnsupported = <u64>::sse_decode(deserializer);
+        let mut var_deferredInvalidTotp = <u64>::sse_decode(deserializer);
+        let mut var_deferredUnmatchedLogin = <u64>::sse_decode(deserializer);
         return crate::api::vault::MobileCxfReport {
             passwords_added: var_passwordsAdded,
             totps_added: var_totpsAdded,
@@ -4078,6 +4102,13 @@ impl SseDecode for crate::api::vault::MobileCxfReport {
             passkeys_imported: var_passkeysImported,
             passkeys_skipped: var_passkeysSkipped,
             total_items: var_totalItems,
+            deferred_unassigned: var_deferredUnassigned,
+            deferred_missing_vault: var_deferredMissingVault,
+            deferred_ambiguous_vault: var_deferredAmbiguousVault,
+            deferred_read_only: var_deferredReadOnly,
+            deferred_unsupported: var_deferredUnsupported,
+            deferred_invalid_totp: var_deferredInvalidTotp,
+            deferred_unmatched_login: var_deferredUnmatchedLogin,
         };
     }
 }
@@ -4557,16 +4588,50 @@ impl SseDecode for crate::api::vault::MobileTotpSetup {
     }
 }
 
+impl SseDecode for crate::api::vault::MobileTransferAction {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::vault::MobileTransferAction::Personal,
+            1 => crate::api::vault::MobileTransferAction::Existing,
+            2 => crate::api::vault::MobileTransferAction::Create,
+            3 => crate::api::vault::MobileTransferAction::Ambiguous,
+            4 => crate::api::vault::MobileTransferAction::Restricted,
+            _ => unreachable!("Invalid variant for MobileTransferAction: {}", inner),
+        };
+    }
+}
+
 impl SseDecode for crate::api::vault::MobileTransferPreview {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_routes =
+            <Vec<crate::api::vault::MobileTransferRoute>>::sse_decode(deserializer);
         let mut var_passwordsCount = <u64>::sse_decode(deserializer);
         let mut var_totalItems = <u64>::sse_decode(deserializer);
         let mut var_collections = <Vec<String>>::sse_decode(deserializer);
         return crate::api::vault::MobileTransferPreview {
+            routes: var_routes,
             passwords_count: var_passwordsCount,
             total_items: var_totalItems,
             collections: var_collections,
+        };
+    }
+}
+
+impl SseDecode for crate::api::vault::MobileTransferRoute {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_source = <Option<String>>::sse_decode(deserializer);
+        let mut var_entries = <u64>::sse_decode(deserializer);
+        let mut var_action = <crate::api::vault::MobileTransferAction>::sse_decode(deserializer);
+        let mut var_vaultId = <Option<String>>::sse_decode(deserializer);
+        return crate::api::vault::MobileTransferRoute {
+            source: var_source,
+            entries: var_entries,
+            action: var_action,
+            vault_id: var_vaultId,
         };
     }
 }
@@ -5224,6 +5289,13 @@ impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileCxfReport {
             self.passkeys_imported.into_into_dart().into_dart(),
             self.passkeys_skipped.into_into_dart().into_dart(),
             self.total_items.into_into_dart().into_dart(),
+            self.deferred_unassigned.into_into_dart().into_dart(),
+            self.deferred_missing_vault.into_into_dart().into_dart(),
+            self.deferred_ambiguous_vault.into_into_dart().into_dart(),
+            self.deferred_read_only.into_into_dart().into_dart(),
+            self.deferred_unsupported.into_into_dart().into_dart(),
+            self.deferred_invalid_totp.into_into_dart().into_dart(),
+            self.deferred_unmatched_login.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -5784,9 +5856,34 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileTotpSetup>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileTransferAction {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Personal => 0.into_dart(),
+            Self::Existing => 1.into_dart(),
+            Self::Create => 2.into_dart(),
+            Self::Ambiguous => 3.into_dart(),
+            Self::Restricted => 4.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::vault::MobileTransferAction
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileTransferAction>
+    for crate::api::vault::MobileTransferAction
+{
+    fn into_into_dart(self) -> crate::api::vault::MobileTransferAction {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileTransferPreview {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.routes.into_into_dart().into_dart(),
             self.passwords_count.into_into_dart().into_dart(),
             self.total_items.into_into_dart().into_dart(),
             self.collections.into_into_dart().into_dart(),
@@ -5802,6 +5899,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileTransferPreview>
     for crate::api::vault::MobileTransferPreview
 {
     fn into_into_dart(self) -> crate::api::vault::MobileTransferPreview {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileTransferRoute {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.source.into_into_dart().into_dart(),
+            self.entries.into_into_dart().into_dart(),
+            self.action.into_into_dart().into_dart(),
+            self.vault_id.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::vault::MobileTransferRoute
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileTransferRoute>
+    for crate::api::vault::MobileTransferRoute
+{
+    fn into_into_dart(self) -> crate::api::vault::MobileTransferRoute {
         self
     }
 }
@@ -6049,6 +6169,16 @@ impl SseEncode for Vec<crate::api::vault::MobileSecurityAlert> {
     }
 }
 
+impl SseEncode for Vec<crate::api::vault::MobileTransferRoute> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::vault::MobileTransferRoute>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::vault::MobileVault> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -6230,6 +6360,13 @@ impl SseEncode for crate::api::vault::MobileCxfReport {
         <u64>::sse_encode(self.passkeys_imported, serializer);
         <u64>::sse_encode(self.passkeys_skipped, serializer);
         <u64>::sse_encode(self.total_items, serializer);
+        <u64>::sse_encode(self.deferred_unassigned, serializer);
+        <u64>::sse_encode(self.deferred_missing_vault, serializer);
+        <u64>::sse_encode(self.deferred_ambiguous_vault, serializer);
+        <u64>::sse_encode(self.deferred_read_only, serializer);
+        <u64>::sse_encode(self.deferred_unsupported, serializer);
+        <u64>::sse_encode(self.deferred_invalid_totp, serializer);
+        <u64>::sse_encode(self.deferred_unmatched_login, serializer);
     }
 }
 
@@ -6510,12 +6647,42 @@ impl SseEncode for crate::api::vault::MobileTotpSetup {
     }
 }
 
+impl SseEncode for crate::api::vault::MobileTransferAction {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(
+            match self {
+                crate::api::vault::MobileTransferAction::Personal => 0,
+                crate::api::vault::MobileTransferAction::Existing => 1,
+                crate::api::vault::MobileTransferAction::Create => 2,
+                crate::api::vault::MobileTransferAction::Ambiguous => 3,
+                crate::api::vault::MobileTransferAction::Restricted => 4,
+                _ => {
+                    unimplemented!("");
+                }
+            },
+            serializer,
+        );
+    }
+}
+
 impl SseEncode for crate::api::vault::MobileTransferPreview {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::api::vault::MobileTransferRoute>>::sse_encode(self.routes, serializer);
         <u64>::sse_encode(self.passwords_count, serializer);
         <u64>::sse_encode(self.total_items, serializer);
         <Vec<String>>::sse_encode(self.collections, serializer);
+    }
+}
+
+impl SseEncode for crate::api::vault::MobileTransferRoute {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.source, serializer);
+        <u64>::sse_encode(self.entries, serializer);
+        <crate::api::vault::MobileTransferAction>::sse_encode(self.action, serializer);
+        <Option<String>>::sse_encode(self.vault_id, serializer);
     }
 }
 

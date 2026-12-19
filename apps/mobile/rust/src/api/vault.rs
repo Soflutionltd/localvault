@@ -323,8 +323,26 @@ pub struct MobilePasskey {
     pub created_at_unix: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MobileTransferAction {
+    Personal,
+    Existing,
+    Create,
+    Ambiguous,
+    Restricted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileTransferRoute {
+    pub source: Option<String>,
+    pub entries: u64,
+    pub action: MobileTransferAction,
+    pub vault_id: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct MobileTransferPreview {
+    pub routes: Vec<MobileTransferRoute>,
     pub passwords_count: u64,
     pub total_items: u64,
     pub collections: Vec<String>,
@@ -341,6 +359,13 @@ pub struct MobileCxfReport {
     pub passkeys_imported: u64,
     pub passkeys_skipped: u64,
     pub total_items: u64,
+    pub deferred_unassigned: u64,
+    pub deferred_missing_vault: u64,
+    pub deferred_ambiguous_vault: u64,
+    pub deferred_read_only: u64,
+    pub deferred_unsupported: u64,
+    pub deferred_invalid_totp: u64,
+    pub deferred_unmatched_login: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -1815,18 +1840,63 @@ pub fn import_1pux(
     })
 }
 
+fn transfer_routes(store: &Store, payload: &str) -> Result<Vec<MobileTransferRoute>, String> {
+    use vault_core::AppleVaultTarget::*;
+    store.preview_apple_destinations(payload).map_err(|err| err.to_string())?
+        .into_iter().map(|route| {
+            let (action, id) = match route.target {
+                Personal(id) => (MobileTransferAction::Personal, id),
+                Existing(id) => (MobileTransferAction::Existing, Some(id)),
+                Create => (MobileTransferAction::Create, None),
+                Ambiguous => (MobileTransferAction::Ambiguous, None),
+                ReadOnly => (MobileTransferAction::Restricted, None),
+                Missing | Unassigned => return Err("Incomplete transfer plan".into()),
+            };
+            Ok(MobileTransferRoute {
+                source: route.source,
+                entries: route.entries,
+                action,
+                vault_id: id.map(|id| id.to_string()),
+            })
+        }).collect()
+}
+
 pub fn preview_credential_exchange(json_payload: String) -> Result<MobileTransferPreview, String> {
     let payload = Zeroizing::new(json_payload);
     let preview = vault_core::preview_cxf_json(&payload).map_err(|_| "Invalid transfer".to_string())?;
+    let routes = with_store(|store, _| transfer_routes(store, &payload))?;
     Ok(MobileTransferPreview {
+        routes,
         passwords_count: preview.passwords_count,
         total_items: preview.total_items,
         collections: preview.collections,
     })
 }
 
+fn mobile_cxf_report(report: vault_core::CxfImportReport) -> MobileCxfReport {
+    MobileCxfReport {
+        passwords_added: report.passwords_added,
+        totps_added: report.totps_added,
+        exporter: report.exporter,
+        items_created: report.items_created,
+        items_updated: report.items_updated,
+        items_deferred: report.items_deferred,
+        passkeys_imported: report.passkeys_imported,
+        passkeys_skipped: report.passkeys_skipped,
+        total_items: report.total_items,
+        deferred_unassigned: report.deferrals.unassigned,
+        deferred_missing_vault: report.deferrals.missing_vault,
+        deferred_ambiguous_vault: report.deferrals.ambiguous_vault,
+        deferred_read_only: report.deferrals.read_only,
+        deferred_unsupported: report.deferrals.unsupported,
+        deferred_invalid_totp: report.deferrals.invalid_totp,
+        deferred_unmatched_login: report.deferrals.unmatched_login,
+    }
+}
+
 /// Keep the destination pinned while importing, even if a background unlock changes the active session.
 pub fn import_credential_exchange(
+    reviewed_routes: Vec<MobileTransferRoute>,
     json_payload: String,
     account_id: String,
 ) -> Result<MobileCxfReport, String> {
@@ -1849,22 +1919,16 @@ pub fn import_credential_exchange(
     if !device_ready(&store)? {
         return Err("DEVICE_PROOF_REQUIRED".into());
     }
+    // A sync between review and confirmation must never redirect entries into a new share.
+    if selection.vault.is_none() && transfer_routes(&store, &payload)? != reviewed_routes {
+        return Err("TRANSFER_DESTINATIONS_CHANGED".into());
+    }
     let report = store.import_apple_exchange(&payload, selection.vault).map_err(|err| err.to_string())?;
     drop(store);
     if report.items_created + report.items_updated > 0 {
         session.node.notify_local_change();
     }
-    Ok(MobileCxfReport {
-        passwords_added: report.passwords_added,
-        totps_added: report.totps_added,
-        exporter: report.exporter,
-        items_created: report.items_created,
-        items_updated: report.items_updated,
-        items_deferred: report.items_deferred,
-        passkeys_imported: report.passkeys_imported,
-        passkeys_skipped: report.passkeys_skipped,
-        total_items: report.total_items,
-    })
+    Ok(mobile_cxf_report(report))
 }
 
 pub fn import_cxf_json(
@@ -1882,17 +1946,7 @@ pub fn import_cxf_json(
         let report = store
             .import_cxf_json(&json_payload, target_vid)
             .map_err(|e| e.to_string())?;
-        Ok(MobileCxfReport {
-            passwords_added: report.passwords_added,
-            totps_added: report.totps_added,
-            items_deferred: report.items_deferred,
-            exporter: report.exporter,
-            items_created: report.items_created,
-            items_updated: report.items_updated,
-            passkeys_imported: report.passkeys_imported,
-            passkeys_skipped: report.passkeys_skipped,
-            total_items: report.total_items,
-        })
+        Ok(mobile_cxf_report(report))
     })
 }
 
@@ -1908,17 +1962,7 @@ pub fn import_cxf_file(
         let report = store
             .import_cxf_file(Path::new(&path), target_vid)
             .map_err(|e| e.to_string())?;
-        Ok(MobileCxfReport {
-            passwords_added: report.passwords_added,
-            totps_added: report.totps_added,
-            items_deferred: report.items_deferred,
-            exporter: report.exporter,
-            items_created: report.items_created,
-            items_updated: report.items_updated,
-            passkeys_imported: report.passkeys_imported,
-            passkeys_skipped: report.passkeys_skipped,
-            total_items: report.total_items,
-        })
+        Ok(mobile_cxf_report(report))
     })
 }
 
