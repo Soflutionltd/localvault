@@ -189,8 +189,7 @@ enum AutofillSharedStore {
         let pending = loadPendingPasskeys()
         guard !pending.isEmpty else { return nil }
         let items: [[String: Any]] = pending.map { pk in
-            let now = pk.createdAtUnix ?? Int64(Date().timeIntervalSince1970)
-            let cred: [String: Any] = [
+            var cred: [String: Any] = [
                 "type": "passkey",
                 "credentialId": pk.credentialId,
                 "rpId": pk.rpId,
@@ -199,13 +198,14 @@ enum AutofillSharedStore {
                 "userDisplayName": pk.userDisplayName,
                 "userHandle": pk.userHandleB64,
                 "key": pk.privateKeyPkcs8B64,
-                "creationAt": now,
                 "signCount": Int(pk.signCount),
             ]
+            if let created = pk.createdAtUnix, created > 0 {
+                cred["creationAt"] = created
+            }
             return [
                 "id": pk.credentialId,
                 "title": pk.title.isEmpty ? (pk.rpName.isEmpty ? pk.rpId : pk.rpName) : pk.title,
-                "creationAt": now,
                 "scope": ["urls": ["https://\(pk.rpId)"]],
                 "credentials": [cred],
             ]
