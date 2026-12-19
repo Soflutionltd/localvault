@@ -569,7 +569,9 @@ impl UnlockScreen {
             return self.use_password(Some("Touch ID indisponible sur ce Mac.".into()), window, cx);
         }
         self.touch_active = true;
-        self.phase = Phase::Locked { error: None };
+        if !self.engine.as_ref().is_some_and(Engine::agents_suspended) {
+            self.phase = Phase::Locked { error: None };
+        }
         cx.notify();
         let (sender, receiver) = async_channel::bounded::<TouchOutcome>(1);
         cx.spawn_in(window, async move |this, cx| {
@@ -622,6 +624,8 @@ impl UnlockScreen {
 
     #[cfg(target_os = "macos")]
     fn can_auto_touch(&self, cx: &App) -> bool {
+        // A suspended agent cannot request an unlock. The foreground owner
+        // can still authenticate here. Only session adoption resumes access.
         !self.touch_active
             && matches!(self.phase, Phase::Locked { .. })
             && !self.form_active()
@@ -629,7 +633,6 @@ impl UnlockScreen {
             && self.recovery.is_none()
             && self.password.read(cx).value().is_empty()
             && (self.entry.prompt == Prompt::Touch || matches!(self.target, Target::Demo(_)))
-            && !self.engine.as_ref().is_some_and(Engine::agents_suspended)
     }
 
     fn stop_touch(&mut self) {
@@ -822,7 +825,7 @@ impl UnlockScreen {
         if self.engine.as_ref().is_some_and(Engine::agents_suspended)
             && (!self.holds.is_empty() || matches!(self.phase, Phase::Open(_)))
         {
-            self.lock_saying(Some(tr("Locked after unusual AI agent activity. Unlock to resume.")), window, cx);
+            self.lock_saying(Some(tr("Agent read limit reached in five minutes. Unlock LocalVault to resume.")), window, cx);
             return;
         }
         if self.holds.is_empty() {
@@ -1659,6 +1662,43 @@ mod tests {
         cx.simulate_click(slot.center(), Modifiers::none());
         cx.run_until_parked();
         cx.update(|window, cx| assert!(screen.read(cx).password.focus_handle(cx).is_focused(window)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[gpui_kit::test]
+    fn suspended_agents_do_not_prevent_owner_touch_id(cx: &mut gpui_kit::TestAppContext) {
+        use super::{Engine, Target, UnlockScreen};
+        // Engine::start reads the user's settings. Run only in a fresh child home.
+        let dir = tempfile::tempdir().unwrap();
+        if std::env::var_os("LV_TEST_SUSPENDED_HOME").is_none() {
+            let home = dir.path();
+            let config = home.join(".localvault");
+            std::fs::create_dir(&config).unwrap();
+            std::fs::write(config.join("agent-suspended.json"), b"true").unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::suspended_agents_do_not_prevent_owner_touch_id"])
+                .env("HOME", home)
+                .env("LV_TEST_SUSPENDED_HOME", home)
+                .status().unwrap();
+            assert!(child.success());
+            assert!(config.join("agent-suspended.json").exists());
+            assert!(config.join("host.key").exists());
+            return;
+        }
+        assert_eq!(std::env::var_os("HOME"), std::env::var_os("LV_TEST_SUSPENDED_HOME"));
+        cx.update(gpui_kit::component::init);
+        let target = Target::Demo(dir.path().join("vault.db"));
+        let (screen, cx) = cx.add_window_view(move |window, cx| UnlockScreen::new(target, window, cx));
+        let engine = Engine::start("0.0.0-test").unwrap();
+        screen.update_in(cx, |s, window, cx| {
+            s.engine = Some(engine.clone());
+            s.lock_saying(Some("Agent read limit"), window, cx);
+            assert!(s.can_auto_touch(cx));
+            assert!(s.pending_touch.is_some());
+            s.stop_touch();
+        });
+        engine.wait_closed();
+        assert!(engine.agents_suspended());
     }
 
     #[cfg(target_os = "macos")]
