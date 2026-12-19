@@ -34,6 +34,8 @@ pub struct OnePuxVaultPreview {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnePuxPreview {
+    #[serde(default)]
+    pub passwords_count: u64,
     pub account_name: String,
     pub vaults: Vec<OnePuxVaultPreview>,
     pub total_items: u64,
@@ -50,6 +52,8 @@ pub struct OnePuxPreview {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OnePuxImportReport {
+    #[serde(default)]
+    pub passwords_added: u64,
     #[serde(default)]
     pub account_name: String,
     pub imported: u64,
@@ -224,6 +228,7 @@ pub(crate) fn parse_1pux_bytes(bytes: &[u8]) -> Result<Parsed1Pux> {
 
 fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
     let mut vaults = Vec::with_capacity(parsed.vaults.len());
+    let mut passwords_count = 0u64;
     let mut total_items = 0u64;
     let mut total_archived = 0u64;
     let mut passkeys_count = 0u64;
@@ -231,6 +236,7 @@ fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
     for vault in &parsed.vaults {
         let archived_count = vault.items.iter().filter(|item| item.archived).count() as u64;
         let active_count = (vault.items.len() as u64).saturating_sub(archived_count);
+        passwords_count += vault.items.iter().filter(|item| !item.draft.password.is_empty()).count() as u64;
         total_items += vault.items.len() as u64;
         total_archived += archived_count;
         // Watchtower exclusions are preferences, not evidence that a key exists.
@@ -250,6 +256,7 @@ fn build_preview(parsed: &Parsed1Pux) -> OnePuxPreview {
         });
     }
     OnePuxPreview {
+        passwords_count,
         account_name: parsed.account_name.clone(),
         vaults,
         total_items,

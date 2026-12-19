@@ -17,6 +17,8 @@ void main() {
   test('transfer reports outstanding items in both languages', () {
     final report = MobileCxfReport(
       exporter: 'Example',
+      passwordsAdded: BigInt.zero,
+      totpsAdded: BigInt.zero,
       itemsCreated: BigInt.zero,
       itemsUpdated: BigInt.one,
       itemsDeferred: BigInt.two,

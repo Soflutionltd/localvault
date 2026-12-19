@@ -233,6 +233,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileTotpSetup dco_decode_mobile_totp_setup(dynamic raw);
 
   @protected
+  MobileTransferPreview dco_decode_mobile_transfer_preview(dynamic raw);
+
+  @protected
   MobileVault dco_decode_mobile_vault(dynamic raw);
 
   @protected
@@ -535,6 +538,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileTotpSetup sse_decode_mobile_totp_setup(SseDeserializer deserializer);
+
+  @protected
+  MobileTransferPreview sse_decode_mobile_transfer_preview(
+    SseDeserializer deserializer,
+  );
 
   @protected
   MobileVault sse_decode_mobile_vault(SseDeserializer deserializer);
@@ -913,6 +921,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mobile_totp_setup(
     MobileTotpSetup self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_transfer_preview(
+    MobileTransferPreview self,
     SseSerializer serializer,
   );
 

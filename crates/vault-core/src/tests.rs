@@ -1350,6 +1350,18 @@ fn device_transfer_defers_archived_ambiguous_and_unknown_destinations() {
 }
 
 #[test]
+fn device_transfer_defers_invalid_authenticators() {
+    let (_dir, mut store) = fresh("invalid-otp.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let mut incoming = device_transfer("Personal");
+    incoming["accounts"][0]["items"][0]["credentials"][1] =
+        serde_json::json!({"type":"totp","secret":"otpauth://totp/demo?secret=!!!"});
+    let report = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!((report.items_deferred, report.totps_added), (1, 0));
+    assert!(store.list_items(primary).unwrap().is_empty());
+}
+
+#[test]
 fn device_transfer_preserves_password_bytes_and_avoids_linked_copies() {
     let (_dir, mut store) = fresh("transfer-link.db");
     let primary = store.ensure_personal_vault().unwrap();
@@ -1363,10 +1375,14 @@ fn device_transfer_preserves_password_bytes_and_avoids_linked_copies() {
     credentials.push(repeated);
     let report = store.import_credential_exchange(&incoming.to_string()).unwrap();
     assert_eq!(report.passkeys_imported, 1);
+    assert_eq!(crate::preview_cxf_json(&incoming.to_string()).unwrap().passwords_count, 1);
+    assert_eq!((report.passwords_added, report.totps_added), (1, 1));
     let saved = store.list_items(primary).unwrap().remove(0);
     assert_eq!(saved.password.as_str(), "  keep spaces  ");
     incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap().remove(2);
-    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_updated, 0);
+    let repeated_report = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!(repeated_report.items_updated, 0);
+    assert_eq!((repeated_report.passwords_added, repeated_report.totps_added), (0, 0));
     store.link_item_to_vaults(saved.id, &[other]).unwrap();
     assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_deferred, 1);
 }
@@ -2055,6 +2071,7 @@ fn import_1pux_deduplicates_and_backfills_missing_fields_without_merging_distinc
         .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
         .unwrap();
     assert_eq!(rep.imported, 1);
+    assert_eq!(rep.passwords_added, 2);
     assert_eq!(rep.items_updated, 1);
     assert_eq!(rep.items_skipped, 1);
 
@@ -2076,6 +2093,7 @@ fn import_1pux_deduplicates_and_backfills_missing_fields_without_merging_distinc
         .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
         .unwrap();
     assert_eq!(rep2.imported, 0);
+    assert_eq!(rep2.passwords_added, 0);
     assert_eq!(rep2.items_updated, 0);
     assert_eq!(rep2.items_skipped, 3);
     assert_eq!(store.list_items(personal_id).unwrap().len(), 3);

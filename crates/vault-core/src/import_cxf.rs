@@ -65,6 +65,8 @@ fn read_cxf_or_zip_file(path: &Path) -> Result<String> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfPreview {
+    #[serde(default)]
+    pub passwords_count: u64,
     pub exporter: String,
     pub total_items: u64,
     pub passkeys_count: u64,
@@ -73,6 +75,10 @@ pub struct CxfPreview {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfImportReport {
+    #[serde(default)]
+    pub passwords_added: u64,
+    #[serde(default)]
+    pub totps_added: u64,
     pub exporter: String,
     pub items_created: u64,
     pub items_updated: u64,
@@ -115,6 +121,7 @@ pub fn preview_cxf_json(json_str: &str) -> Result<CxfPreview> {
         .map(|entry| entry.draft.passkeys.len() as u64)
         .sum();
     Ok(CxfPreview {
+        passwords_count: parsed.items.iter().filter(|entry| !entry.draft.password.is_empty()).count() as u64,
         exporter: parsed.exporter,
         total_items: parsed.items.len() as u64,
         passkeys_count,

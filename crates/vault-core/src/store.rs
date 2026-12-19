@@ -4047,6 +4047,7 @@ impl Store {
     ) -> Result<OnePuxImportReport> {
         let mut items_ambiguous = 0u64;
         let mut items_conflicting = 0u64;
+        let mut passwords_added = 0u64;
         let mut imported = 0u64;
         let mut items_updated = 0u64;
         let mut items_skipped = 0u64;
@@ -4093,8 +4094,10 @@ impl Store {
                             items_skipped += 1;
                             continue;
                         }
+                        let lacked_password = current.password.is_empty();
                         let (updated_item, changed, added_atts, added_pks) =
                             self.merge_missing_1pux_fields(current, entry.draft)?;
+                        passwords_added += u64::from(lacked_password && !updated_item.password.is_empty());
                         all_existing[match_idx] = updated_item;
                         if changed {
                             items_updated += 1;
@@ -4110,6 +4113,7 @@ impl Store {
             }
 
             return Ok(OnePuxImportReport {
+                passwords_added,
                 account_name: parsed.account_name,
                 imported,
                 items_updated,
@@ -4165,8 +4169,10 @@ impl Store {
                         items_skipped += 1;
                         continue;
                     }
+                    let lacked_password = current.password.is_empty();
                     let (updated_item, changed, added_atts, added_pks) =
                         self.merge_missing_1pux_fields(current, entry.draft)?;
+                    passwords_added += u64::from(lacked_password && !updated_item.password.is_empty());
                     existing_in_vault[match_idx] = updated_item;
                     if changed {
                         items_updated += 1;
@@ -4185,6 +4191,7 @@ impl Store {
                     self.with_origin(ItemOrigin::Import, |store| store.archive_item(item.id, true))?;
                     archived += 1;
                 }
+                passwords_added += u64::from(!item.password.is_empty());
                 existing_in_vault.push(item);
                 imported += 1;
                 attachments_imported += att_count;
@@ -4193,6 +4200,7 @@ impl Store {
         }
 
         Ok(OnePuxImportReport {
+            passwords_added,
             account_name: parsed.account_name,
             imported,
             items_updated,
@@ -4418,6 +4426,8 @@ impl Store {
             all_existing.retain(|item| writable_vaults.contains(&item.vault_id)
                 && target_vault_id.is_none_or(|id| id == item.vault_id));
         }
+        let mut passwords_added = 0u64;
+        let mut totps_added = 0u64;
         let mut items_created = 0u64;
         let mut items_updated = 0u64;
         let mut items_deferred = 0u64;
@@ -4427,6 +4437,11 @@ impl Store {
 
         for entry in parsed.items {
             let mut draft = entry.draft;
+            // Keep an invalid authenticator out of the vault and leave the entry for review.
+            if draft.totp_uri.as_ref().is_some_and(|uri| crate::totp::totp_now(uri).is_err()) {
+                items_deferred += 1;
+                continue;
+            }
             passkeys_skipped += unique_keys(&mut draft)?;
             let name = entry.collection_name.as_deref().unwrap_or("").trim();
             let lower = name.to_lowercase();
@@ -4501,10 +4516,12 @@ impl Store {
                 }
                 if existing.password.is_empty() && !draft.password.is_empty() {
                     existing.password = draft.password;
+                    passwords_added += 1;
                     changed = true;
                 }
                 if existing.totp_uri.is_none() && draft.totp_uri.is_some() {
                     existing.totp_uri = draft.totp_uri;
+                    totps_added += 1;
                     changed = true;
                 }
                 if existing.urls.is_empty() && !draft.urls.is_empty() {
@@ -4535,6 +4552,8 @@ impl Store {
             } else {
                 let pk_count = draft.passkeys.len() as u64;
                 let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(resolved_vault_id, draft))?;
+                passwords_added += u64::from(!saved.password.is_empty());
+                totps_added += u64::from(saved.totp_uri.is_some());
                 all_existing.push(saved);
                 items_created += 1;
                 passkeys_imported += pk_count;
@@ -4542,6 +4561,8 @@ impl Store {
         }
 
         Ok(CxfImportReport {
+            passwords_added,
+            totps_added,
             exporter: parsed.exporter,
             items_created,
             items_updated,

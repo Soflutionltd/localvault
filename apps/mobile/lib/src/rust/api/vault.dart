@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 // These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `issue_mobile_pairing`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_store_mut`, `with_store`, `with_verified_autofill_stores`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`, `PendingLinkedTotp`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
 /// Names this phone, before any vault opens: the account's two-factor code is asked once on each
@@ -252,6 +252,12 @@ Future<Mobile1PuxReport> import1Pux({
   path: path,
   preserveVaults: preserveVaults,
   targetVaultId: targetVaultId,
+);
+
+Future<MobileTransferPreview> previewCredentialExchange({
+  required String jsonPayload,
+}) => RustLib.instance.api.crateApiVaultPreviewCredentialExchange(
+  jsonPayload: jsonPayload,
 );
 
 /// Keep the destination pinned while importing, even if a background unlock changes the active session.
@@ -582,6 +588,7 @@ class DeviceLinkPreview {
 }
 
 class Mobile1PuxPreview {
+  final BigInt passwordsCount;
   final String accountName;
   final List<Mobile1PuxVaultPreview> vaults;
   final BigInt totalItems;
@@ -590,6 +597,7 @@ class Mobile1PuxPreview {
   final List<String> attachmentsSkipped;
 
   const Mobile1PuxPreview({
+    required this.passwordsCount,
     required this.accountName,
     required this.vaults,
     required this.totalItems,
@@ -600,6 +608,7 @@ class Mobile1PuxPreview {
 
   @override
   int get hashCode =>
+      passwordsCount.hashCode ^
       accountName.hashCode ^
       vaults.hashCode ^
       totalItems.hashCode ^
@@ -612,6 +621,7 @@ class Mobile1PuxPreview {
       identical(this, other) ||
       other is Mobile1PuxPreview &&
           runtimeType == other.runtimeType &&
+          passwordsCount == other.passwordsCount &&
           accountName == other.accountName &&
           vaults == other.vaults &&
           totalItems == other.totalItems &&
@@ -621,6 +631,11 @@ class Mobile1PuxPreview {
 }
 
 class Mobile1PuxReport {
+  final BigInt passwordsAdded;
+  final BigInt itemsUpdated;
+  final BigInt itemsAmbiguous;
+  final BigInt itemsConflicting;
+  final BigInt itemsSkipped;
   final BigInt imported;
   final BigInt archived;
   final List<String> vaultsCreated;
@@ -628,6 +643,11 @@ class Mobile1PuxReport {
   final List<String> attachmentsSkipped;
 
   const Mobile1PuxReport({
+    required this.passwordsAdded,
+    required this.itemsUpdated,
+    required this.itemsAmbiguous,
+    required this.itemsConflicting,
+    required this.itemsSkipped,
     required this.imported,
     required this.archived,
     required this.vaultsCreated,
@@ -637,6 +657,11 @@ class Mobile1PuxReport {
 
   @override
   int get hashCode =>
+      passwordsAdded.hashCode ^
+      itemsUpdated.hashCode ^
+      itemsAmbiguous.hashCode ^
+      itemsConflicting.hashCode ^
+      itemsSkipped.hashCode ^
       imported.hashCode ^
       archived.hashCode ^
       vaultsCreated.hashCode ^
@@ -648,6 +673,11 @@ class Mobile1PuxReport {
       identical(this, other) ||
       other is Mobile1PuxReport &&
           runtimeType == other.runtimeType &&
+          passwordsAdded == other.passwordsAdded &&
+          itemsUpdated == other.itemsUpdated &&
+          itemsAmbiguous == other.itemsAmbiguous &&
+          itemsConflicting == other.itemsConflicting &&
+          itemsSkipped == other.itemsSkipped &&
           imported == other.imported &&
           archived == other.archived &&
           vaultsCreated == other.vaultsCreated &&
@@ -1008,6 +1038,8 @@ class MobileCxfExport {
 }
 
 class MobileCxfReport {
+  final BigInt passwordsAdded;
+  final BigInt totpsAdded;
   final BigInt itemsDeferred;
   final String exporter;
   final BigInt itemsCreated;
@@ -1017,6 +1049,8 @@ class MobileCxfReport {
   final BigInt totalItems;
 
   const MobileCxfReport({
+    required this.passwordsAdded,
+    required this.totpsAdded,
     required this.itemsDeferred,
     required this.exporter,
     required this.itemsCreated,
@@ -1028,6 +1062,8 @@ class MobileCxfReport {
 
   @override
   int get hashCode =>
+      passwordsAdded.hashCode ^
+      totpsAdded.hashCode ^
       itemsDeferred.hashCode ^
       exporter.hashCode ^
       itemsCreated.hashCode ^
@@ -1041,6 +1077,8 @@ class MobileCxfReport {
       identical(this, other) ||
       other is MobileCxfReport &&
           runtimeType == other.runtimeType &&
+          passwordsAdded == other.passwordsAdded &&
+          totpsAdded == other.totpsAdded &&
           itemsDeferred == other.itemsDeferred &&
           exporter == other.exporter &&
           itemsCreated == other.itemsCreated &&
@@ -1958,6 +1996,31 @@ class MobileTotpSetup {
           runtimeType == other.runtimeType &&
           secret == other.secret &&
           otpauthUri == other.otpauthUri;
+}
+
+class MobileTransferPreview {
+  final BigInt passwordsCount;
+  final BigInt totalItems;
+  final List<String> collections;
+
+  const MobileTransferPreview({
+    required this.passwordsCount,
+    required this.totalItems,
+    required this.collections,
+  });
+
+  @override
+  int get hashCode =>
+      passwordsCount.hashCode ^ totalItems.hashCode ^ collections.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileTransferPreview &&
+          runtimeType == other.runtimeType &&
+          passwordsCount == other.passwordsCount &&
+          totalItems == other.totalItems &&
+          collections == other.collections;
 }
 
 class MobileVault {

@@ -324,7 +324,16 @@ pub struct MobilePasskey {
 }
 
 #[derive(Debug, Clone)]
+pub struct MobileTransferPreview {
+    pub passwords_count: u64,
+    pub total_items: u64,
+    pub collections: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
 pub struct MobileCxfReport {
+    pub passwords_added: u64,
+    pub totps_added: u64,
     pub items_deferred: u64,
     pub exporter: String,
     pub items_created: u64,
@@ -494,6 +503,7 @@ pub struct Mobile1PuxVaultPreview {
 
 #[derive(Debug, Clone)]
 pub struct Mobile1PuxPreview {
+    pub passwords_count: u64,
     pub account_name: String,
     pub vaults: Vec<Mobile1PuxVaultPreview>,
     pub total_items: u64,
@@ -504,6 +514,11 @@ pub struct Mobile1PuxPreview {
 
 #[derive(Debug, Clone)]
 pub struct Mobile1PuxReport {
+    pub passwords_added: u64,
+    pub items_updated: u64,
+    pub items_ambiguous: u64,
+    pub items_conflicting: u64,
+    pub items_skipped: u64,
     pub imported: u64,
     pub archived: u64,
     pub vaults_created: Vec<String>,
@@ -1751,6 +1766,7 @@ pub fn preview_1pux(path: String) -> Result<Mobile1PuxPreview, String> {
     }
     let preview = preview_1password_1pux_file(Path::new(&path)).map_err(|e| e.to_string())?;
     Ok(Mobile1PuxPreview {
+        passwords_count: preview.passwords_count,
         account_name: preview.account_name,
         vaults: preview
             .vaults
@@ -1785,12 +1801,27 @@ pub fn import_1pux(
             .import_1password_1pux_file(Path::new(&path), mode)
             .map_err(|e| e.to_string())?;
         Ok(Mobile1PuxReport {
+            passwords_added: report.passwords_added,
+            items_updated: report.items_updated,
+            items_ambiguous: report.items_ambiguous,
+            items_conflicting: report.items_conflicting,
+            items_skipped: report.items_skipped,
             imported: report.imported,
             archived: report.archived,
             vaults_created: report.vaults_created,
             skipped_trashed: report.skipped_trashed,
             attachments_skipped: report.attachments_skipped,
         })
+    })
+}
+
+pub fn preview_credential_exchange(json_payload: String) -> Result<MobileTransferPreview, String> {
+    let payload = Zeroizing::new(json_payload);
+    let preview = vault_core::preview_cxf_json(&payload).map_err(|_| "Invalid transfer".to_string())?;
+    Ok(MobileTransferPreview {
+        passwords_count: preview.passwords_count,
+        total_items: preview.total_items,
+        collections: preview.collections,
     })
 }
 
@@ -1824,6 +1855,8 @@ pub fn import_credential_exchange(
         session.node.notify_local_change();
     }
     Ok(MobileCxfReport {
+        passwords_added: report.passwords_added,
+        totps_added: report.totps_added,
         exporter: report.exporter,
         items_created: report.items_created,
         items_updated: report.items_updated,
@@ -1850,6 +1883,8 @@ pub fn import_cxf_json(
             .import_cxf_json(&json_payload, target_vid)
             .map_err(|e| e.to_string())?;
         Ok(MobileCxfReport {
+            passwords_added: report.passwords_added,
+            totps_added: report.totps_added,
             items_deferred: report.items_deferred,
             exporter: report.exporter,
             items_created: report.items_created,
@@ -1874,6 +1909,8 @@ pub fn import_cxf_file(
             .import_cxf_file(Path::new(&path), target_vid)
             .map_err(|e| e.to_string())?;
         Ok(MobileCxfReport {
+            passwords_added: report.passwords_added,
+            totps_added: report.totps_added,
             items_deferred: report.items_deferred,
             exporter: report.exporter,
             items_created: report.items_created,

@@ -44,6 +44,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  DeviceLinkPreview dco_decode_device_link_preview(dynamic raw);
+
+  @protected
   int dco_decode_i_32(dynamic raw);
 
   @protected
@@ -232,6 +235,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileTotpSetup dco_decode_mobile_totp_setup(dynamic raw);
 
   @protected
+  MobileTransferPreview dco_decode_mobile_transfer_preview(dynamic raw);
+
+  @protected
   MobileVault dco_decode_mobile_vault(dynamic raw);
 
   @protected
@@ -285,6 +291,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  DeviceLinkPreview sse_decode_device_link_preview(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_i_32(SseDeserializer deserializer);
@@ -531,6 +542,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MobileTotpSetup sse_decode_mobile_totp_setup(SseDeserializer deserializer);
 
   @protected
+  MobileTransferPreview sse_decode_mobile_transfer_preview(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   MobileVault sse_decode_mobile_vault(SseDeserializer deserializer);
 
   @protected
@@ -591,6 +607,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_device_link_preview(
+    DeviceLinkPreview self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
@@ -901,6 +923,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mobile_totp_setup(
     MobileTotpSetup self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_transfer_preview(
+    MobileTransferPreview self,
     SseSerializer serializer,
   );
 
