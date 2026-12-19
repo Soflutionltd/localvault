@@ -9,6 +9,15 @@ import 'package:mobile/utils/password_tools.dart';
 import 'package:mobile/utils/recovery_codes.dart';
 import 'package:mobile/widgets/password_generator_sheet.dart';
 
+// The editor exposes only the first website. Keep every other saved address.
+List<String> editedItemUrls(String first, List<String> existing) {
+  final primary = first.trim();
+  return [
+    if (primary.isNotEmpty) primary,
+    ...existing.skip(1).where((url) => url != primary),
+  ];
+}
+
 class ItemEditorScreen extends StatefulWidget {
   final List<MobileVault> vaults;
   final String initialVaultId;
@@ -367,7 +376,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
           .map((t) => t.trim())
           .where((t) => t.isNotEmpty)
           .toList();
-      final urls = _urlCtrl.text.trim().isEmpty ? <String>[] : <String>[_urlCtrl.text.trim()];
+      final urls = editedItemUrls(_urlCtrl.text, widget.existing?.urls ?? const []);
       final customFields = _fields
           .where((f) => _kind != 'card' || !isCardBillingSection(f.section) || f.valueCtrl.text.trim().isNotEmpty)
           .map(

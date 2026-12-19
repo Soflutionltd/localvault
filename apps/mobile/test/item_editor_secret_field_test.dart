@@ -4,6 +4,14 @@ import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 
 void main() {
+  test('editing a field preserves secondary websites', () {
+    const sites = ['https://example.org', 'https://login.example.org', 'https://example.org/account'];
+    expect(editedItemUrls(sites.first, sites), sites);
+    expect(editedItemUrls('', sites), sites.skip(1));
+    expect(editedItemUrls(sites[1], sites), sites.skip(1));
+    expect(editedItemUrls(' https://example.net ', sites), ['https://example.net', ...sites.skip(1)]);
+  });
+
   test('a wallet with a missing field still uses wallet credentials', () {
     final wallet = kItemTemplates.firstWhere((template) => template.id == 'crypto_wallet');
     expect(isBankAccount(wallet.kind, wallet.defaultFields.skip(1).map((field) => field.name)), isFalse);
