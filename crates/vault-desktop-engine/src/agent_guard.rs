@@ -178,6 +178,18 @@ mod tests {
         assert!(window.observe(later, ids[8], 10, false));
     }
     #[test]
+    fn alert_only_at_one_hundred_keeps_the_account_available() {
+        let guard = Guard::default();
+        for index in 1..=125 {
+            let item = Uuid::new_v4();
+            assert_eq!(guard.observe("account", item, 100, false).unwrap(), index == 100);
+            assert_eq!(guard.take_alert(), index == 100);
+            assert!(!guard.observe("account", item, 100, false).unwrap());
+            assert!(!guard.suspended.load(Ordering::Acquire));
+        }
+    }
+
+    #[test]
     fn simultaneous_reads_cannot_bypass_lock_or_restart() {
         let path = std::env::temp_dir().join(format!("lv-guard-{}.json", Uuid::new_v4()));
         let guard = Guard::persistent(path.clone());

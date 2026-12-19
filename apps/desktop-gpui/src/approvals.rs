@@ -226,7 +226,7 @@ impl UnlockScreen {
                 if reply.as_ref().is_ok_and(|v| v["agent_alert"] == true)
                     && let Phase::Open(screen) = &this.phase
                 {
-                    screen.update(cx, |screen, cx| screen.say(tr("Unusual AI agent activity. Check Settings → Security."), cx));
+                    screen.update(cx, |screen, cx| screen.say(tr("Agent read threshold reached. See Settings → Security."), cx));
                 }
                 let key = reply.ok().and_then(|v| v["public_key"].as_str().map(str::to_owned));
                 if this.approvals.client != key {

@@ -284,7 +284,7 @@ All activity	Toute l’activité	Toda la actividad	Tutte le attività	Alle Aktiv
 App	Application	Aplicación	App	App	Aplicação
 AI agents	Agents IA	Agentes de IA	Agenti IA	KI-Agenten	Agentes de IA
 Alerts	Alertes	Alertas	Avvisi	Warnungen	Alertas
-Unusual AI agent activity	Activité inhabituelle des agents IA	Actividad inusual de agentes de IA	Attività insolita degli agenti IA	Ungewöhnliche KI-Agentenaktivität	Atividade incomum de agentes de IA
+Agent read threshold reached	Seuil de lecture des agents atteint	Se alcanzó el umbral de lectura de los agentes	Soglia di lettura degli agenti raggiunta	Leseschwelle für Agenten erreicht	Limite de leitura dos agentes atingido
 Two-factor code read	Code 2FA lu	Código 2FA leído	Codice 2FA letto	2FA-Code gelesen	Código 2FA lido
 Attachment read	Pièce jointe lue	Adjunto leído	Allegato letto	Anhang gelesen	Anexo lido
 Field read	Champ lu	Campo leído	Campo letto	Feld gelesen	Campo lido
@@ -312,7 +312,7 @@ All vaults	Tous les coffres	Todas las cajas	Tutte le casseforti	Alle Tresore	Tod
 No activity	Aucune activité	Sin actividad	Nessuna attività	Keine Aktivitäten	Sem atividade
 Show more	Afficher plus	Mostrar más	Mostra altro	Mehr anzeigen	Mostrar mais
 Last use on this device	Dernière utilisation sur cet appareil	Último uso en este dispositivo	Ultimo utilizzo su questo dispositivo	Letzte Nutzung auf diesem Gerät	Última utilização neste dispositivo
-Unusual AI agent activity. Check Settings → Security.	Activité inhabituelle des agents IA. Consultez Réglages → Sécurité.	Actividad inusual de agentes de IA. Consulta Ajustes → Seguridad.	Attività insolita degli agenti IA. Controlla Impostazioni → Sicurezza.	Ungewöhnliche KI-Agentenaktivität. Siehe Einstellungen → Sicherheit.	Atividade incomum de agentes de IA. Consulte Definições → Segurança.
+Agent read threshold reached. See Settings → Security.	Seuil de lecture des agents atteint. Voir Réglages → Sécurité.	Se alcanzó el umbral de lectura de los agentes. Consulta Ajustes → Seguridad.	Soglia di lettura degli agenti raggiunta. Vedi Impostazioni → Sicurezza.	Leseschwelle für Agenten erreicht. Siehe Einstellungen → Sicherheit.	Limite de leitura dos agentes atingido. Consulte Definições → Segurança.
 AI agent alerts	Alertes des agents IA	Alertas de agentes de IA	Avvisi degli agenti IA	Warnungen zu KI-Agenten	Alertas de agentes de IA
 Distinct items read in five minutes per account	Fiches différentes lues en cinq minutes par compte	Elementos distintos leídos en cinco minutos por cuenta	Elementi diversi letti in cinque minuti per account	Verschiedene Einträge in fünf Minuten pro Konto	Itens diferentes lidos em cinco minutos por conta
 Lock automatically at the threshold	Verrouiller automatiquement au seuil choisi	Bloquear al alcanzar el umbral	Blocca automaticamente alla soglia	Beim Grenzwert automatisch sperren	Bloquear automaticamente ao atingir o limite

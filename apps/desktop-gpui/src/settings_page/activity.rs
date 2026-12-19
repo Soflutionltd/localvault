@@ -36,7 +36,7 @@ fn source(kind: &str) -> usize {
 pub(crate) fn action(event: &ActivityEvent) -> String {
     let label = match event.kind.as_str() {
         "agent_alert" if event.detail == "locked" => "Automatic lock following AI agent activity",
-        "agent_alert" => "Unusual AI agent activity",
+        "agent_alert" => "Agent read threshold reached",
         "agent" => match event.detail.as_str() {
             detail if detail.starts_with("two-factor") => "Two-factor code read",
             "password read by an agent" => "Password read",
@@ -221,7 +221,7 @@ impl SettingsPage {
                 "Last unlock on this device",
                 &["unlock", "unlock_success"][..],
             ),
-            ("Unusual AI agent activity", &["agent_alert"][..]),
+            ("Agent read threshold reached", &["agent_alert"][..]),
         ] {
             if let Some((_, name, _, event)) = log
                 .rows
