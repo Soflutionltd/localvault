@@ -1030,6 +1030,11 @@ function isForeignFrame(rulesText = "") {
     }, 0);
   }, true);
 
+  function isPasswordInput(target, kind) {
+    return kind === "password" || kind === "new-password" ||
+      target.type === "password" || target.dataset.lvWasPassword === "1";
+  }
+
   function openSuggestionsForField(target, options = {}) {
     if (pageExcluded || !prefs.desktopIntegration) return;
     const { detailedKind, group: detectedGroup, controls } = options.paymentAnchor
@@ -1046,14 +1051,12 @@ function isForeignFrame(rulesText = "") {
     const quickFillIfSingle = Boolean(options.quickFillIfSingle);
     const forceOpen = Boolean(options.forceOpen);
     const userAsked = Boolean(options.userAsked);
-    // Sites can refocus either field after rendering the filled pair. Only the
-    // badge should reopen suggestions until the field is edited or cleared.
-    if (group === "login" && autofilledLoginFields.has(target)) {
-      if (!target.value) autofilledLoginFields.delete(target);
-      else if (!userAsked) {
-        closePopup();
-        return;
-      }
+    // Refocus (including a site's reveal button) must not undo manual entry.
+    if (group === "login" && !target.value) autofilledLoginFields.delete(target);
+    if (group === "login" && !userAsked && target.value &&
+        (autofilledLoginFields.has(target) || isPasswordInput(target, detailedKind))) {
+      closePopup();
+      return;
     }
     if (group === "totp" && !userAsked && controls.some(control =>
       control.value && ["totp", "totp-digit"].includes(detect.classifyDetailedField(control)))) {
@@ -6046,27 +6049,29 @@ function isForeignFrame(rulesText = "") {
       if (foreign || pageExcluded || !prefs.desktopIntegration) return;
       const target = event.composedPath()[0] || event.target;
       if (!(target instanceof HTMLInputElement) || event.target === popupHost || event.target === quickHost) return;
-      // A typed or pasted code takes precedence over any pending lookup,
-      // including a confirmation scheduled before this edit.
+      // Manual input takes precedence over pending lookups and confirmations.
+      const kind = detect.classifyDetailedField(describeElement(target));
+      const password = isPasswordInput(target, kind);
       if (!isProgrammaticFill) {
         inputRevision++;
         manuallyEdited.add(target);
         autofilledLoginFields.delete(target);
-        if (["username", "email"].includes(detect.classifyDetailedField(describeElement(target)))) {
+        if (!password && ["username", "email"].includes(kind)) {
           remembered = null;
           lastFilledLogin = null;
           sendRuntimeMessage({ cmd: "clear-login-flow" });
         }
         if (target === currentField) {
           fieldEdited = true;
-          if (currentGroup === "totp") {
+          if (currentGroup === "totp" || (currentGroup === "login" && password)) {
             closePopup();
             return;
           }
         }
       }
       if (Date.now() - filledAt < 1200) return;
-      if (target.type === "password") return;
+      // A site's reveal control may have changed the input to text.
+      if (password) return;
 
       const detailedKind = detect.classifyDetailedField(target);
       const isActiveUsername =

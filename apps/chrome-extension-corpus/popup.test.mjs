@@ -1624,6 +1624,51 @@ test('selected login collapses immediately and stays closed when the site refocu
   }
 });
 
+test('manual password entry cancels pending and visible suggestions, keeping the badge usable', async () => {
+  const item = {id:'login',kind:'login',username:'demo@example.org',has_password:true};
+  const fixture = {accounts:[], vaults:[], items:[item], matchDelay:300};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const assertClosed = async () => {
+    assert.deepEqual(await run('return fieldMenu.menuState()'), [false,'false','false']);
+    assert.equal(await run('return fieldMenu.badges()'), 2);
+    assert.equal(await run('return fieldMenu.enterConsumed()'), false);
+  };
+  const assertOpen = async () => {
+    for (let i=0; i<60 && !(await run('return fieldMenu.text()')).includes(item.username); i++) await wait(35);
+    assert.match(await run('return fieldMenu.text()'), /demo@example.org/);
+  };
+  try {
+    for (let i=0; i<60 && await run('return fieldMenu.badges()')!==2; i++) await wait(35);
+    await page.focus('[name=password]');
+    await page.evaluate(`const field = document.querySelector('[name=password]');
+      field.value = 'manual';
+      field.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));`);
+    await wait(500);
+    await assertClosed();
+    await page.evaluate("document.querySelector('[name=password]').blur()");
+    await page.focus('[name=password]');
+    await wait(400);
+    await assertClosed();
+    await run('fieldMenu.startLogin()');
+    await assertOpen();
+    await page.evaluate(`const field = document.querySelector('[name=password]');
+      field.type = 'text';
+      field.value = 'replacement';
+      field.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertFromPaste'}));`);
+    await assertClosed();
+    assert.equal(await page.evaluate("document.querySelector('[name=password]').value === 'replacement'"), true);
+    await page.evaluate(`const field = document.querySelector('[name=password]');
+      field.blur(); field.type = 'password'; field.value = '';`);
+    await page.focus('[name=password]');
+    await assertOpen();
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
 test('admin quick sign-in keeps every site login under a prefilled editable address', async () => {
   const page = await session.open('22-admin-icon.html?quick-fr');
   const run = code => page.inExtension('LocalVault', code, 8000);
