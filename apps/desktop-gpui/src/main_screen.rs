@@ -3219,18 +3219,8 @@ impl MainScreen {
             inner = inner.child(self.attachments_card(item, cx));
             if media { inner = inner.child(self.media_zone(false, cx)); }
         }
-        if !item.username.is_empty() || template == Template::Native(ItemKind::Login) {
+        if !item.username.trim().is_empty() {
             card.push(self.value_row("username", "Nom d'utilisateur", &item.username, RowKind::Plain, cx));
-        }
-        if template == Template::Native(ItemKind::Login) && item.passkeys.is_empty() {
-            card.push(
-                div()
-                    .px(px(16.))
-                    .py(px(10.))
-                    .text_size(px(12.))
-                    .text_color(rgb(secondary_color()))
-                    .child(crate::language::tr("No passkey saved on this item")),
-            );
         }
         for (index, passkey) in item.passkeys.iter().enumerate() {
             card.push(self.passkey_row(item, index, passkey, cx));
