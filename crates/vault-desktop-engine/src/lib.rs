@@ -3022,6 +3022,9 @@ pub async fn dispatch(
             let mut source_deleted = false;
             let mut delete_error: Option<String> = None;
             if delete_source
+                && report["items_ambiguous"].as_u64() == Some(0)
+                && report["items_conflicting"].as_u64() == Some(0)
+                && report["attachments_skipped"].as_array().is_some_and(Vec::is_empty)
                 && file_path
                     .extension()
                     .and_then(|ext| ext.to_str())
@@ -3096,6 +3099,7 @@ pub async fn dispatch(
             let mut source_deleted = false;
             let mut delete_error: Option<String> = None;
             if delete_source
+                && report["items_deferred"].as_u64() == Some(0)
                 && file_path
                     .extension()
                     .and_then(|ext| ext.to_str())
@@ -4351,7 +4355,7 @@ pub async fn dispatch(
                 "peers_count": peers.len(),
                 "has_recovery_code": has_recovery_code,
                 "has_totp_guard": has_totp_guard,
-                "protected": has_folder_backup || has_active_guardian,
+                "protected": (!sync_folder_path.is_empty() && has_folder_backup) || has_active_guardian,
                 "local_snapshot": has_folder_backup,
                 "remote_confirmed": has_active_guardian,
             }))
@@ -6627,6 +6631,9 @@ async fn bind_account_store(
     };
     let mut options = NodeOptions::new(device_name(), peers_path);
     options.auto_backup = auto_backup_enabled;
+    if state.persist_settings {
+        options.local_backup_dir = options.peer_db.parent().map(PathBuf::from);
+    }
     if state.persist_settings && !sync_folder_path.trim().is_empty() {
         options.sync_folder = Some(PathBuf::from(sync_folder_path.trim()));
     }
@@ -9160,7 +9167,7 @@ fn scan_downloads_for_imports(downloads_dir: Option<&Path>, since_ms: Option<u64
                         "source_label": "1Password (.1pux)",
                         "total_items": prev.total_items,
                         "with_totp": 0,
-                        "passkeys_count": 0,
+                        "passkeys_count": prev.passkeys_count,
                     }));
                 }
             }

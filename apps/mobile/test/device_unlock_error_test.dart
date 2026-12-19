@@ -17,14 +17,12 @@ void main() {
             body: Builder(
               builder: (context) => TextButton(
                 onPressed: () async {
-                  entered = await showDialog<String>(
-                    context: context,
-                    builder: (_) => NewDeviceCodeDialog(
-                      problem: deviceUnlockError(
-                        'Code 2FA incorrect ou déjà utilisé.',
-                      ),
-                    ),
-                  );
+                  await verifyDeviceCode(context, (code) async {
+                    if (code == '000000') {
+                      throw StateError('Code 2FA incorrect ou déjà utilisé.');
+                    }
+                    entered = code;
+                  });
                 },
                 child: const Text('Start'),
               ),
@@ -38,9 +36,21 @@ void main() {
         find.text(french ? 'Code à 6 chiffres' : '6-digit code'),
         findsOneWidget,
       );
-      await tester.enterText(find.byType(TextField), '012 345');
-      await tester.tap(find.text(french ? 'Ouvrir' : 'Open'));
+      expect(find.byType(AlertDialog), findsNothing);
+      final page = tester.state(find.byType(NewDeviceCodePage));
+      await tester.enterText(find.byType(TextField), '000000');
       await tester.pumpAndSettle();
+      expect(
+        find.textContaining(french ? 'prochain code' : 'next code'),
+        findsOneWidget,
+      );
+      expect(tester.state(find.byType(NewDeviceCodePage)), same(page));
+      await tester.enterText(find.byType(TextField), '012 34');
+      await tester.pump();
+      expect(entered, isNull);
+      await tester.enterText(find.byType(TextField), '012 345');
+      await tester.pumpAndSettle();
+      expect(find.byType(NewDeviceCodePage), findsNothing);
       expect(entered, '012345');
     });
     testWidgets('Unlock errors keep their meaning in $language', (

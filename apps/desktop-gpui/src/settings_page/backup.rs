@@ -152,7 +152,7 @@ impl SettingsPage {
             .child(divider());
         if snapshots.is_empty() {
             storage = storage.child(div().px(px(16.)).py(px(12.)).child(note(if folder.is_empty() {
-                "Sélectionnez un dossier ci-dessus pour activer la rotation de 5 snapshots .lvbk."
+                crate::language::tr("Automatic backups stay on this computer until you choose a folder.")
             } else {
                 "Aucun snapshot .lvbk écrit pour l'instant. Cliquez « Sauvegarder maintenant »."
             })));

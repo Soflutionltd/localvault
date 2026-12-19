@@ -11,6 +11,9 @@ use crate::hlc::Hlc;
 pub enum VaultKind {
     Personal,
     Shared,
+    /// Imported on linked devices. Membership is explicit, never inherited from
+    /// a company or a device's full-access list. Append for postcard compatibility.
+    Imported,
 }
 
 impl VaultKind {
@@ -18,6 +21,7 @@ impl VaultKind {
         match self {
             Self::Personal => "personal",
             Self::Shared => "shared",
+            Self::Imported => "imported",
         }
     }
 
@@ -25,6 +29,7 @@ impl VaultKind {
         match value {
             "personal" => Some(Self::Personal),
             "shared" => Some(Self::Shared),
+            "imported" => Some(Self::Imported),
             _ => None,
         }
     }

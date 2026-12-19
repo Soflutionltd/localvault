@@ -8,6 +8,7 @@ class QrScannerScreen extends StatefulWidget {
   final String stepOne;
   final String stepTwo;
   final bool allowImagePick;
+  final bool cameraOnly;
 
   const QrScannerScreen({
     super.key,
@@ -15,6 +16,7 @@ class QrScannerScreen extends StatefulWidget {
     this.stepOne = 'Ouvrez LocalVault sur votre Mac > Réglages > Appareillage.',
     this.stepTwo = 'Utilisez cet appareil photo pour scanner le code QR affiché.',
     this.allowImagePick = false,
+    this.cameraOnly = false,
   });
 
   @override
@@ -123,6 +125,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final french = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final bg = isDark ? const Color(0xFF16181D) : Colors.white;
@@ -155,7 +158,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                         shape: const StadiumBorder(),
                       ),
-                      child: const Text('Annuler', style: TextStyle(fontWeight: FontWeight.w600)),
+                      child: Text(french ? 'Annuler' : 'Cancel', style: const TextStyle(fontWeight: FontWeight.w600)),
                     ),
                   ),
                 ],
@@ -183,12 +186,12 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                                 const Icon(Icons.videocam_off_rounded, color: Colors.white70, size: 44),
                                 const SizedBox(height: 10),
                                 Text(
-                                  'Accès caméra indisponible (${error.errorCode.name}).',
+                                  french ? 'Accès caméra indisponible (${error.errorCode.name}).' : 'Camera unavailable (${error.errorCode.name}).',
                                   textAlign: TextAlign.center,
                                   style: const TextStyle(color: Colors.white, fontSize: 14),
                                 ),
                                 const SizedBox(height: 14),
-                                FilledButton.icon(
+                                if (!widget.cameraOnly) FilledButton.icon(
                                   onPressed: _pasteManually,
                                   icon: const Icon(Icons.paste_rounded, size: 18),
                                   label: const Text('Coller le code'),
@@ -214,7 +217,9 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                         backgroundColor: Colors.black.withValues(alpha: 0.55),
                         foregroundColor: Colors.white,
                       ),
-                      tooltip: _torchOn ? 'Éteindre la torche' : 'Allumer la torche',
+                      tooltip: _torchOn
+                          ? (french ? 'Éteindre la torche' : 'Turn off flashlight')
+                          : (french ? 'Allumer la torche' : 'Turn on flashlight'),
                       icon: Icon(_torchOn ? Icons.flash_on_rounded : Icons.flash_off_rounded, size: 20),
                       onPressed: () async {
                         await _controller.toggleTorch();
@@ -252,7 +257,7 @@ class _QrScannerScreenState extends State<QrScannerScreen> {
                       ),
                       const SizedBox(height: 8),
                     ],
-                    Center(
+                    if (!widget.cameraOnly) Center(
                       child: TextButton.icon(
                         onPressed: _pasteManually,
                         icon: const Icon(Icons.paste_rounded, size: 18),

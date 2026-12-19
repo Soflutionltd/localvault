@@ -8,6 +8,7 @@ mod import_cxf;
 mod import_gauth;
 mod kdf;
 mod listing;
+mod migration;
 mod model;
 mod passkey;
 mod password;
@@ -52,7 +53,7 @@ pub use import_csv::{
     CsvImportReport, CsvPreview, preview_csv_file, preview_csv_text, read_csv_or_zip_file,
 };
 pub use import_cxf::{
-    CxfExportResult, CxfImportReport, CxfPreview, preview_cxf_file, preview_cxf_json,
+    CxfDeferrals, CxfExportResult, CxfImportReport, CxfPreview, preview_cxf_file, preview_cxf_json,
 };
 pub use import_gauth::{
     GoogleAuthBatch, GoogleAuthDecision, GoogleAuthEntry, GoogleAuthImportReport, GoogleAuthMatch,
@@ -79,7 +80,7 @@ pub use security::{
     hibp_prefix_and_suffix, is_insecure_http_url, is_very_weak_password, is_weak_password,
     parse_hibp_range_response, sha1_hex_upper,
 };
-pub use store::{ItemAction, ItemEvent, ItemOrigin, ItemPlatform, AgentVaultKeys, AgentVaultReader, BackupInfo, DeviceCode, Store};
+pub use store::{AppleVaultRoute, AppleVaultTarget, ItemAction, ItemEvent, ItemOrigin, ItemPlatform, AgentVaultKeys, AgentVaultReader, BackupInfo, DeviceCode, Store};
 pub use tfa_directory::{
     PASSKEYS_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_ATTRIBUTION, TFA_DIRECTORY_TOTP_URL,
     TfaDirectoryMatch, bundled_domain_count, lookup_passkey_support, lookup_tfa_support,

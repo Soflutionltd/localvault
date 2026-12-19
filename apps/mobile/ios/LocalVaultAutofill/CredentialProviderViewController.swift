@@ -710,7 +710,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             cancelRequest(.failed)
             return
         }
-        AutofillSharedStore.appendPendingPasskey(created.passkey)
+        guard AutofillSharedStore.appendPendingPasskey(created.passkey) else {
+            cancelRequest(.failed)
+            return
+        }
         let credential = ASPasskeyRegistrationCredential(
             relyingParty: rpId,
             clientDataHash: pkRequest.clientDataHash,

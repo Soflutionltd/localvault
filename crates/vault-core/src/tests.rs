@@ -1350,6 +1350,223 @@ fn device_transfer_defers_archived_ambiguous_and_unknown_destinations() {
 }
 
 #[test]
+fn device_transfer_separates_unassigned_entries_from_unchanged_logins() {
+    let (_dir, mut store) = fresh("transfer-counts.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let mut payload = device_transfer("Personal");
+    let account = &mut payload["accounts"][0];
+    let mut entries = Vec::new();
+    let mut links = Vec::new();
+    for index in 0..1035 {
+        let id = format!("entry-{index}");
+        if index < 128 {
+            links.push(serde_json::json!({"item": id}));
+        }
+        entries.push(serde_json::json!({
+            "id": id, "title": "Sample", "scope": {"urls": ["https://example.org"]},
+            "credentials": [{"type":"basic-auth","userName":{"value":format!("member{index}@example.org")},
+                "password":{"value":"fixture"}}]
+        }));
+    }
+    account["items"] = entries.into();
+    account["collections"][0]["items"] = links.into();
+    let payload = payload.to_string();
+    assert_eq!(crate::preview_cxf_json(&payload).unwrap().passwords_count, 1035);
+    let initial = store.import_credential_exchange(&payload).unwrap();
+    assert_eq!((initial.items_created, initial.items_deferred), (128, 907));
+    let repeat = store.import_credential_exchange(&payload).unwrap();
+    assert_eq!((repeat.items_created, repeat.items_updated, repeat.items_deferred), (0, 0, 907));
+    assert_eq!(repeat.deferrals.unassigned, 907);
+    assert_eq!(repeat.deferrals.total(), 907);
+    assert_eq!(store.list_items(primary).unwrap().len(), 128);
+    let routes = store.preview_apple_destinations(&payload).unwrap();
+    assert_eq!(routes[0].entries, 907);
+    assert_eq!(routes[0].target, crate::AppleVaultTarget::Personal(Some(primary)));
+    let fixed = store.import_apple_exchange(&payload, None).unwrap();
+    assert_eq!((fixed.items_created, fixed.items_updated, fixed.items_deferred), (907, 0, 0));
+    let again = store.import_apple_exchange(&payload, None).unwrap();
+    assert_eq!((again.items_created, again.items_updated, again.items_deferred), (0, 0, 0));
+    assert_eq!(store.list_items(primary).unwrap().len(), 1035);
+}
+
+fn apple_login(collection: &str) -> serde_json::Value {
+    let mut payload = device_transfer(collection);
+    payload["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap().pop();
+    payload
+}
+
+#[test]
+fn apple_import_recreates_vault_once_without_inviting_anyone() {
+    let (_dir, mut store) = fresh("apple-create.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let mut payload = apple_login("Studio");
+    let account = &mut payload["accounts"][0];
+    let mut extra = account["items"][0].clone();
+    extra["id"] = "extra".into();
+    extra["credentials"][0]["userName"]["value"] = "another@example.org".into();
+    account["items"].as_array_mut().unwrap().push(extra);
+    account["collections"][0]["items"].as_array_mut().unwrap().push(serde_json::json!({"item":"extra"}));
+    let payload = payload.to_string();
+    let routes = store.preview_apple_destinations(&payload).unwrap();
+    assert_eq!(routes[0].target, crate::AppleVaultTarget::Create);
+    assert_eq!(routes[0].entries, 2);
+    assert_eq!(store.list_vaults().unwrap().len(), 1);
+    assert!(store.import_apple_exchange(&device_transfer("Studio").to_string(), None).is_err());
+    assert_eq!(store.list_vaults().unwrap().len(), 1);
+    assert_eq!(store.import_apple_exchange(&payload, None).unwrap().items_created, 2);
+    let studio = store.list_vaults().unwrap().into_iter().find(|v| v.name == "Studio").unwrap();
+    assert_eq!(studio.kind, VaultKind::Shared);
+    assert_eq!(store.list_members(studio.id).unwrap().len(), 1);
+    assert!(store.list_items(primary).unwrap().is_empty());
+    assert_eq!(store.list_items(studio.id).unwrap().len(), 2);
+    let repeat = store.import_apple_exchange(&payload, None).unwrap();
+    assert_eq!((repeat.items_created, repeat.items_updated, repeat.items_deferred), (0, 0, 0));
+    assert_eq!(store.list_vaults().unwrap().len(), 2);
+}
+
+#[test]
+fn apple_import_preserves_existing_passwords_and_defers_cross_vault_matches() {
+    let (_dir, mut store) = fresh("apple-match.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let other = store.create_vault("Studio", VaultKind::Shared).unwrap();
+    let original = store.put_item(other, login("Sample", "https://sample.example", "existing")).unwrap();
+    let mut payload = apple_login("Studio");
+    let report = store.import_apple_exchange(&payload.to_string(), None).unwrap();
+    assert_eq!((report.items_created, report.items_updated, report.totps_added), (0, 1, 1));
+    assert_eq!(store.get_item(original.id).unwrap().password.as_str(), "existing");
+    let conflict = store.import_apple_exchange(&apple_login("Other").to_string(), None).unwrap();
+    assert_eq!(conflict.deferrals.unmatched_login, 1);
+    assert_eq!(store.list_vaults().unwrap().len(), 2);
+    payload["accounts"][0]["collections"] = serde_json::json!([]);
+    let repeat = store.import_apple_exchange(&payload.to_string(), None).unwrap();
+    assert_eq!(repeat.deferrals.unmatched_login, 1);
+    assert!(store.list_items(primary).unwrap().is_empty());
+    assert_eq!(store.list_items(other).unwrap().len(), 1);
+}
+
+#[test]
+fn apple_import_does_not_treat_unconfirmed_legacy_phone_as_standalone() {
+    let (_mac_dir, mut mac) = fresh("desktop.db");
+    let (_phone_dir, mut phone) = fresh("phone.db");
+    let personal = mac.ensure_personal_vault().unwrap();
+    mac.enroll_own_device(&phone.identity().unwrap()).unwrap();
+    sync(&mut mac, &mut phone);
+    let payload = apple_login("Studio").to_string();
+    let route = &phone.preview_apple_destinations(&payload).unwrap()[0];
+    assert_eq!(route.target, crate::AppleVaultTarget::Personal(Some(personal)));
+    assert_eq!(phone.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    assert_eq!(phone.list_vaults().unwrap().len(), 1);
+    sync(&mut phone, &mut mac);
+    assert_eq!(mac.list_items(personal).unwrap().len(), 1);
+}
+
+#[test]
+fn apple_import_only_enrolls_confirmed_active_devices() {
+    let (_local, mut store) = fresh("local.db");
+    let (_linked, linked) = fresh("linked.db");
+    let (_lost, lost) = fresh("lost.db");
+    let (_pending, pending) = fresh("pending.db");
+    let linked = linked.identity().unwrap();
+    let lost = lost.identity().unwrap();
+    let pending = pending.identity().unwrap();
+    store.ensure_personal_vault().unwrap();
+    for device in [&linked, &lost] {
+        store.mark_own_device(device, true).unwrap();
+        store.enroll_own_device(device).unwrap();
+    }
+    store.mark_own_device(&pending, false).unwrap();
+    assert_eq!(store.revoke_device_all_vaults(&lost.ed25519).unwrap(), 1);
+    assert!(store.create_vault("Manual", VaultKind::Imported).is_err());
+    let payload = apple_login("Studio").to_string();
+    assert_eq!(store.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    let studio = store.list_vaults().unwrap().into_iter().find(|v| v.name == "Studio").unwrap();
+    assert_eq!(studio.kind, VaultKind::Imported);
+    assert_eq!(store.list_members(studio.id).unwrap().len(), 2);
+    assert!(store.vaults_for_member(&linked.x25519).unwrap().contains(&studio.id));
+    for device in [&lost, &pending] {
+        assert!(!store.vaults_for_member(&device.x25519).unwrap().contains(&studio.id));
+    }
+}
+
+#[test]
+fn apple_import_protects_missing_vaults_from_grants_on_another_device() {
+    let (desktop_dir, mut desktop) = fresh("desktop.db");
+    let (_b, mut phone) = fresh("phone.db");
+    let (_c, guest) = fresh("guest.db");
+    let personal = desktop.ensure_personal_vault().unwrap();
+    desktop.create_vault("Existing", VaultKind::Shared).unwrap();
+    let guest_id = guest.identity().unwrap();
+    desktop.grant_full_access(&guest_id, "guest@example.org").unwrap();
+    let phone_id = phone.identity().unwrap();
+    desktop.mark_own_device(&phone_id, true).unwrap();
+    phone.mark_own_device(&desktop.identity().unwrap(), false).unwrap();
+    desktop.enroll_own_device(&phone_id).unwrap();
+    sync(&mut desktop, &mut phone);
+    assert!(!phone.has_full_access(&guest_id.ed25519).unwrap());
+    let payload = apple_login("Studio").to_string();
+    assert_eq!(phone.preview_apple_destinations(&payload).unwrap()[0].target, crate::AppleVaultTarget::Create);
+    assert_eq!(phone.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    let studio = phone.list_vaults().unwrap().into_iter().find(|v| v.name == "Studio").unwrap();
+    assert_eq!(studio.kind, VaultKind::Imported);
+    let mac_key = desktop.identity().unwrap().x25519;
+    let legacy_ids = phone.vaults_for_sync(&mac_key, false).unwrap();
+    assert!(!legacy_ids.contains(&studio.id));
+    assert!(legacy_ids.contains(&personal));
+    assert!(phone.vaults_for_sync(&mac_key, true).unwrap().contains(&studio.id));
+    sync(&mut phone, &mut desktop);
+    assert!(desktop.list_items(personal).unwrap().is_empty());
+    assert_eq!(desktop.list_vaults().unwrap().len(), 3);
+    assert_eq!(desktop.list_items(studio.id).unwrap().len(), 1);
+    assert_eq!(desktop.list_members(studio.id).unwrap().len(), 2);
+    assert!(desktop.has_full_access(&guest_id.ed25519).unwrap());
+    assert!(!desktop.full_access_vaults().unwrap().contains(&studio.id));
+    let visible = desktop.vaults_for_member(&guest_id.x25519).unwrap();
+    assert!(!visible.contains(&personal));
+    assert!(!visible.contains(&studio.id));
+    assert_eq!(visible.len(), 1);
+    drop(desktop);
+    let desktop = Store::open(&desktop_dir.path().join("desktop.db"), "correct-horse").unwrap();
+    assert_eq!(desktop.list_items(studio.id).unwrap().len(), 1);
+    assert!(!desktop.vaults_for_member(&guest_id.x25519).unwrap().contains(&studio.id));
+}
+
+#[test]
+fn apple_import_avoids_automatic_grants_and_protects_restricted_destinations() {
+    let (_dir, mut store) = fresh("apple-private.db");
+    let (_other, colleague) = fresh("colleague.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let shared = store.create_vault("Team", VaultKind::Shared).unwrap();
+    store.grant_full_access(&colleague.identity().unwrap(), "member@example.org").unwrap();
+    let payload = apple_login("Studio").to_string();
+    assert_eq!(store.preview_apple_destinations(&payload).unwrap()[0].target, crate::AppleVaultTarget::Personal(Some(primary)));
+    assert_eq!(store.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    assert_eq!(store.list_items(primary).unwrap().len(), 1);
+    assert_eq!(store.list_members(primary).unwrap().len(), 1);
+    assert_eq!(store.list_vaults().unwrap().len(), 2);
+    let mut ambiguous = apple_login("Studio");
+    ambiguous["accounts"][0]["collections"].as_array_mut().unwrap().push(
+        serde_json::json!({"title":"Team","items":[{"item":"sample"}]}));
+    assert_eq!(store.import_apple_exchange(&ambiguous.to_string(), None).unwrap().deferrals.ambiguous_vault, 1);
+    store.set_vault_access(shared, crate::VaultAccess { mobile: false, ..Default::default() }).unwrap();
+    store.set_app(crate::AppKind::Mobile);
+    let denied = store.import_apple_exchange(&apple_login("Team").to_string(), None).unwrap();
+    assert_eq!(denied.deferrals.read_only, 1);
+    assert_eq!(store.member_vaults().unwrap().len(), 2);
+}
+
+#[test]
+fn device_transfer_defers_invalid_authenticators() {
+    let (_dir, mut store) = fresh("invalid-otp.db");
+    let primary = store.ensure_personal_vault().unwrap();
+    let mut incoming = device_transfer("Personal");
+    incoming["accounts"][0]["items"][0]["credentials"][1] =
+        serde_json::json!({"type":"totp","secret":"otpauth://totp/demo?secret=!!!"});
+    let report = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!((report.items_deferred, report.totps_added), (1, 0));
+    assert!(store.list_items(primary).unwrap().is_empty());
+}
+
+#[test]
 fn device_transfer_preserves_password_bytes_and_avoids_linked_copies() {
     let (_dir, mut store) = fresh("transfer-link.db");
     let primary = store.ensure_personal_vault().unwrap();
@@ -1363,10 +1580,14 @@ fn device_transfer_preserves_password_bytes_and_avoids_linked_copies() {
     credentials.push(repeated);
     let report = store.import_credential_exchange(&incoming.to_string()).unwrap();
     assert_eq!(report.passkeys_imported, 1);
+    assert_eq!(crate::preview_cxf_json(&incoming.to_string()).unwrap().passwords_count, 1);
+    assert_eq!((report.passwords_added, report.totps_added), (1, 1));
     let saved = store.list_items(primary).unwrap().remove(0);
     assert_eq!(saved.password.as_str(), "  keep spaces  ");
     incoming["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap().remove(2);
-    assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_updated, 0);
+    let repeated_report = store.import_credential_exchange(&incoming.to_string()).unwrap();
+    assert_eq!(repeated_report.items_updated, 0);
+    assert_eq!((repeated_report.passwords_added, repeated_report.totps_added), (0, 0));
     store.link_item_to_vaults(saved.id, &[other]).unwrap();
     assert_eq!(store.import_credential_exchange(&incoming.to_string()).unwrap().items_deferred, 1);
 }
@@ -2097,12 +2318,14 @@ fn import_1pux_deduplicates_and_backfills_missing_fields_without_merging_distinc
         .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
         .unwrap();
     assert_eq!(rep.imported, 1);
+    assert_eq!(rep.passwords_added, 2);
     assert_eq!(rep.items_updated, 1);
     assert_eq!(rep.items_skipped, 1);
 
     let all = store.list_items(personal_id).unwrap();
     assert_eq!(all.len(), 3);
 
+    assert_eq!(rep.items_conflicting, 1);
     // compte-a got its missing password & 2FA backfilled
     let updated_a = store.get_item(partial.id).unwrap();
     assert_eq!(updated_a.password.as_str(), "recovered-pw-a");
@@ -2117,6 +2340,7 @@ fn import_1pux_deduplicates_and_backfills_missing_fields_without_merging_distinc
         .import_1password_1pux_bytes(&bytes, OnePuxImportMode::PreserveVaults)
         .unwrap();
     assert_eq!(rep2.imported, 0);
+    assert_eq!(rep2.passwords_added, 0);
     assert_eq!(rep2.items_updated, 0);
     assert_eq!(rep2.items_skipped, 3);
     assert_eq!(store.list_items(personal_id).unwrap().len(), 3);
@@ -2333,6 +2557,24 @@ fn failed_vault_loading_never_approves_the_phone() {
         Err(Error::BadSignature)
     ));
     assert!(Store::open_for_device(&path, "correct-horse", "new-phone", None).unwrap().is_none());
+}
+
+#[test]
+fn linked_phone_distinguishes_explicit_recovery_from_missing_sync() {
+    let (dir, mut phone) = fresh("phone.db");
+    let (_mac_dir, mac) = fresh("mac.db");
+    phone.mark_own_device(&mac.identity().unwrap(), false).unwrap();
+    assert!(!phone.can_start_account_totp().unwrap());
+    let recovery = phone.create_recovery_code().unwrap();
+    let secret = crate::generate_totp_secret().unwrap();
+    let code = crate::totp_now(&secret).unwrap().code.to_string();
+    phone.enable_account_totp("correct-horse", &secret, &code).unwrap();
+    assert!(!phone.can_start_account_totp().unwrap());
+    drop(phone);
+    let restored = Store::recover_with_code(&dir.path().join("phone.db"), &recovery, "new-test-password").unwrap();
+    assert_eq!(restored.other_own_device_count().unwrap(), 1);
+    assert!(restored.has_account_totp().unwrap().is_none());
+    assert!(restored.can_start_account_totp().unwrap());
 }
 
 #[test]
@@ -3141,6 +3383,131 @@ fn failed_kit_write_preserves_the_previous_recovery_slot() {
     assert!(store.save_recovery_code(|_| Err(Error::Corrupt)).is_err());
     drop(store);
     assert!(Store::recover_with_code(&dir.path().join("kit.db"), &old, "after-recovery").is_ok());
+}
+
+#[test]
+fn desktop_archive_then_apple_passkeys_sync_without_duplicate_logins() {
+    use p256::ecdsa::{DerSignature, VerifyingKey, signature::Verifier as _};
+    use p256::pkcs8::DecodePublicKey as _;
+    use sha2::{Digest as _, Sha256};
+
+    let (_mac_dir, mut mac) = fresh("desktop.db");
+    let (_phone_dir, mut phone) = fresh("mobile.db");
+    let vault = mac.create_vault("Team", VaultKind::Shared).unwrap();
+    mac.invite(vault, &phone.identity().unwrap(), Role::Editor).unwrap();
+    let archive = make_test_1pux(r#"{"version":3}"#, r#"{
+      "accounts":[{"vaults":[{"attrs":{"name":"Team","type":"U"},"items":[{
+        "categoryUuid":"001","overview":{"title":"Package registry","url":"https://www.registry.example",
+        "watchtowerExclusions":{"passkeyAvailable":true}},
+        "details":{"loginFields":[{"designation":"username","value":"demo"},
+          {"designation":"password","value":"original"}]}
+      }]}]}]}"#);
+    let preview = preview_1password_1pux_bytes(&archive).unwrap();
+    assert_eq!((preview.logins_without_passkeys, preview.passkeys_count), (1, 0));
+    for expected in [1, 0] {
+        let report = mac.import_1password_1pux_bytes(&archive, OnePuxImportMode::PreserveVaults).unwrap();
+        assert_eq!((report.imported, report.items_updated), (expected, 0));
+    }
+    let id = mac.list_items(vault).unwrap()[0].id;
+    sync(&mut mac, &mut phone);
+    for expected_count in 1..=2 {
+        let (key, registration) = crate::generate_passkey(&crate::PasskeyCreateRequest {
+            user_verified: false,
+            rp_id: "registry.example".into(),
+            rp_name: "Registry".into(),
+            user_name: "demo".into(),
+            user_display_name: "Demo".into(),
+            user_handle_b64: crate::encode_b64url(b"local-user"),
+            challenge_b64: crate::encode_b64url(b"registration-challenge"),
+            origin: "https://registry.example".into(),
+            client_data_hash_b64: None,
+            exclude_credential_ids: Vec::new(),
+        }).unwrap();
+        let credential = serde_json::json!({
+            "type":"passkey", "rpId":key.rp_id, "userName":key.user_name,
+            "credentialId":key.credential_id, "userHandle":key.user_handle_b64,
+            "key":key.private_key_pkcs8_b64.as_str()
+        });
+        let exchange = serde_json::json!({
+            "exporter":"1Password", "accounts":[{"items":[{
+                "title":"registry.example", "credentials":[credential, credential]
+            }]}]
+        }).to_string();
+        let projection = serde_json::json!({
+            "exporter":"Credential Exchange", "selectedVaultId":vault,
+            "items":[{"title":"registry.example","credentials":[credential]}]
+        }).to_string();
+        let other_vault = phone.ensure_personal_vault().unwrap();
+        let refused = phone.import_apple_exchange(&projection, Some(other_vault)).unwrap();
+        assert_eq!((refused.items_created, refused.items_updated, refused.items_deferred), (0, 0, 1));
+        assert!(phone.list_items(other_vault).unwrap().is_empty());
+        for added in [1, 0] {
+            let report = phone.import_apple_exchange(&exchange, Some(vault)).unwrap();
+            assert_eq!(report.items_created, 0);
+            assert_eq!(report.passkeys_imported, added);
+            assert_eq!(report.passkeys_skipped, 2 - added);
+            assert_eq!(report.items_updated, added);
+            sync(&mut phone, &mut mac);
+        }
+        let again = phone.import_apple_exchange(&projection, Some(vault)).unwrap();
+        assert_eq!((again.items_created, again.items_updated, again.passkeys_skipped), (0, 0, 1));
+        let entries = mac.list_items(vault).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, id);
+        assert_eq!(entries[0].password.as_str(), "original");
+        assert_eq!(entries[0].passkeys.len(), expected_count);
+        let assertion = mac.sign_passkey_assertion(id, &key.credential_id, crate::PasskeyAssertRequest {
+            user_verified: false,
+            rp_id: "registry.example".into(),
+            challenge_b64: crate::encode_b64url(b"verification-challenge"),
+            origin: "https://registry.example".into(),
+            client_data_hash_b64: None,
+        }).unwrap();
+        let public = crate::decode_b64_flexible(&registration.public_key_spki_b64).unwrap();
+        let client = crate::decode_b64_flexible(assertion.client_data_json_b64.as_deref().unwrap()).unwrap();
+        let mut signed = crate::decode_b64_flexible(&assertion.authenticator_data_b64).unwrap();
+        signed.extend_from_slice(&Sha256::digest(client));
+        let signature = crate::decode_b64_flexible(&assertion.signature_b64).unwrap();
+        VerifyingKey::from_public_key_der(&public).unwrap()
+            .verify(&signed, &DerSignature::from_bytes(&signature).unwrap()).unwrap();
+        sync(&mut mac, &mut phone);
+    }
+    let replay = mac.import_1password_1pux_bytes(&archive, OnePuxImportMode::PreserveVaults).unwrap();
+    assert_eq!((replay.imported, replay.items_updated), (0, 0));
+    assert_eq!(mac.get_item(id).unwrap().passkeys.len(), 2);
+}
+
+#[test]
+fn transfer_respects_vaults_archives_and_conflicting_accounts() {
+    let (_dir, mut store) = fresh("matches.db");
+    let personal = store.ensure_personal_vault().unwrap();
+    let team = store.create_vault("Team", VaultKind::Shared).unwrap();
+    let draft = login("Source", "https://registry.example", "original");
+    let other = store.put_item(personal, draft.clone()).unwrap();
+    let target = store.put_item(team, draft.clone()).unwrap();
+    store.archive_item(target.id, true).unwrap();
+    let payload = r#"{"accounts":[{
+      "collections":[{"title":"Team","items":[{"item":"a"}]}],
+      "items":[{"id":"a","title":"Renamed","credentials":[{"type":"passkey","rpId":"registry.example",
+      "userName":"Source@example","credentialId":"AAA","userHandle":"Ym9i","key":"a2V5"}]}]}]}"#;
+    assert!(store.import_apple_exchange(payload, None).is_err());
+    assert!(store.get_item(target.id).unwrap().passkeys.is_empty());
+    let report = store.import_cxf_json(payload, None).unwrap();
+    assert_eq!((report.items_created, report.items_updated), (0, 1));
+    assert!(store.get_item(other.id).unwrap().passkeys.is_empty());
+    assert!(store.get_item(target.id).unwrap().archived);
+    assert_eq!(store.get_item(target.id).unwrap().passkeys.len(), 1);
+    let unscoped = payload.replace("\"item\":\"a\"", "\"item\":\"b\"").replace("AAA", "BBB");
+    assert!(store.import_cxf_json(&unscoped, None).is_err());
+    let missing_vault = payload.replace("\"item\":\"a\"", "\"item\":\"b\"");
+    assert!(matches!(store.import_cxf_json(&missing_vault, None), Err(Error::AmbiguousImport)));
+    let conflict = payload.replace("a2V5", "YQ");
+    assert!(store.import_cxf_json(&conflict, Some(team)).is_err());
+    let incomplete = payload.replace("a2V5", "");
+    assert!(store.import_cxf_json(&incomplete, Some(team)).is_err());
+    assert!(store.list_items(team).unwrap().is_empty());
+    assert_eq!(store.list_archived_items().unwrap().len(), 1);
+    assert_eq!(store.list_items(personal).unwrap().len(), 1);
 }
 
 #[test]

@@ -15,6 +15,30 @@ String deviceUnlockError(Object error) {
       ? raw.substring('AnyhowException('.length, raw.length - 1).trim()
       : raw;
   return switch (message) {
+    'DEVICE_ID_UNAVAILABLE' =>
+      _french
+          ? 'Impossible de reconnaître cet appareil. Déverrouillez le téléphone et réessayez.'
+          : 'Cannot recognize this device. Unlock your phone and try again.',
+    'BACKUP_WRITE_FAILED' || 'INVALID_BACKUP_PATH' =>
+      _french
+          ? 'Sauvegarde impossible. Vérifiez le dossier et l’espace disponible.'
+          : 'Backup failed. Check the folder and available space.',
+    'SESSION_CHANGED' =>
+      _french
+          ? 'Le compte ouvert a changé. Vérifiez le compte et réessayez.'
+          : 'The active account changed. Check the account and try again.',
+    'DEVICE_PROOF_REQUIRED' =>
+      _french
+          ? 'Vérifiez votre identité sur ce téléphone avant d’associer un appareil.'
+          : 'Verify your identity on this phone before linking another device.',
+    'INVALID_PAIRING_QR' =>
+      _french
+          ? 'QR code invalide ou expiré. Scannez un nouveau code.'
+          : 'Invalid or expired QR code. Scan a new code.',
+    'OTP_RATE_LIMIT' =>
+      _french
+          ? 'Trop de codes incorrects. Attendez 90 secondes avant de réessayer.'
+          : 'Too many incorrect codes. Wait 90 seconds before trying again.',
     'mot de passe incorrect' || 'mot de passe trop court' =>
       _french ? 'Mot de passe incorrect.' : 'Incorrect password.',
     'Trop d\'essais. Réessayez dans 15 minutes.' =>
@@ -45,104 +69,256 @@ Future<T> withNewDeviceCode<T>(
   } catch (err) {
     if (!err.toString().contains(newDeviceNeedsTotp)) rethrow;
   }
-  String? problem;
-  while (true) {
-    if (!context.mounted) {
-      throw StateError(_french ? 'Ouverture annulée.' : 'Unlock canceled.');
-    }
-    final code = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (_) => NewDeviceCodeDialog(problem: problem),
-    );
-    if (code == null) {
-      throw StateError(_french ? 'Ouverture annulée.' : 'Unlock canceled.');
-    }
-    try {
-      return await attempt(code);
-    } catch (err) {
-      final message = err.toString();
-      if (!message.contains('Code 2FA incorrect')) rethrow;
-      problem = deviceUnlockError(err);
-    }
+  if (!context.mounted) {
+    throw StateError(_french ? 'Ouverture annulée.' : 'Unlock canceled.');
   }
+  late T unlocked;
+  final confirmed = await verifyDeviceCode(context, (code) async {
+    unlocked = await attempt(code);
+  });
+  if (!confirmed) {
+    throw StateError(_french ? 'Ouverture annulée.' : 'Unlock canceled.');
+  }
+  return unlocked;
 }
 
-class NewDeviceCodeDialog extends StatefulWidget {
-  final String? problem;
+/// Keep the same route during retries. Only the vault can confirm this device.
+Future<bool> verifyDeviceCode(
+  BuildContext context,
+  Future<void> Function(String code) verify,
+) async {
+  if (!context.mounted) return false;
+  Object? failure;
+  StackTrace? trace;
+  final confirmed = await Navigator.of(context, rootNavigator: true).push<bool>(
+    MaterialPageRoute(
+      builder: (_) => NewDeviceCodePage(
+        verify: verify,
+        onFailure: (error, stack) {
+          failure = error;
+          trace = stack;
+        },
+      ),
+    ),
+  );
+  if (failure != null) Error.throwWithStackTrace(failure!, trace!);
+  return confirmed == true;
+}
 
-  const NewDeviceCodeDialog({super.key, this.problem});
+class NewDeviceCodePage extends StatefulWidget {
+  final Future<void> Function(String code) verify;
+  final void Function(Object error, StackTrace stack) onFailure;
+
+  const NewDeviceCodePage({
+    super.key,
+    required this.verify,
+    required this.onFailure,
+  });
 
   @override
-  State<NewDeviceCodeDialog> createState() => _NewDeviceCodeDialogState();
+  State<NewDeviceCodePage> createState() => _NewDeviceCodePageState();
 }
 
-class _NewDeviceCodeDialogState extends State<NewDeviceCodeDialog> {
+class _NewDeviceCodePageState extends State<NewDeviceCodePage> {
   final _controller = TextEditingController();
-  bool _incomplete = false;
+  final _focus = FocusNode();
+  bool _busy = false;
+  String? _error;
 
   @override
   void dispose() {
     _controller.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
-  void _submit() {
-    final digits = _controller.text.replaceAll(RegExp(r'\D'), '');
-    if (digits.length == 6) {
-      Navigator.pop(context, digits);
-    } else {
-      setState(() => _incomplete = true);
+  Future<void> _changed(String value) async {
+    if (_busy) return;
+    if (_error != null) setState(() => _error = null);
+    if (value.length != 6) return;
+    setState(() => _busy = true);
+    try {
+      await widget.verify(value);
+    } catch (error, stack) {
+      if (!mounted) return;
+      if (error.toString().contains('Code 2FA incorrect')) {
+        _controller.clear();
+        setState(() {
+          _error = deviceUnlockError(error);
+          _busy = false;
+        });
+        _focus.requestFocus();
+        return;
+      }
+      widget.onFailure(error, stack);
+      Navigator.of(context).pop(false);
+      return;
     }
+    if (mounted) Navigator.of(context).pop(true);
   }
 
   @override
   Widget build(BuildContext context) {
-    final problem = widget.problem;
-    return AlertDialog(
-      scrollable: true,
-      title: Text(_french ? 'Nouvel appareil' : 'New device'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            _french
-                ? 'Pour ouvrir ce compte sur ce téléphone, saisissez le code à 6 chiffres de votre application d’authentification.'
-                : 'To open this account on this phone, enter the 6-digit code from your authenticator app.',
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    final label = _french ? 'Code à 6 chiffres' : '6-digit code';
+    return PopScope(
+      canPop: !_busy,
+      child: Scaffold(
+        appBar: AppBar(
+          automaticallyImplyLeading: false,
+          leading: _busy ? null : const BackButton(),
+          title: Text(
+            _french ? 'Double authentification' : 'Two-factor authentication',
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _controller,
-            autofocus: true,
-            keyboardType: TextInputType.number,
-            autofillHints: const [AutofillHints.oneTimeCode],
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            maxLength: 6,
-            decoration: InputDecoration(
-              hintText: _french ? 'Code à 6 chiffres' : '6-digit code',
-              errorMaxLines: 4,
-              counterText: '',
-              errorText: _incomplete
-                  ? (_french
-                        ? 'Saisissez le code à 6 chiffres.'
-                        : 'Enter the 6-digit code.')
-                  : problem,
-            ),
-            onSubmitted: (_) => _submit(),
+        ),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 28, 24, 20),
+            children: [
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 420),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: Icon(
+                          Icons.phonelink_lock_rounded,
+                          color: colors.primary,
+                          size: 38,
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      Text(
+                        label,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        _french
+                            ? 'Saisissez le code LocalVault de votre application d’authentification.'
+                            : 'Enter the LocalVault code from your authenticator app.',
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          color: colors.onSurfaceVariant,
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      // One editable field keeps iOS AutoFill, paste and VoiceOver intact.
+                      Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          ExcludeSemantics(
+                            child: ListenableBuilder(
+                              listenable: Listenable.merge([
+                                _controller,
+                                _focus,
+                              ]),
+                              builder: (context, _) => Row(
+                                children: [
+                                  for (var index = 0; index < 6; index++) ...[
+                                    if (index > 0)
+                                      SizedBox(width: index == 3 ? 14 : 6),
+                                    Expanded(child: _digit(index, colors)),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
+                          Positioned.fill(
+                            child: Semantics(
+                              label: label,
+                              child: TextField(
+                                controller: _controller,
+                                focusNode: _focus,
+                                autofocus: true,
+                                readOnly: _busy,
+                                showCursor: false,
+                                style: const TextStyle(
+                                  color: Colors.transparent,
+                                ),
+                                keyboardType: TextInputType.number,
+                                autofillHints: const [
+                                  AutofillHints.oneTimeCode,
+                                ],
+                                autocorrect: false,
+                                enableSuggestions: false,
+                                inputFormatters: [
+                                  FilteringTextInputFormatter.digitsOnly,
+                                  LengthLimitingTextInputFormatter(6),
+                                ],
+                                decoration: null,
+                                onChanged: _changed,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      if (_error != null)
+                        Semantics(
+                          liveRegion: true,
+                          child: Text(
+                            _error!,
+                            style: TextStyle(color: colors.error),
+                          ),
+                        ),
+                      if (_busy)
+                        const Center(
+                          child: CircularProgressIndicator.adaptive(),
+                        )
+                      else
+                        TextButton(
+                          onPressed: () => Navigator.pop(context),
+                          child: Text(_french ? 'Annuler' : 'Cancel'),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: Text(_french ? 'Annuler' : 'Cancel'),
+    );
+  }
+
+  Widget _digit(int index, ColorScheme colors) {
+    final digits = _controller.text;
+    final selected = _controller.selection;
+    final active =
+        !_busy &&
+        _focus.hasFocus &&
+        index ==
+            (selected.isValid ? selected.extentOffset : digits.length).clamp(
+              0,
+              5,
+            );
+    return Container(
+      height: 58,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: colors.surface,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: _error != null
+              ? colors.error
+              : active
+              ? colors.primary
+              : colors.outlineVariant,
+          width: active ? 2 : 1,
         ),
-        FilledButton(
-          onPressed: _submit,
-          child: Text(_french ? 'Ouvrir' : 'Open'),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(
+          index < digits.length ? digits[index] : '',
+          style: const TextStyle(fontSize: 26, fontWeight: FontWeight.w600),
         ),
-      ],
+      ),
     );
   }
 }

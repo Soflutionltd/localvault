@@ -5,6 +5,7 @@ enum SignInChoice { scanQr, pasteCode }
 
 /// iOS-style bottom sheet matching the 1Password "S'identifier" modal.
 Future<SignInChoice?> showSignInMethodSheet(BuildContext context) {
+  final isFrench = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
   final isDark = Theme.of(context).brightness == Brightness.dark;
   return showModalBottomSheet<SignInChoice>(
     context: context,
@@ -39,12 +40,12 @@ Future<SignInChoice?> showSignInMethodSheet(BuildContext context) {
                         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                         shape: const StadiumBorder(),
                       ),
-                      child: const Text('Annuler', style: TextStyle(fontWeight: FontWeight.w600)),
+                      child: Text(isFrench ? 'Annuler' : 'Cancel', style: const TextStyle(fontWeight: FontWeight.w600)),
                     ),
                   ),
-                  const Text(
-                    'S\'identifier',
-                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
+                  Text(
+                    isFrench ? 'S\'identifier' : 'Sign in',
+                    style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
                   ),
                 ],
               ),
@@ -96,8 +97,8 @@ Future<SignInChoice?> showSignInMethodSheet(BuildContext context) {
                     icon: Icons.qr_code_scanner_rounded,
                     badgeColor: const Color(0xFFFFD885),
                     iconColor: const Color(0xFF8A5300),
-                    title: 'Scanner le code QR',
-                    subtitle: 'À partir de votre Mac ou autre appareil LocalVault',
+                    title: isFrench ? 'Scanner le code QR' : 'Scan QR code',
+                    subtitle: isFrench ? 'À partir de votre Mac ou autre appareil LocalVault' : 'From your Mac or another device with LocalVault',
                     onTap: () => Navigator.of(ctx).pop(SignInChoice.scanQr),
                   ),
                   Padding(
@@ -108,7 +109,7 @@ Future<SignInChoice?> showSignInMethodSheet(BuildContext context) {
                         Padding(
                           padding: const EdgeInsets.symmetric(horizontal: 14),
                           child: Text(
-                            'ou',
+                            isFrench ? 'ou' : 'or',
                             style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 13.5),
                           ),
                         ),
@@ -120,8 +121,8 @@ Future<SignInChoice?> showSignInMethodSheet(BuildContext context) {
                     icon: Icons.edit_note_rounded,
                     badgeColor: isDark ? const Color(0xFF2D313B) : const Color(0xFFE2E6EE),
                     iconColor: scheme.onSurfaceVariant,
-                    title: 'Coller le code de connexion',
-                    subtitle: 'Copié depuis Réglages > Appareillage sur votre Mac',
+                    title: isFrench ? 'Coller le code de connexion' : 'Paste pairing code',
+                    subtitle: isFrench ? 'Copié depuis Réglages > Appareillage sur votre Mac' : 'Copy the code from the pairing settings on your Mac',
                     onTap: () => Navigator.of(ctx).pop(SignInChoice.pasteCode),
                   ),
                 ],

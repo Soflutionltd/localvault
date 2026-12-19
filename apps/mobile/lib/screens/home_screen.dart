@@ -9,12 +9,16 @@ import 'package:mobile/models/categories.dart';
 import 'package:mobile/widgets/vault_icon.dart';
 import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
+import 'package:mobile/screens/backup_setup_page.dart';
 import 'package:mobile/screens/item_detail_screen.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/settings_screen.dart';
 import 'package:mobile/widgets/activity_labels.dart';
 import 'package:mobile/services/biometric_store.dart';
+import 'package:mobile/services/transfer_key.dart';
+import 'package:mobile/widgets/transfer_picker.dart';
+import 'package:mobile/widgets/transfer_page.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/utils/item_search.dart';
@@ -81,16 +85,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     CredentialExchangeBridge.setHandlers(
-      onReady: _drainCredentialExchange,
-      onError: (msg) {
-        if (mounted) _snack(credentialTransferError(msg));
+      onReady: () async {
+        if (!mounted || _locking) return;
+        _backupPrompt.deferForTransfer();
+        await _drainCredentialExchange();
       },
     );
-    _refreshAll();
-    _startSyncWatch();
-    unawaited(_enforceAccountTotp());
-    unawaited(_autoUnlockSavedSecondaryAccounts());
-    unawaited(_drainCredentialExchange());
+    unawaited(_openAccount());
   }
 
   @override
@@ -111,30 +112,42 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   bool _accountTotpPageOpen = false;
 
-  /// Every account needs its two-factor code: an account without one shows the page that sets it
-  /// up, and it cannot be closed before.
-  Future<void> _enforceAccountTotp() async {
-    if (_accountTotpPageOpen || !mounted) return;
-    final bool enabled;
-    try {
-      enabled = await accountTotpEnabled();
-    } catch (_) {
-      // The vault locked meanwhile: the check runs again at the next unlock.
-      return;
-    }
-    if (enabled || !mounted) return;
+  bool _accountVerified = false;
+  int _accountGeneration = 0;
+
+  /// Do not load items or publish them to AutoFill while verification is pending.
+  Future<bool> _enforceAccountTotp() async {
+    if (_accountTotpPageOpen || !mounted || _locking) return false;
     _accountTotpPageOpen = true;
     try {
-      await Navigator.of(context).push<bool>(
-        MaterialPageRoute(
-          fullscreenDialog: true,
-          builder: (_) => const AccountTotpPage(mandatory: true),
-        ),
-      );
+      if (!await accountTotpReady()) {
+        if (!mounted || _locking) return false;
+        // A previously configured folder may carry this device's signed factor.
+        // Never block a local code prompt on iCloud or enable a backup here.
+        if (!_icloudInitialized && _accountGeneration == 0) {
+          unawaited(_resumeVerificationSync(_accountGeneration));
+        }
+        final fresh = _accountGeneration == 0 && await BiometricStore.backupSetupPending();
+        if (!mounted || _locking) return false;
+        final confirmed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(
+            builder: (_) => AccountTotpPage(mandatory: true, freshAccount: fresh),
+          ),
+        );
+        if (!mounted || _locking) return false;
+        if (confirmed != true || !await accountTotpReady()) {
+          await _lockNow();
+          return false;
+        }
+      }
+      if (!mounted || _locking) return false;
+      return true;
+    } catch (_) {
+      await _lockNow();
+      return false;
     } finally {
       _accountTotpPageOpen = false;
     }
-    if (mounted) await _refreshAll(silent: true);
   }
 
   bool _locking = false;
@@ -144,6 +157,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final accounts = await listAccounts();
       if (!mounted || _locking) return;
       final activeBefore = accounts.where((a) => a.active).firstOrNull?.id;
+      if (activeBefore == null) return;
       var unlockedAny = false;
       for (final acc in accounts) {
         if (!mounted || _locking) return;
@@ -162,92 +176,235 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (!mounted || _locking) return;
       if (unlockedAny) {
-        if (activeBefore != null) {
-          try {
-            await setActiveAccount(accountId: activeBefore);
-          } catch (_) {}
-        }
-        if (mounted && !_locking) await _refreshAll(silent: true);
+        await setActiveAccount(accountId: activeBefore);
+        if (!await accountTotpReady()) await _lockNow();
       }
-    } catch (_) {}
+    } catch (_) {
+      await _lockNow();
+    }
   }
 
+  Future<void> _openAccount() async {
+    _lockPolicy = await BiometricStore.readLockPolicy();
+    if (!mounted || _locking) return;
+    if (!await _enforceAccountTotp() || !mounted || _locking) return;
+    await _offerBackupSetup();
+    if (!mounted || _locking) return;
+    // Opening a secondary temporarily changes the active session in Rust.
+    // Restore the verified account before allowing refreshes or imports.
+    await _autoUnlockSavedSecondaryAccounts();
+    if (!mounted || _locking) return;
+    setState(() => _accountVerified = true);
+    _startSyncWatch();
+    // An import should not wait behind the security audit or cloud sync.
+    await _drainCredentialExchange();
+    if (mounted && !_locking) await _refreshAll();
+  }
+
+  final _backupPrompt = OptionalBackupPrompt();
   bool _credentialExchangeBusy = false;
+  bool _credentialExchangeRequested = false;
+
+  bool get _french => WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
 
   Future<void> _drainCredentialExchange() async {
-    if (!mounted || _credentialExchangeBusy) return;
+    if (!mounted || !_accountVerified || _accountTotpPageOpen || _locking) return;
+    if (_credentialExchangeBusy) {
+      _credentialExchangeRequested = true;
+      return;
+    }
+    final generation = _accountGeneration;
+    bool isCurrent() => mounted && !_locking && _accountVerified &&
+        !_accountTotpPageOpen && generation == _accountGeneration;
     _credentialExchangeBusy = true;
     try {
       final err = await CredentialExchangeBridge.consumeLastError();
-      if (err != null && err.isNotEmpty && mounted) {
-        _snack(credentialTransferError(err));
-      }
-      while (true) {
+      if (err != null && err.isNotEmpty && isCurrent()) await _transferError(credentialTransferError(err));
+      while (isCurrent()) {
         final payload = await CredentialExchangeBridge.peekPendingPayload();
         if (payload == null || payload.isEmpty) break;
-        final accounts = await listAccounts();
-        final target = accounts.where((a) => a.active && a.unlocked).firstOrNull;
-        if (!mounted || target == null) return;
+        if (!isCurrent() || !await accountTotpReady() || !isCurrent()) return;
+        final List<TransferKey> keys;
+        try {
+          keys = TransferKey.read(payload);
+        } on FormatException {
+          await CredentialExchangeBridge.ackPendingPayload();
+          if (isCurrent()) {
+            await _transferError(_french
+                ? 'Transfert incomplet. Les originaux restent dans le gestionnaire source.'
+                : 'Incomplete transfer. The originals remain in the source app.');
+          }
+          continue;
+        }
         final source = credentialTransferSource(payload);
-        final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
         if (source == null) {
           await CredentialExchangeBridge.ackPendingPayload();
-          if (mounted) {
-            _snack(fr
+          if (isCurrent()) {
+            await _transferError(_french
                 ? 'Sélectionnez un seul compte source et relancez le transfert.'
                 : 'Select one source account and start the transfer again.');
           }
           continue;
         }
-        final destination = target.name.trim().isEmpty ? target.email : target.name;
-        final accepted = await showDialog<bool>(
-          context: context,
-          barrierDismissible: false,
-          builder: (ctx) => AlertDialog(
-            title: Text(fr ? 'Importer dans « $destination » ?' : 'Import into “$destination”?'),
-            content: Text(fr
-                ? 'Source : $source\n\nSeuls les coffres correspondants seront complétés. Les archives, les fiches ambiguës et les champs déjà remplis resteront intacts.'
-                : 'From $source\n\nOnly matching vaults will be updated. Archived items, ambiguous matches and populated fields will stay unchanged.'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: Text(fr ? 'Annuler' : 'Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: Text(fr ? 'Importer' : 'Import'),
-              ),
-            ],
-          ),
-        );
-        if (!mounted) return;
-        if (accepted != true) {
+        final accounts = await listAccounts();
+        final active = accounts.where((account) => account.active).firstOrNull;
+        final vaults = (await listVaults()).where((vault) =>
+          const {'owner', 'editor', 'admin', 'manager', 'coowner'}.contains(vault.role)).toList();
+        if (!mounted || !isCurrent() || active == null || !active.unlocked) return;
+        final destination = active.name.trim().isEmpty ? active.email : active.name;
+        final preview = await previewCredentialExchange(jsonPayload: payload);
+        if (!mounted || !isCurrent()) return;
+        final selection = await chooseTransfer(context, keys, destination, vaults, preview: preview, source: source);
+        if (!isCurrent()) return;
+        if (selection == null) {
           await CredentialExchangeBridge.ackPendingPayload();
           continue;
         }
+        final (:key, :target) = selection;
+        final current = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
+        if (!isCurrent() || current?.id != active.id || !await accountTotpReady() || !isCurrent()) return;
         final report = await importCredentialExchange(
-          jsonPayload: payload,
-          accountId: target.id,
+          reviewedRoutes: preview.routes,
+          jsonPayload: key == null ? payload : key.selectedPayload(vaultId: target!),
+          accountId: active.id,
         );
         await CredentialExchangeBridge.ackPendingPayload();
-        if (!mounted) return;
+        if (!isCurrent()) return;
         await _refreshAll(silent: true);
-        if (!mounted) return;
-        if (report.itemsUpdated + report.itemsCreated > BigInt.zero) {
-          unawaited(syncNow().catchError((_) => 0));
+        if (isCurrent()) {
+          await _showTransferReport(report, preview: key == null ? preview : null);
         }
-        _snack(credentialTransferSummary(report, french: fr));
       }
-    } catch (_) {
-      if (mounted) {
+    } catch (error) {
+      if (isCurrent()) {
+        if (error.toString().contains('TRANSFER_DESTINATIONS_CHANGED')) {
+          await _transferError(_text('Vaults changed. Review the destinations again.', 'Les coffres ont changé. Vérifiez à nouveau les destinations.'));
+          return;
+        }
         final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
-        _snack(fr
+        await _transferError(fr
             ? 'Transfert interrompu. Vérifiez le compte déverrouillé avant de réessayer.'
             : 'Transfer interrupted. Check the unlocked account before retrying.');
       }
     } finally {
       _credentialExchangeBusy = false;
+      if (_credentialExchangeRequested) {
+        _credentialExchangeRequested = false;
+        unawaited(_drainCredentialExchange());
+      }
     }
+  }
+
+  Future<bool> _syncTransfer() async {
+    try {
+      return await syncNow() > 0;
+    } catch (_) {
+      // The local import is already committed. Do not retry the import.
+      return false;
+    }
+  }
+
+  Future<void> _transferError(String message) async {
+    if (!mounted || _locking) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (ctx) => TransferPage(
+        title: _text('Import', 'Import'),
+        caption: _text('Import interrupted', 'Import interrompu'),
+        icon: Icons.info_outline,
+        action: _text('Close', 'Fermer'),
+        onAction: () => Navigator.pop(ctx),
+        children: [TransferNote(message)],
+      ),
+    ));
+  }
+
+  Future<void> _showTransferReport(MobileCxfReport report, {MobileTransferPreview? preview}) async {
+    final passwords = report.passwordsAdded;
+    final keys = report.passkeysImported;
+    final codes = report.totpsAdded;
+    final changed = report.itemsUpdated + report.itemsCreated;
+    final (count, label) = passwords > BigInt.zero
+        ? (passwords, passwordCount(passwords, added: true))
+        : keys > BigInt.zero
+            ? (keys, keys == BigInt.one ? _text('Passkey added', 'Clé d’accès ajoutée') : _text('Passkeys added', 'Clés d’accès ajoutées'))
+            : codes > BigInt.zero
+                ? (codes, codes == BigInt.one ? _text('Authenticator added', 'Code 2FA ajouté') : _text('Authenticators added', 'Codes 2FA ajoutés'))
+                : (changed, transferEntries(changed, added: true));
+    await _transferResult(
+      count: count,
+      caption: label,
+      changed: changed > BigInt.zero,
+      note: report.itemsDeferred > BigInt.zero
+          ? credentialTransferSummary(report, french: _french)
+          : null,
+      details: [
+        if (preview != null)
+          TransferRow(Icons.password, _text('Passwords detected', 'Mots de passe détectés'), value: '${preview.passwordsCount}'),
+        TransferRow(Icons.password, _text('Passwords added', 'Mots de passe ajoutés'), value: '$passwords'),
+        TransferRow(Icons.vpn_key_outlined, _text('Passkeys added', 'Clés d’accès ajoutées'), value: '$keys'),
+        TransferRow(Icons.timer_outlined, _text('Authenticators added', 'Codes 2FA ajoutés'), value: '$codes'),
+        if (report.totalItems > changed + report.itemsDeferred)
+          TransferRow(Icons.check_circle_outline, _text('Entries unchanged', 'Fiches inchangées'), value: '${report.totalItems - changed - report.itemsDeferred}'),
+        if (report.passkeysSkipped > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Duplicate passkeys', 'Clés d’accès en double'), value: '${report.passkeysSkipped}'),
+        TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.itemsCreated}'),
+        TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
+        if (report.itemsDeferred > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Entries to review', 'Fiches à vérifier'), value: '${report.itemsDeferred}'),
+        if (report.deferredUnassigned > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('No destination selected', 'Aucune destination choisie'), value: '${report.deferredUnassigned}'),
+        if (report.deferredMissingVault > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Destination unavailable', 'Coffre de destination indisponible'), value: '${report.deferredMissingVault}'),
+        if (report.deferredAmbiguousVault > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Multiple possible vaults', 'Plusieurs coffres possibles'), value: '${report.deferredAmbiguousVault}'),
+        if (report.deferredReadOnly > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Restricted or read-only vault', 'Coffre restreint ou en lecture seule'), value: '${report.deferredReadOnly}'),
+        if (report.deferredUnsupported > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Unsupported entry type', 'Type de fiche non pris en charge'), value: '${report.deferredUnsupported}'),
+        if (report.deferredInvalidTotp > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Invalid 2FA setup', 'Configuration 2FA invalide'), value: '${report.deferredInvalidTotp}'),
+        if (report.deferredUnmatchedLogin > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('No unique editable login', 'Aucune fiche unique modifiable'), value: '${report.deferredUnmatchedLogin}'),
+        if (preview != null && preview.collections.isNotEmpty)
+          TransferRow(Icons.folder_outlined, _text('Source vaults', 'Coffres source'), value: preview.collections.join(', ')),
+      ],
+    );
+  }
+
+  Future<void> _transferResult({
+    required BigInt count,
+    required String caption,
+    required bool changed,
+    required List<Widget> details,
+    String? note,
+  }) async {
+    final generation = _accountGeneration;
+    bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
+    if (!current()) return;
+    final sync = changed ? _syncTransfer() : null;
+    final canConfigure = !_icloudAutoBackup && _activeAccount?.isPrimary == true;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (ctx) => TransferResultPage(
+        count: count, caption: caption, details: details, note: note, sync: sync,
+        onBackup: !canConfigure ? null : () async {
+          if (!current()) return null;
+          String? saved;
+          final available = ICloudBackupBridge.getContainerPath().then((path) => path != null);
+          await Navigator.of(ctx).push(MaterialPageRoute<void>(
+            builder: (_) => BackupSetupPage(
+              icloudAvailable: available,
+              choose: (choice) async {
+                if (!current() || !await _chooseBackup(choice, inline: true)) return false;
+                if (choice == BackupChoice.files) saved = _text('Encrypted copy saved', 'Copie chiffrée enregistrée');
+                if (choice == BackupChoice.icloud) saved = _text('iCloud Drive enabled', 'iCloud Drive activé');
+                return true;
+              },
+            ),
+          ));
+          return saved;
+        },
+      ),
+    ));
   }
 
   void _startSyncWatch() {
@@ -297,52 +454,132 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<String?> _syncIcloudAutoBackupState() async {
-    final containerPath = await ICloudBackupBridge.getContainerPath();
-    if (containerPath == null) return null;
-    if (!_icloudInitialized) {
-      _icloudInitialized = true;
-      final savedPref = await BiometricStore.readIcloudAutoBackup();
-      final shouldEnable = savedPref ?? true;
-      if (shouldEnable) {
-        final currentFolder = await getSyncFolder();
-        if (currentFolder != containerPath) {
-          try {
-            await setSyncFolder(path: containerPath);
-          } catch (_) {
-            // Keep running even if iCloud folder sync is temporarily unavailable
-          }
-        }
-        try {
-          await setAutoBackupEnabled(enabled: true);
-        } catch (_) {}
-      }
+  Future<void> _resumeVerificationSync(int generation) async {
+    bool pending() => mounted && !_locking && !_accountVerified && generation == _accountGeneration;
+    try {
+      if (await BiometricStore.readIcloudAutoBackup() != true || !pending()) return;
+      final path = await ICloudBackupBridge.getContainerPath();
+      if (path == null || !pending() || await getSyncFolder() == path || !pending()) return;
+      await configureAccountBackup(accountId: 'primary', path: path, snapshot: false);
+    } catch (err) {
+      if (pending()) _snack(deviceUnlockError(err));
     }
-    return containerPath;
   }
 
-  Future<bool> _toggleIcloudAutoBackup(bool enable) async {
+  String _text(String english, String french) =>
+      WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr' ? french : english;
+
+  Future<void> _offerBackupSetup() async {
+    try {
+      // Only local account creation sets pending. No preference is a normal
+      // state for paired, restored and pre-existing vaults.
+      if (!await BiometricStore.backupSetupPending() || !mounted || _locking) return;
+      final accounts = await listAccounts();
+      if (!mounted || _locking || !accounts.any((a) => a.active && a.isPrimary)) return;
+      final account = await accountTotpContext();
+      if (!mounted || _locking) return;
+      if (account.otherDevices != 0) {
+        await BiometricStore.finishPendingBackupSetup();
+        return;
+      }
+      final status = await currentStatus();
+      if (!mounted || _locking) return;
+      var saved = false;
+      if (status.hasRecoveryCode) {
+        final confirmed = await Navigator.of(context).push<bool>(
+          MaterialPageRoute(builder: (_) => const ResumeRecoveryPage()),
+        );
+        if (confirmed == null || !mounted || _locking) return;
+        saved = confirmed;
+      }
+      if (!saved && !await _showRecoveryPage()) return;
+      if (!mounted || _locking) return;
+      // Leaving the optional destination page is equivalent to choosing later.
+      // Do not ask for recovery confirmation again after a normal unlock.
+      await BiometricStore.finishPendingBackupSetup();
+      if (!mounted || _locking) return;
+      await _backupPrompt.show(
+        context,
+        hasTransfer: CredentialExchangeBridge.hasIncomingTransfer,
+        icloudAvailable: () async => await ICloudBackupBridge.getContainerPath() != null,
+        choose: _chooseBackup,
+      );
+    } catch (err) {
+      if (mounted && !_locking) _snack(deviceUnlockError(err));
+    }
+  }
+
+  Future<bool> _chooseBackup(BackupChoice choice, {bool inline = false}) async {
+    if (!mounted || _locking) return false;
+    if (choice == BackupChoice.icloud) return _toggleIcloudAutoBackup(true, inline: inline);
+    if (choice == BackupChoice.files) {
+      final bytes = await exportAutoBackupBytes();
+      if (!mounted || _locking) return false;
+      final saved = await FilePicker.saveFile(
+        fileName: 'localvault-${DateTime.now().millisecondsSinceEpoch}.lvbk',
+        bytes: bytes,
+      );
+      if (saved == null || !mounted || _locking) return false;
+      if (!inline) _snack(_text('Encrypted backup saved.', 'Sauvegarde chiffrée enregistrée.'));
+    }
+    return true;
+  }
+
+  Future<String?> _syncIcloudAutoBackupState(String accountId) async {
+    final generation = _accountGeneration;
+    final root = await ICloudBackupBridge.getContainerPath();
+    if (root == null || !mounted || _locking || generation != _accountGeneration) return null;
+    final path = ICloudBackupBridge.accountPath(root, accountId);
+    if (!_icloudInitialized) {
+      _icloudInitialized = true;
+      final savedPref = await BiometricStore.readIcloudAutoBackup(accountId: accountId);
+      if (savedPref == true && generation == _accountGeneration && !_locking) {
+        try {
+          if (await getSyncFolder() != path || !await getAutoBackupEnabled()) {
+            await configureAccountBackup(accountId: accountId, path: path, snapshot: false);
+          }
+        } catch (err) {
+          _icloudInitialized = false;
+          if (mounted && !_locking) _snack(deviceUnlockError(err));
+        }
+      }
+    }
+    return path;
+  }
+
+  Future<bool> _toggleIcloudAutoBackup(bool enable, {bool inline = false}) async {
     if (_icloudBusy) return _icloudAutoBackup;
+    final accountId = _activeAccount?.id ?? 'primary';
+    final generation = _accountGeneration;
     setState(() => _icloudBusy = true);
     try {
-      await BiometricStore.saveIcloudAutoBackup(enable);
-      if (enable) {
-        final path = _icloudBackupPath ?? await ICloudBackupBridge.getContainerPath();
-        if (path == null) {
-          _snack('iCloud Drive indisponible : activez iCloud Drive dans Réglages iOS.');
-          return false;
-        }
-        await setSyncFolder(path: path);
-        await setAutoBackupEnabled(enabled: true);
-        await backupFolderNow();
-        _snack('Sauvegarde automatique iCloud Drive activée.');
-      } else {
-        await setAutoBackupEnabled(enabled: false);
-        _snack('Sauvegarde automatique iCloud Drive désactivée.');
+      final root = enable ? await ICloudBackupBridge.getContainerPath() : null;
+      if (enable && root == null) {
+        if (inline) throw StateError('iCloud Drive unavailable');
+        _snack(_text('Enable iCloud Drive in iOS Settings.', 'Activez iCloud Drive dans les réglages iOS.'));
+        return false;
+      }
+      final path = root == null ? '' : ICloudBackupBridge.accountPath(root, accountId);
+      final previous = await getSyncFolder();
+      if (!mounted || _locking || generation != _accountGeneration) return false;
+      await configureAccountBackup(accountId: accountId, path: path, snapshot: enable);
+      try {
+        await BiometricStore.saveIcloudAutoBackup(enable, accountId: accountId);
+      } catch (_) {
+        await configureAccountBackup(accountId: accountId, path: previous, snapshot: false);
+        rethrow;
+      }
+      if (!mounted || _locking || generation != _accountGeneration) return false;
+      setState(() => _icloudAutoBackup = enable);
+      if (!inline) {
+        _snack(enable
+            ? _text('Automatic iCloud Drive backups enabled.', 'Sauvegarde automatique iCloud Drive activée.')
+            : _text('Automatic iCloud Drive backups disabled.', 'Sauvegarde automatique iCloud Drive désactivée.'));
       }
       await _refreshAll(silent: true);
     } catch (err) {
-      _snack('Erreur iCloud Drive : $err');
+      if (inline) rethrow;
+      if (mounted && !_locking) _snack(deviceUnlockError(err));
     } finally {
       if (mounted) setState(() => _icloudBusy = false);
     }
@@ -361,6 +598,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _refreshAll({bool silent = false}) async {
+    final generation = _accountGeneration;
+    bool isCurrent() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
+    if (!isCurrent()) return;
     if (!silent) setState(() => _loading = true);
     try {
       // Phase 1: fast core data so Accueil & Éléments render immediately without waiting on audit/backups.
@@ -377,6 +617,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final sortMode = await BiometricStore.readItemSortMode();
       final itemUsage = await BiometricStore.readItemUsageMap();
       final rev = await syncRevision();
+      if (!isCurrent()) return;
       _lastSyncRevision = rev;
 
       final activeAcc = accounts.where((a) => a.active).firstOrNull ??
@@ -391,7 +632,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       }
 
-      if (!mounted) return;
       setState(() {
         _accounts = accounts;
         _vaults = vaults;
@@ -406,7 +646,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _loading = false;
       });
 
-      unawaited(AutofillBridge.syncFromVault());
+      unawaited(AutofillBridge.syncFromVault(isCurrent: isCurrent));
 
       // Phase 2: security score and device preferences. Peer and backup lists load in Settings.
       final audit = await securityAudit();
@@ -421,10 +661,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           bioSupported && bioPref != false && await BiometricStore.hasSavedSecret();
       final supported = await AutofillBridge.isSupported();
       final enabled = supported ? await AutofillBridge.isEnabled() : false;
-      final icloudPath = await _syncIcloudAutoBackupState();
-      final autoBackupEnabled = await getAutoBackupEnabled();
+      if (!isCurrent()) return;
+      final icloudPath = activeAcc == null ? null : await _syncIcloudAutoBackupState(activeAcc.id);
+      final autoBackupEnabled = await getAutoBackupEnabled() && await getSyncFolder() == icloudPath;
 
-      if (!mounted) return;
+      if (!isCurrent()) return;
       setState(() {
         _icloudBackupPath = icloudPath;
         _icloudAutoBackup = autoBackupEnabled && icloudPath != null;
@@ -440,7 +681,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _autofillEnabled = enabled;
       });
     } catch (err) {
-      if (mounted) {
+      if (isCurrent()) {
         setState(() => _loading = false);
         if (!silent) _snack('Erreur de chargement : $err');
       }
@@ -755,7 +996,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (mounted) setState(() => _lockPolicy = policy);
           },
           hasRecovery: _hasRecovery,
-          onCreateRecovery: _showRecoveryDialog,
+          onCreateRecovery: _showRecoveryPage,
           autoClearClipboard: _autoClearClipboard,
           onAutoClearClipboardChanged: (enabled) async {
             if (mounted) setState(() => _autoClearClipboard = enabled);
@@ -871,18 +1112,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _openAddAccountSheet() async {
+    if (!_accountVerified || _locking) return;
+    _suspendAccount();
     final added = await showModalBottomSheet<MobileAccount>(
       context: context,
       isScrollControlled: true,
-      showDragHandle: true,
+      enableDrag: false,
+      showDragHandle: false,
       builder: (_) => AddAccountSheet(
         biometricLabel: _biometricLabel,
       ),
     );
-    if (added == null || !mounted) return;
-    setState(_resetFiltersAndSearch);
-    await _refreshAll();
-    _snack('Compte « ${added.name} » ouvert.');
+    if (added == null) {
+      await _resumePreviousAccount();
+      return;
+    }
+    if (await _loadChangedAccount() && mounted) {
+      _snack('Compte « ${added.name} » ouvert.');
+    }
   }
 
   Future<void> _editAccountProfileDialog(MobileAccount account) async {
@@ -981,7 +1228,63 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
+  void _suspendAccount() {
+    setState(() {
+      _accountGeneration++;
+      _icloudInitialized = false;
+      _icloudAutoBackup = false;
+      _icloudBackupPath = null;
+      _accountVerified = false;
+    });
+  }
+
+  Future<void> _resumePreviousAccount() async {
+    if (!mounted || _locking) return;
+    final generation = _accountGeneration;
+    final previous = _activeAccount;
+    if (previous == null) {
+      await _lockNow();
+      return;
+    }
+    try {
+      await setActiveAccount(accountId: previous.id);
+      if (!await accountTotpReady()) {
+        await _lockNow();
+        return;
+      }
+      if (!mounted || _locking || generation != _accountGeneration) return;
+      setState(() => _accountVerified = true);
+      await _drainCredentialExchange();
+    } catch (_) {
+      await _lockNow();
+    }
+  }
+
+  Future<bool> _loadChangedAccount() async {
+    if (!mounted || _locking) return false;
+    final generation = ++_accountGeneration;
+    setState(() {
+      _accountVerified = false;
+      _resetFiltersAndSearch();
+      _accounts = [];
+      _vaults = [];
+      _allItems = [];
+      _filteredItems = [];
+      _audit = null;
+    });
+    if (!await _enforceAccountTotp() || !mounted || _locking || generation != _accountGeneration) {
+      return false;
+    }
+    setState(() => _accountVerified = true);
+    await _drainCredentialExchange();
+    if (!mounted || _locking || generation != _accountGeneration) return false;
+    await _refreshAll();
+    return mounted && !_locking && generation == _accountGeneration;
+  }
+
   Future<void> _switchToAccount(MobileAccount account) async {
+    if (!_accountVerified || _locking) return;
+    _suspendAccount();
     try {
       if (account.unlocked) {
         await setActiveAccount(accountId: account.id);
@@ -999,106 +1302,112 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           } catch (_) {}
         }
         if (!unlocked) {
+          if (!mounted || _locking) return;
           final ok = await _promptUnlockAccount(account);
-          if (!ok) return;
+          if (!ok) {
+            await _resumePreviousAccount();
+            return;
+          }
         }
       }
-      if (!mounted) return;
-      setState(_resetFiltersAndSearch);
-      await _refreshAll();
-      _snack('Compte « ${account.name} » actif.');
-      await _enforceAccountTotp();
+      if (await _loadChangedAccount() && mounted) {
+        _snack('Compte « ${account.name} » actif.');
+      }
     } catch (err) {
-      if (mounted) _snack('Impossible d\'ouvrir ce compte : $err');
+      await _resumePreviousAccount();
+      if (mounted && !_locking) _snack('Impossible d\'ouvrir ce compte : $err');
     }
   }
 
   Future<bool> _promptUnlockAccount(MobileAccount account) async {
-    final passCtrl = TextEditingController();
+    var password = '';
     var remember = true;
     String? errMsg;
     var busy = false;
-    final result = await showDialog<bool>(
+    final unlocked = await showDialog<bool>(
       context: context,
+      barrierDismissible: false,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          title: Text('Déverrouiller ${account.name}'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              TextField(
-                controller: passCtrl,
-                autofocus: true,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Mot de passe',
-                  border: OutlineInputBorder(),
+        builder: (ctx, setLocal) => PopScope(
+          canPop: !busy,
+          child: AlertDialog(
+            title: Text('Déverrouiller ${account.name}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  onChanged: (value) => password = value,
+                  autofocus: true,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Mot de passe',
+                    border: OutlineInputBorder(),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text('Mémoriser avec $_biometricLabel', style: const TextStyle(fontSize: 13.5)),
-                value: remember,
-                onChanged: busy ? null : (v) => setLocal(() => remember = v),
-              ),
-              if (errMsg != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  errMsg!,
-                  style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12.5),
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Mémoriser avec $_biometricLabel', style: const TextStyle(fontSize: 13.5)),
+                  value: remember,
+                  onChanged: busy ? null : (v) => setLocal(() => remember = v),
                 ),
+                if (errMsg != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    errMsg!,
+                    style: TextStyle(color: Theme.of(ctx).colorScheme.error, fontSize: 12.5),
+                  ),
+                ],
               ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
+                child: const Text('Annuler'),
+              ),
+              FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        final pw = password;
+                        if (pw.isEmpty) return;
+                        setLocal(() {
+                          busy = true;
+                          errMsg = null;
+                        });
+                        try {
+                          await withNewDeviceCode(
+                            ctx,
+                            (totpCode) => unlockSecondaryAccount(
+                              accountId: account.id,
+                              password: pw,
+                              deviceName: BiometricStore.deviceDisplayName(),
+                              totpCode: totpCode,
+                            ),
+                          );
+                          if (remember) {
+                            try {
+                              await BiometricStore.saveAccountSecret(account.id, pw);
+                            } catch (_) {}
+                          }
+                          if (ctx.mounted) Navigator.of(ctx).pop(true);
+                        } catch (err) {
+                          if (!ctx.mounted) return;
+                          setLocal(() {
+                            busy = false;
+                            errMsg = deviceUnlockError(err);
+                          });
+                        }
+                      },
+                child: const Text('Déverrouiller'),
+              ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
-              child: const Text('Annuler'),
-            ),
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      final pw = passCtrl.text;
-                      if (pw.isEmpty) return;
-                      setLocal(() {
-                        busy = true;
-                        errMsg = null;
-                      });
-                      try {
-                        await withNewDeviceCode(
-                          ctx,
-                          (totpCode) => unlockSecondaryAccount(
-                            accountId: account.id,
-                            password: pw,
-                            deviceName: BiometricStore.deviceDisplayName(),
-                            totpCode: totpCode,
-                          ),
-                        );
-                        if (remember) {
-                          try {
-                            await BiometricStore.saveAccountSecret(account.id, pw);
-                          } catch (_) {}
-                        }
-                        if (ctx.mounted) Navigator.of(ctx).pop(true);
-                      } catch (err) {
-                        if (!ctx.mounted) return;
-                        setLocal(() {
-                          busy = false;
-                          errMsg = deviceUnlockError(err);
-                        });
-                      }
-                    },
-              child: const Text('Déverrouiller'),
-            ),
-          ],
         ),
       ),
     );
-    passCtrl.dispose();
-    return result == true;
+    return unlocked == true;
   }
 
   Future<void> _confirmRemoveSecondaryAccount(MobileAccount account) async {
@@ -1131,9 +1440,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await removeSecondaryAccount(accountId: account.id);
       await BiometricStore.clearAccountSecret(account.id);
       if (!mounted) return;
-      setState(_resetFiltersAndSearch);
-      await _refreshAll();
-      _snack('Compte « ${account.name} » retiré.');
+      if (await _loadChangedAccount() && mounted) {
+        _snack('Compte « ${account.name} » retiré.');
+      }
     } catch (err) {
       if (mounted) _snack('Impossible de retirer ce compte : $err');
     }
@@ -1199,8 +1508,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             await _editAccountProfileDialog(acc);
                           } else if (action == 'lock') {
                             await lockSecondaryAccount(accountId: acc.id);
-                            await _refreshAll();
-                            _snack('Compte « ${acc.name} » verrouillé.');
+                            if (await _loadChangedAccount() && mounted) {
+                              _snack('Compte « ${acc.name} » verrouillé.');
+                            }
                           } else if (action == 'remove') {
                             await _confirmRemoveSecondaryAccount(acc);
                           }
@@ -1345,125 +1655,114 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _import1Pux() async {
+    final generation = _accountGeneration;
+    bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['1pux'],
     );
     final filePath = picked.firstOrNull?.path;
-    if (filePath == null) return;
+    if (filePath == null || !current()) return;
     try {
       final preview = await preview1Pux(path: filePath);
-      if (!mounted) return;
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Importer depuis 1Password (.1pux)'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text('Coffres détectés : ${preview.vaults.length}'),
-              Text('Éléments actifs : ${preview.totalItems}'),
-              if (preview.totalArchived > BigInt.zero) Text('Éléments archivés : ${preview.totalArchived}'),
+      if (!mounted || !current()) return;
+      final confirm = await Navigator.of(context).push(MaterialPageRoute<bool>(
+        builder: (ctx) => TransferPage(
+          title: _text('From 1Password', 'Depuis 1Password'),
+          count: preview.passwordsCount > BigInt.zero ? preview.passwordsCount : preview.totalItems,
+          caption: preview.passwordsCount > BigInt.zero
+              ? passwordCount(preview.passwordsCount, added: false)
+              : transferEntries(preview.totalItems, added: false),
+          onCancel: () => Navigator.pop(ctx, false),
+          action: _text('Import all', 'Tout importer'),
+          onAction: () => Navigator.pop(ctx, true),
+          children: [
+            TransferGroup([
+              TransferRow(Icons.folder_outlined, _text('Source vaults', 'Coffres source'),
+                value: preview.vaults.map((v) => v.name).join(', ')),
+              if (preview.totalArchived > BigInt.zero)
+                TransferRow(Icons.archive_outlined, _text('Archived', 'Archives'), value: '${preview.totalArchived}'),
               if (preview.attachmentsSkipped.isNotEmpty)
-                Text('Pièces jointes ignorées : ${preview.attachmentsSkipped.length}'),
-            ],
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Annuler')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('Importer')),
+                TransferRow(Icons.attachment, _text('Attachments excluded', 'Pièces jointes exclues'), value: '${preview.attachmentsSkipped.length}'),
+            ]),
+            TransferNote(_text('Transfer passkeys separately from 1Password on this iPhone.',
+              'Transférez les clés d’accès séparément depuis 1Password sur cet iPhone.')),
           ],
         ),
-      );
-      if (confirm != true) return;
+      ));
+      if (confirm != true || !current()) return;
       final report = await import1Pux(path: filePath, preserveVaults: true);
-      _snack('${report.imported} élément(s) importé(s), ${report.vaultsCreated.length} coffre(s) créé(s).');
-      await _refreshAll();
-    } catch (err) {
-      _snack('Import impossible : $err');
+      if (!current()) return;
+      await _refreshAll(silent: true);
+      if (!current()) return;
+      final changed = report.imported + report.itemsUpdated;
+      final review = report.itemsAmbiguous + report.itemsConflicting;
+      final passwords = report.passwordsAdded;
+      await _transferResult(
+        count: passwords > BigInt.zero ? passwords : changed,
+        changed: changed > BigInt.zero,
+        caption: passwords > BigInt.zero ? passwordCount(passwords, added: true) : transferEntries(changed, added: true),
+        note: review > BigInt.zero ? _text('Entries to review: $review', 'Fiches à vérifier : $review') : null,
+        details: [
+          TransferRow(Icons.password, _text('Passwords detected', 'Mots de passe détectés'), value: '${preview.passwordsCount}'),
+          TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.imported}'),
+          TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
+          TransferRow(Icons.info_outline, _text('Skipped', 'Fiches ignorées'), value: '${report.itemsSkipped}'),
+          TransferRow(Icons.archive_outlined, _text('Archived', 'Archives'), value: '${report.archived}'),
+          TransferRow(Icons.delete_outline, _text('Deleted entries skipped', 'Fiches supprimées ignorées'), value: '${report.skippedTrashed}'),
+          TransferRow(Icons.attachment, _text('Attachments skipped', 'Pièces jointes ignorées'), value: '${report.attachmentsSkipped.length}'),
+        ],
+      );
+    } catch (_) {
+      if (current()) await _transferError(_text('Check your 1Password file and destination vaults.', 'Vérifiez le fichier 1Password et les coffres de destination.'));
     }
   }
 
   Future<void> _importPasskeysCxf() async {
-    final action = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Importer vos passkeys'),
-        content: const Text(
-          'Depuis 1Password sur iOS 26+ : ouvrez 1Password > Réglages > Avancé > Exporter > choisissez LocalVault. '
-          'Toutes vos passkeys et leurs dates de création seront fusionnées automatiquement sur vos fiches existantes.\n\n'
-          'Vous pouvez aussi importer un fichier FIDO CXF (.cxf / .json).',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop('close'),
-            child: const Text('Fermer'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop('file'),
-            child: const Text('Choisir un fichier .cxf'),
-          ),
+    final generation = _accountGeneration;
+    bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
+    final importFile = await Navigator.of(context).push(MaterialPageRoute<bool>(
+      builder: (ctx) => TransferPage(
+        title: _text('Import', 'Import'),
+        caption: _text('Transfer passkeys', 'Transférer des clés d’accès'),
+        onCancel: () => Navigator.pop(ctx, false),
+        action: _text('Choose a CXF file', 'Choisir un fichier CXF'),
+        onAction: () => Navigator.pop(ctx, true),
+        children: [
+          TransferNote(_text(
+            'On iOS 26 or later, open 1Password and go to Settings > Advanced > Start Export. Choose LocalVault.',
+            'Sur iOS 26 ou plus récent, ouvrez 1Password, puis Réglages > Avancé > Démarrer l’exportation. Choisissez LocalVault.')),
         ],
       ),
-    );
-    if (action != 'file') return;
+    ));
+    if (importFile != true || !current()) return;
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['cxf', 'json'],
     );
     final filePath = picked.firstOrNull?.path;
-    if (filePath == null) return;
+    if (filePath == null || !current()) return;
     try {
       final report = await importCxfFile(path: filePath);
-      await _refreshAll();
-      unawaited(syncNow().catchError((_) => 0));
-      _snack(
-        '${report.passkeysImported} passkey(s) importée(s) · ${report.itemsUpdated} fiche(s) enrichie(s).',
-      );
-    } catch (err) {
-      _snack('Import CXF impossible : $err');
+      if (!current()) return;
+      await _refreshAll(silent: true);
+      if (current()) await _showTransferReport(report);
+    } catch (_) {
+      if (current()) await _transferError(_text('Check your CXF file and destination vaults.', 'Vérifiez le fichier CXF et les coffres de destination.'));
     }
   }
 
-  Future<bool> _showRecoveryDialog() async {
+  Future<bool> _showRecoveryPage() async {
     try {
       final code = await createRecoveryCode();
-      if (!mounted) return false;
+      if (!mounted || _locking) return false;
       setState(() => _hasRecovery = true);
-      await showDialog<void>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: const Text('Code de récupération'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Conservez ce code hors ligne. Il permet de réinitialiser votre mot de passe sans perdre vos données.',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 12),
-              SelectableText(
-                code,
-                style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.w700, fontSize: 14),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () {
-                Clipboard.setData(ClipboardData(text: code));
-                _snack('Code copié.');
-              },
-              child: const Text('Copier'),
-            ),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('J\'ai noté')),
-          ],
-        ),
+      final saved = await Navigator.of(context).push<bool>(
+        MaterialPageRoute(builder: (_) => RecoveryCodePage(code: code)),
       );
-      return true;
+      return saved == true;
     } catch (err) {
-      _snack(err.toString());
+      if (mounted && !_locking) _snack(deviceUnlockError(err));
       return false;
     }
   }
@@ -2524,6 +2823,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    if (!_accountVerified) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
     final activePage = switch (_tab) {
       0 => _buildHomeTab(),
       1 => _buildItemsTab(),
@@ -3071,11 +3373,8 @@ String? credentialTransferSource(String payload) {
 }
 
 String credentialTransferSummary(MobileCxfReport report, {required bool french}) {
-  final created = report.itemsCreated;
-  final updated = report.itemsUpdated;
-  final keys = report.passkeysImported;
   final deferred = report.itemsDeferred;
   return french
-      ? 'Créations : $created · Mises à jour : $updated · Clés ajoutées : $keys · À vérifier : $deferred'
-      : 'Created $created · Updated $updated · Passkeys added $keys · To review $deferred';
+      ? 'À vérifier : $deferred. Consultez le détail pour connaître les motifs.'
+      : 'To review: $deferred. See details for the reasons.';
 }

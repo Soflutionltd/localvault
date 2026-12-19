@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/widgets/vault_icon.dart';
+import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/widgets/privacy_policy_tile.dart';
 import 'package:mobile/screens/account_totp_page.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
@@ -2290,6 +2291,9 @@ class _DevicesPage extends StatefulWidget {
 }
 
 class _DevicesPageState extends State<_DevicesPage> {
+  String _text(String english, String french) =>
+      WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr' ? french : english;
+
   List<MobilePeer> _peers = [];
   String _pairingPayload = '';
   bool _loading = true;
@@ -2341,12 +2345,83 @@ class _DevicesPageState extends State<_DevicesPage> {
     );
     if (scanned == null || scanned.trim().isEmpty || !mounted) return;
     try {
-      await acceptPairing(payload: scanned.trim());
-      _snack('Appareil connecté et synchronisé.');
-      await _reload();
+      final payload = scanned.trim();
+      final preview = await previewDeviceLink(payload: payload);
+      final active = (await listAccounts()).singleWhere((account) => account.active);
+      if (!mounted) return;
+      final approved = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(_text('Link this device?', 'Associer cet appareil ?')),
+          content: SingleChildScrollView(child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(active.email.isEmpty ? active.name : active.email),
+              Text(preview.name, maxLines: 2, overflow: TextOverflow.ellipsis),
+              const SizedBox(height: 12),
+              Text(preview.code, style: Theme.of(ctx).textTheme.headlineMedium),
+              const SizedBox(height: 12),
+              Text(_text('Approve only if the codes match on both devices.',
+                  'Autorisez uniquement si les codes sont identiques sur les deux appareils.')),
+            ],
+          )),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: Text(_text('Cancel', 'Annuler'))),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: Text(_text('Allow', 'Autoriser'))),
+          ],
+        ),
+      );
+      if (!mounted || approved != true) return;
+      if (preview.request) {
+        final proof = await _confirmLink();
+        if (!mounted || proof == null) return;
+        await authorizeComputer(payload: payload, accountId: active.id,
+            totpCode: proof.code, currentPassword: proof.password);
+        _snack(_text('Approved. Keep LocalVault open while you finish on the Mac.',
+            'Autorisation envoyée. Gardez LocalVault ouvert et terminez sur le Mac.'));
+      } else {
+        final source = await previewPairingQr(payload: payload);
+        if (!mounted) return;
+        if (source.accountEmail != null && source.accountEmail!.isNotEmpty &&
+            active.email.isNotEmpty && source.accountEmail!.toLowerCase() != active.email.toLowerCase()) {
+          _snack(_text('Different account. Use Add account instead.',
+              'Compte différent. Utilisez « Ajouter un compte ».'));
+          return;
+        }
+        if (!(await listAccounts()).any((account) => account.active && account.id == active.id) || !mounted) return;
+        await acceptPairing(payload: payload);
+        _snack(_text('Device linked and synced.', 'Appareil connecté et synchronisé.'));
+      }
+      if (mounted) await _reload();
     } catch (err) {
-      _snack(err.toString());
+      final message = err.toString();
+      if (message.contains('LINK_FAILED') || message.contains('INVALID_PAIRING_QR')) {
+        _snack(_text('Check Wi-Fi and scan a fresh QR code.', 'Vérifiez le Wi-Fi et scannez un nouveau QR code.'));
+      } else {
+        _snack(deviceUnlockError(err));
+      }
     }
+  }
+
+  Future<({String code, String? password})?> _confirmLink() async {
+    if (!await accountTotpEnabled()) {
+      _snack(_text('Set up two-factor authentication in Security first.',
+          'Activez d’abord la double authentification dans Sécurité.'));
+      return null;
+    }
+    if (!mounted) return null;
+    final code = await _askTwoFactorCode(context);
+    if (!mounted || code == null) return null;
+    final presence = await BiometricStore.confirmPresence(
+      _text('Confirm the new device', 'Confirmez l’ajout d’un appareil'),
+    );
+    if (!mounted || presence == PresenceCheck.canceled) return null;
+    String? password;
+    if (presence == PresenceCheck.unavailable) {
+      password = await _askMasterPassword(context);
+      if (password == null) return null;
+    }
+    return (code: code, password: password);
   }
 
   Future<void> _showQr() async {
@@ -2354,26 +2429,10 @@ class _DevicesPageState extends State<_DevicesPage> {
       String? code;
       String? password;
       if (await pairingNeedsTwoFactor()) {
-        if (!await accountTotpEnabled()) {
-          _snack('Activez d\'abord la double authentification du compte (Réglages > Sécurité).');
-          return;
-        }
-        if (!mounted) return;
-        code = await _askTwoFactorCode(context);
-        if (code == null) return;
-        final presence = await BiometricStore.confirmPresence(
-          'Confirmez l\'ajout d\'un nouvel appareil',
-        );
-        if (presence == PresenceCheck.canceled) {
-          _snack('Action annulée.');
-          return;
-        }
-        if (presence == PresenceCheck.unavailable) {
-          // No Face ID, Touch ID or passcode on this phone: the master password stands in.
-          if (!mounted) return;
-          password = await _askMasterPassword(context);
-          if (password == null) return;
-        }
+        final proof = await _confirmLink();
+        if (!mounted || proof == null) return;
+        code = proof.code;
+        password = proof.password;
       }
       final pairing = await getPairingPayload(totpCode: code, currentPassword: password);
       if (mounted) setState(() => _pairingPayload = pairing);

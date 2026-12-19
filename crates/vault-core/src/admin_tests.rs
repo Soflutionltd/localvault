@@ -963,6 +963,30 @@ fn company_factor(store: &mut Store) -> String {
 }
 
 #[test]
+fn apple_import_does_not_grant_company_owners_access_to_new_collections() {
+    let (_a, mut owner) = fresh("owner.db");
+    let (_b, mut partner) = fresh("partner.db");
+    let personal = owner.ensure_personal_vault().unwrap();
+    company_factor(&mut owner);
+    let anchor = owner.create_vault("Office", VaultKind::Shared).unwrap();
+    let code = company_factor(&mut partner);
+    partner.consent_to_company(anchor, &owner.identity().unwrap().ed25519, &code).unwrap();
+    owner.grant_company_ownership(anchor, &partner.identity().unwrap(), "partner@example.org", "owner@example.org").unwrap();
+    let payload = serde_json::json!({"accounts":[{
+        "collections":[{"title":"Studio","items":[{"item":"sample"}]}],
+        "items":[{"id":"sample","title":"Sample","credentials":[
+            {"type":"basic-auth","userName":{"value":"user@example.org"},"password":{"value":"fixture"}}
+        ]}]
+    }]}).to_string();
+    let preview = owner.preview_apple_destinations(&payload).unwrap();
+    assert_eq!(preview[0].target, crate::AppleVaultTarget::Personal(Some(personal)));
+    assert_eq!(owner.import_apple_exchange(&payload, None).unwrap().items_created, 1);
+    assert_eq!(owner.list_items(personal).unwrap().len(), 1);
+    assert_eq!(owner.list_members(personal).unwrap().len(), 1);
+    assert_eq!(owner.list_vaults().unwrap().len(), 2);
+}
+
+#[test]
 fn company_consent_is_exclusive_and_can_be_cancelled_before_approval() {
     let (_a, a) = fresh("a.db");
     let (_b, mut b) = fresh("b.db");

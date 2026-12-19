@@ -65,14 +65,39 @@ fn read_cxf_or_zip_file(path: &Path) -> Result<String> {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfPreview {
+    #[serde(default)]
+    pub passwords_count: u64,
     pub exporter: String,
     pub total_items: u64,
     pub passkeys_count: u64,
     pub collections: Vec<String>,
 }
 
+/// Disjoint counts only. No account names or credentials leave the store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CxfDeferrals {
+    pub unassigned: u64,
+    pub missing_vault: u64,
+    pub ambiguous_vault: u64,
+    pub read_only: u64,
+    pub unsupported: u64,
+    pub invalid_totp: u64,
+    pub unmatched_login: u64,
+}
+
+impl CxfDeferrals {
+    pub fn total(&self) -> u64 {
+        self.unassigned + self.missing_vault + self.ambiguous_vault + self.read_only
+            + self.unsupported + self.invalid_totp + self.unmatched_login
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfImportReport {
+    #[serde(default)]
+    pub passwords_added: u64,
+    #[serde(default)]
+    pub totps_added: u64,
     pub exporter: String,
     pub items_created: u64,
     pub items_updated: u64,
@@ -80,6 +105,8 @@ pub struct CxfImportReport {
     pub passkeys_skipped: u64,
     pub total_items: u64,
     pub items_deferred: u64,
+    #[serde(default)]
+    pub deferrals: CxfDeferrals,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +142,7 @@ pub fn preview_cxf_json(json_str: &str) -> Result<CxfPreview> {
         .map(|entry| entry.draft.passkeys.len() as u64)
         .sum();
     Ok(CxfPreview {
+        passwords_count: parsed.items.iter().filter(|entry| !entry.draft.password.is_empty()).count() as u64,
         exporter: parsed.exporter,
         total_items: parsed.items.len() as u64,
         passkeys_count,
@@ -345,12 +373,8 @@ fn parse_cxf_item(
                             pk.rp_id.clone()
                         };
                     }
-                    if !passkeys.iter().any(|known: &Passkey| {
-                        known.rp_id.eq_ignore_ascii_case(&pk.rp_id)
-                            && normalize_b64url_str(&known.credential_id) == normalize_b64url_str(&pk.credential_id)
-                    }) {
-                        passkeys.push(pk);
-                    }
+                    // Verify repeated IDs against the key material before counting them as skipped.
+                    passkeys.push(pk);
                 }
             }
             "basic-auth" | "basicauthentication" | "basic_auth" => {

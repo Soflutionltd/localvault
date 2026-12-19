@@ -492,6 +492,7 @@ mod sharing {
                     "sample_titles": ["Boulangerie en ligne", "Mairie", "Vidéo à la demande", "Banque"],
                 }),
                 Command::Preview1Pux { .. } => json!({
+                    "logins_without_passkeys": 84, "passkeys_count": 0, "multi_allowed": true,
                     "account_name": "Camille Martin", "total_items": 120, "attachments_count": 4, "skipped_trashed": 2,
                     "attachments_skipped": ["facture.pdf"],
                     "vaults": [

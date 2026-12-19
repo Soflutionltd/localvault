@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `ensure_manifest_loaded`, `find_mobile_field`, `load_mobile_tfa_overlay`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `two_factor_failures`, `with_all_unlocked_stores`, `with_store_mut`, `with_store`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `issue_mobile_pairing`, `load_mobile_tfa_overlay`, `mobile_cxf_report`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `transfer_routes`, `two_factor_failures`, `with_store_mut`, `with_store`, `with_verified_autofill_stores`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`, `PendingLinkedTotp`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
 /// Names this phone, before any vault opens: the account's two-factor code is asked once on each
@@ -254,11 +254,19 @@ Future<Mobile1PuxReport> import1Pux({
   targetVaultId: targetVaultId,
 );
 
+Future<MobileTransferPreview> previewCredentialExchange({
+  required String jsonPayload,
+}) => RustLib.instance.api.crateApiVaultPreviewCredentialExchange(
+  jsonPayload: jsonPayload,
+);
+
 /// Keep the destination pinned while importing, even if a background unlock changes the active session.
 Future<MobileCxfReport> importCredentialExchange({
+  required List<MobileTransferRoute> reviewedRoutes,
   required String jsonPayload,
   required String accountId,
 }) => RustLib.instance.api.crateApiVaultImportCredentialExchange(
+  reviewedRoutes: reviewedRoutes,
   jsonPayload: jsonPayload,
   accountId: accountId,
 );
@@ -323,6 +331,26 @@ Future<bool> moveTotpToItem({
 Future<bool> accountTotpEnabled() =>
     RustLib.instance.api.crateApiVaultAccountTotpEnabled();
 
+Future<bool> accountTotpReady() =>
+    RustLib.instance.api.crateApiVaultAccountTotpReady();
+
+/// Fetch before asking for a short-lived code. Flutter only receives a
+/// single-use handle, bound to this unlocked session, never the sealed factor.
+Future<String> prepareLinkedTotp() =>
+    RustLib.instance.api.crateApiVaultPrepareLinkedTotp();
+
+/// Validate a synced factor or recover it from an already linked device. Do not
+/// hold the session lock across network I/O or confirm a different session.
+Future<void> confirmSyncedTotp({
+  required String code,
+  String? pairingQr,
+  String? recoveryId,
+}) => RustLib.instance.api.crateApiVaultConfirmSyncedTotp(
+  code: code,
+  pairingQr: pairingQr,
+  recoveryId: recoveryId,
+);
+
 Future<MobileTotpContext> accountTotpContext() =>
     RustLib.instance.api.crateApiVaultAccountTotpContext();
 
@@ -354,8 +382,21 @@ Future<void> replaceAccountTotp({
   code: code,
 );
 
-/// True when showing the pairing code needs the account's two-factor code: the new device would
-/// join as administrator of the account's protected vaults.
+Future<DeviceLinkPreview> previewDeviceLink({required String payload}) =>
+    RustLib.instance.api.crateApiVaultPreviewDeviceLink(payload: payload);
+
+Future<void> authorizeComputer({
+  required String payload,
+  required String totpCode,
+  String? currentPassword,
+  required String accountId,
+}) => RustLib.instance.api.crateApiVaultAuthorizeComputer(
+  payload: payload,
+  totpCode: totpCode,
+  currentPassword: currentPassword,
+  accountId: accountId,
+);
+
 Future<bool> pairingNeedsTwoFactor() =>
     RustLib.instance.api.crateApiVaultPairingNeedsTwoFactor();
 
@@ -378,6 +419,18 @@ Future<int> syncNow() => RustLib.instance.api.crateApiVaultSyncNow();
 
 Future<BigInt> syncRevision() =>
     RustLib.instance.api.crateApiVaultSyncRevision();
+
+/// Bind the folder to the verified account, never whichever session happened to
+/// become active while iCloud was responding. No peer needs to be online.
+Future<void> configureAccountBackup({
+  required String accountId,
+  required String path,
+  required bool snapshot,
+}) => RustLib.instance.api.crateApiVaultConfigureAccountBackup(
+  accountId: accountId,
+  path: path,
+  snapshot: snapshot,
+);
 
 Future<int> setSyncFolder({required String path}) =>
     RustLib.instance.api.crateApiVaultSetSyncFolder(path: path);
@@ -510,7 +563,34 @@ Future<List<MobileAutofillPasskey>> listAutofillPasskeys() =>
 Future<List<MobileAutofillProfile>> listAutofillProfiles() =>
     RustLib.instance.api.crateApiVaultListAutofillProfiles();
 
+/// True when showing the pairing code needs the account's two-factor code: the new device would
+/// join as administrator of the account's protected vaults.
+class DeviceLinkPreview {
+  final String name;
+  final String code;
+  final bool request;
+
+  const DeviceLinkPreview({
+    required this.name,
+    required this.code,
+    required this.request,
+  });
+
+  @override
+  int get hashCode => name.hashCode ^ code.hashCode ^ request.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeviceLinkPreview &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          code == other.code &&
+          request == other.request;
+}
+
 class Mobile1PuxPreview {
+  final BigInt passwordsCount;
   final String accountName;
   final List<Mobile1PuxVaultPreview> vaults;
   final BigInt totalItems;
@@ -519,6 +599,7 @@ class Mobile1PuxPreview {
   final List<String> attachmentsSkipped;
 
   const Mobile1PuxPreview({
+    required this.passwordsCount,
     required this.accountName,
     required this.vaults,
     required this.totalItems,
@@ -529,6 +610,7 @@ class Mobile1PuxPreview {
 
   @override
   int get hashCode =>
+      passwordsCount.hashCode ^
       accountName.hashCode ^
       vaults.hashCode ^
       totalItems.hashCode ^
@@ -541,6 +623,7 @@ class Mobile1PuxPreview {
       identical(this, other) ||
       other is Mobile1PuxPreview &&
           runtimeType == other.runtimeType &&
+          passwordsCount == other.passwordsCount &&
           accountName == other.accountName &&
           vaults == other.vaults &&
           totalItems == other.totalItems &&
@@ -550,6 +633,11 @@ class Mobile1PuxPreview {
 }
 
 class Mobile1PuxReport {
+  final BigInt passwordsAdded;
+  final BigInt itemsUpdated;
+  final BigInt itemsAmbiguous;
+  final BigInt itemsConflicting;
+  final BigInt itemsSkipped;
   final BigInt imported;
   final BigInt archived;
   final List<String> vaultsCreated;
@@ -557,6 +645,11 @@ class Mobile1PuxReport {
   final List<String> attachmentsSkipped;
 
   const Mobile1PuxReport({
+    required this.passwordsAdded,
+    required this.itemsUpdated,
+    required this.itemsAmbiguous,
+    required this.itemsConflicting,
+    required this.itemsSkipped,
     required this.imported,
     required this.archived,
     required this.vaultsCreated,
@@ -566,6 +659,11 @@ class Mobile1PuxReport {
 
   @override
   int get hashCode =>
+      passwordsAdded.hashCode ^
+      itemsUpdated.hashCode ^
+      itemsAmbiguous.hashCode ^
+      itemsConflicting.hashCode ^
+      itemsSkipped.hashCode ^
       imported.hashCode ^
       archived.hashCode ^
       vaultsCreated.hashCode ^
@@ -577,6 +675,11 @@ class Mobile1PuxReport {
       identical(this, other) ||
       other is Mobile1PuxReport &&
           runtimeType == other.runtimeType &&
+          passwordsAdded == other.passwordsAdded &&
+          itemsUpdated == other.itemsUpdated &&
+          itemsAmbiguous == other.itemsAmbiguous &&
+          itemsConflicting == other.itemsConflicting &&
+          itemsSkipped == other.itemsSkipped &&
           imported == other.imported &&
           archived == other.archived &&
           vaultsCreated == other.vaultsCreated &&
@@ -937,6 +1040,8 @@ class MobileCxfExport {
 }
 
 class MobileCxfReport {
+  final BigInt passwordsAdded;
+  final BigInt totpsAdded;
   final BigInt itemsDeferred;
   final String exporter;
   final BigInt itemsCreated;
@@ -944,8 +1049,17 @@ class MobileCxfReport {
   final BigInt passkeysImported;
   final BigInt passkeysSkipped;
   final BigInt totalItems;
+  final BigInt deferredUnassigned;
+  final BigInt deferredMissingVault;
+  final BigInt deferredAmbiguousVault;
+  final BigInt deferredReadOnly;
+  final BigInt deferredUnsupported;
+  final BigInt deferredInvalidTotp;
+  final BigInt deferredUnmatchedLogin;
 
   const MobileCxfReport({
+    required this.passwordsAdded,
+    required this.totpsAdded,
     required this.itemsDeferred,
     required this.exporter,
     required this.itemsCreated,
@@ -953,30 +1067,55 @@ class MobileCxfReport {
     required this.passkeysImported,
     required this.passkeysSkipped,
     required this.totalItems,
+    required this.deferredUnassigned,
+    required this.deferredMissingVault,
+    required this.deferredAmbiguousVault,
+    required this.deferredReadOnly,
+    required this.deferredUnsupported,
+    required this.deferredInvalidTotp,
+    required this.deferredUnmatchedLogin,
   });
 
   @override
   int get hashCode =>
+      passwordsAdded.hashCode ^
+      totpsAdded.hashCode ^
       itemsDeferred.hashCode ^
       exporter.hashCode ^
       itemsCreated.hashCode ^
       itemsUpdated.hashCode ^
       passkeysImported.hashCode ^
       passkeysSkipped.hashCode ^
-      totalItems.hashCode;
+      totalItems.hashCode ^
+      deferredUnassigned.hashCode ^
+      deferredMissingVault.hashCode ^
+      deferredAmbiguousVault.hashCode ^
+      deferredReadOnly.hashCode ^
+      deferredUnsupported.hashCode ^
+      deferredInvalidTotp.hashCode ^
+      deferredUnmatchedLogin.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is MobileCxfReport &&
           runtimeType == other.runtimeType &&
+          passwordsAdded == other.passwordsAdded &&
+          totpsAdded == other.totpsAdded &&
           itemsDeferred == other.itemsDeferred &&
           exporter == other.exporter &&
           itemsCreated == other.itemsCreated &&
           itemsUpdated == other.itemsUpdated &&
           passkeysImported == other.passkeysImported &&
           passkeysSkipped == other.passkeysSkipped &&
-          totalItems == other.totalItems;
+          totalItems == other.totalItems &&
+          deferredUnassigned == other.deferredUnassigned &&
+          deferredMissingVault == other.deferredMissingVault &&
+          deferredAmbiguousVault == other.deferredAmbiguousVault &&
+          deferredReadOnly == other.deferredReadOnly &&
+          deferredUnsupported == other.deferredUnsupported &&
+          deferredInvalidTotp == other.deferredInvalidTotp &&
+          deferredUnmatchedLogin == other.deferredUnmatchedLogin;
 }
 
 class MobileFolderBackupEntry {
@@ -1844,16 +1983,21 @@ class MobileTotpContext {
   final String accountName;
   final String accountEmail;
   final int otherDevices;
+  final bool canCreate;
 
   const MobileTotpContext({
     required this.accountName,
     required this.accountEmail,
     required this.otherDevices,
+    required this.canCreate,
   });
 
   @override
   int get hashCode =>
-      accountName.hashCode ^ accountEmail.hashCode ^ otherDevices.hashCode;
+      accountName.hashCode ^
+      accountEmail.hashCode ^
+      otherDevices.hashCode ^
+      canCreate.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1862,7 +2006,8 @@ class MobileTotpContext {
           runtimeType == other.runtimeType &&
           accountName == other.accountName &&
           accountEmail == other.accountEmail &&
-          otherDevices == other.otherDevices;
+          otherDevices == other.otherDevices &&
+          canCreate == other.canCreate;
 }
 
 class MobileTotpSetup {
@@ -1881,6 +2026,67 @@ class MobileTotpSetup {
           runtimeType == other.runtimeType &&
           secret == other.secret &&
           otpauthUri == other.otpauthUri;
+}
+
+enum MobileTransferAction { personal, existing, create, ambiguous, restricted }
+
+class MobileTransferPreview {
+  final List<MobileTransferRoute> routes;
+  final BigInt passwordsCount;
+  final BigInt totalItems;
+  final List<String> collections;
+
+  const MobileTransferPreview({
+    required this.routes,
+    required this.passwordsCount,
+    required this.totalItems,
+    required this.collections,
+  });
+
+  @override
+  int get hashCode =>
+      routes.hashCode ^
+      passwordsCount.hashCode ^
+      totalItems.hashCode ^
+      collections.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileTransferPreview &&
+          runtimeType == other.runtimeType &&
+          routes == other.routes &&
+          passwordsCount == other.passwordsCount &&
+          totalItems == other.totalItems &&
+          collections == other.collections;
+}
+
+class MobileTransferRoute {
+  final String? source;
+  final BigInt entries;
+  final MobileTransferAction action;
+  final String? vaultId;
+
+  const MobileTransferRoute({
+    this.source,
+    required this.entries,
+    required this.action,
+    this.vaultId,
+  });
+
+  @override
+  int get hashCode =>
+      source.hashCode ^ entries.hashCode ^ action.hashCode ^ vaultId.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileTransferRoute &&
+          runtimeType == other.runtimeType &&
+          source == other.source &&
+          entries == other.entries &&
+          action == other.action &&
+          vaultId == other.vaultId;
 }
 
 class MobileVault {

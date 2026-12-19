@@ -10,6 +10,7 @@ use gpui_kit::*;
 use serde_json::Value;
 use vault_desktop_engine::Command;
 
+use crate::language::tr;
 use crate::share_data::{Backend, VaultInfo, vaults_of};
 use crate::share_ui::{
     actions_row, area_box, button, field_label, in_background, note, page, page_header, problem, section_card, select_face, select_list,
@@ -23,7 +24,7 @@ pub enum ImportEvent {
     Close,
     /// Entries were written: the lists of the window are out of date.
     Imported,
-    /// "Voir mes éléments": back to the list of everything.
+    /// tr("View entries"): back to the list of everything.
     ViewItems,
     Toast(String),
 }
@@ -273,6 +274,13 @@ pub fn import_toast(format: Format, attach_only: bool, report: &Value) -> String
 /// What became of the file the entries came from, and whether that is good news. A report
 /// with nothing to say about a file (a pasted text) answers `None`.
 pub fn source_note(format: Format, report: &Value, from_file: bool) -> Option<(String, bool)> {
+    if format == Format::OnePux {
+        let review = count(report, "items_ambiguous") + count(report, "items_conflicting");
+        if review > 0 || !names(report, "attachments_skipped").is_empty() {
+            return Some((format!("{} {} · {} {}. {}", tr("Review required"), review,
+                tr("Attachments not imported"), names(report, "attachments_skipped").len(), tr("Check these matches before removing the source file.")), false));
+        }
+    }
     let deleted = report["source_deleted"].as_bool().unwrap_or(false);
     let failed = report["delete_error"].as_str().filter(|problem| !problem.is_empty());
     match format {
@@ -501,10 +509,17 @@ impl ImportPage {
                 return;
             }
             Some(FileKind::Known(Format::OnePux)) => {
+                self.delete_source = false;
                 self.source = Source::OnePassword;
                 self.format = Format::OnePux;
             }
-            Some(FileKind::Known(format)) => self.format = format,
+            Some(FileKind::Known(format)) => {
+                if format == Format::Cxf {
+                    self.source = Source::Cxf;
+                    self.delete_source = false;
+                }
+                self.format = format;
+            }
             Some(FileKind::Archive) => {}
         }
         self.file_path = path.clone();
@@ -516,7 +531,14 @@ impl ImportPage {
             match found {
                 Ok((format, found)) => {
                     this.format = format;
+                    if format == Format::Cxf {
+                        this.source = Source::Cxf;
+                        this.delete_source = false;
+                    }
                     this.multi_allowed = format == Format::OnePux && found["multi_allowed"] == true;
+                    if this.multi_allowed {
+                        this.mode = Mode::Preserve;
+                    }
                     this.preview = Some(found);
                 }
                 Err(message) => this.error = Some(message.into()),
@@ -541,13 +563,24 @@ impl ImportPage {
     fn finish(&mut self, format: Format, attach_only: bool, from_file: bool, outcome: Result<Value, String>, cx: &mut Context<Self>) {
         self.importing = false;
         match outcome {
-            Ok(report) => {
-                cx.emit(ImportEvent::Toast(import_toast(format, attach_only, &report)));
+            Ok(mut report) => {
+                if format == Format::OnePux && let Some(preview) = &self.preview {
+                    report["logins_without_passkeys"] = preview["logins_without_passkeys"].clone();
+                    report["passkeys_count"] = preview["passkeys_count"].clone();
+                }
+                let toast = if format != Format::Csv && crate::language::code() != "fr" {
+                    let review = count(&report, "items_ambiguous") + count(&report, "items_conflicting");
+                    if review > 0 { format!("{} {review}", tr("Review required")) }
+                    else { tr("Import complete").to_string() }
+                } else { import_toast(format, attach_only, &report) };
+                cx.emit(ImportEvent::Toast(toast));
                 self.report = Some(report);
                 self.report_from_file = from_file;
                 self.preview = None;
                 cx.emit(ImportEvent::Imported);
             }
+            Err(message) if ["Multiple matching entries", "Incomplete passkey", "Conflicting passkey", "Several vaults"]
+                .iter().any(|prefix| message.contains(*prefix)) => self.error = Some(tr("Transfer interrupted. Check the key, matching entries and destination vault.").into()),
             Err(message) => self.error = Some(message.into()),
         }
     }
@@ -698,10 +731,18 @@ impl ImportPage {
                     .flex_col()
                     .gap(px(2.))
                     .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(file_base_name(&self.file_path).to_string()))
-                    .child(note(preview_meta(self.format, found))),
+                    .child(note(if self.format == Format::Csv || crate::language::code() == "fr" {
+                        preview_meta(self.format, found)
+                    } else {
+                        let (source, label, key) = if self.format == Format::OnePux {
+                            ("account_name", tr("Attachments"), "attachments_count")
+                        } else { ("exporter", tr("Passkeys"), "passkeys_count") };
+                        format!("{} · {} {} · {} {}", found[source].as_str().unwrap_or_default(),
+                            tr("Entries"), count(found, "total_items"), label, count(found, key))
+                    })),
             )
             .child(
-                button("import-change", "Changer de fichier", ButtonTone::Secondary, true)
+                button("import-change", tr("Change file"), ButtonTone::Secondary, true)
                     .when(self.importing, |change| change.opacity(0.5))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if !this.importing {
@@ -720,7 +761,7 @@ impl ImportPage {
         }))
     }
 
-    /// "Importer" and "Annuler" under a preview. Nothing to import leaves the first one deaf.
+    /// Import and cancel actions under a preview. Nothing to import leaves the first one deaf.
     fn run_row(&self, label: String, total: u64, cancel: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> Div {
         let enabled = !self.importing && total > 0 && !self.target.is_empty();
         actions_row()
@@ -733,7 +774,7 @@ impl ImportPage {
                         }
                     })),
             )
-            .child(button("import-cancel", "Annuler", ButtonTone::Secondary, false).when(self.importing, |cancel| cancel.opacity(0.5)).on_click(
+            .child(button("import-cancel", tr("Cancel"), ButtonTone::Secondary, false).when(self.importing, |cancel| cancel.opacity(0.5)).on_click(
                 cx.listener(move |this, _, window, cx| {
                     if !this.importing {
                         cancel(this, window, cx);
@@ -776,21 +817,43 @@ impl ImportPage {
             .flex_col()
             .gap(px(10.))
             .child(div().flex().items_center().gap(px(8.)).child(icon(paths::CHECK, 18., 0x34c759)).child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
-            .child(note(report_summary(self.format, report)));
+            .child(note(if self.format == Format::Csv || crate::language::code() == "fr" {
+                report_summary(self.format, report)
+            } else {
+                let created = if self.format == Format::Cxf { "items_created" } else { "imported" };
+                let skipped = if self.format == Format::Cxf { "passkeys_skipped" } else { "items_skipped" };
+                format!("{} {} · {} {} · {} {} · {} {}", tr("Entries created"), count(report, created),
+                    tr("Updated"), count(report, "items_updated"), tr("Skipped"), count(report, skipped),
+                    tr("Passkeys"), count(report, "passkeys_imported"))
+            }));
         if let Some((text, good)) = source_note(self.format, report, self.report_from_file) {
+            let text = if self.format != Format::OnePux || crate::language::code() == "fr"
+                || count(report,"items_ambiguous") + count(report,"items_conflicting") > 0
+                || !names(report,"attachments_skipped").is_empty() { text }
+                else if good { tr("The source file was deleted.").to_string() } else { tr("The unencrypted file remains on your Mac. Keep it secure until you have verified the import.").to_string() };
             done = done.child(div().text_size(px(12.5)).text_color(rgb(if good { 0x1f8a3b } else { 0xb45309 })).child(text));
         }
         let skipped = names(report, "attachments_skipped");
         if self.format == Format::OnePux && !skipped.is_empty() {
             done = done.child(div().text_size(px(12.5)).text_color(rgb(0xb45309)).child(format!(
-                "Pièces jointes non importées ({}) : {}.",
+                "{} ({}) · {}.", tr("Attachments not imported"),
                 skipped.len(),
                 first_names(&skipped, 8)
             )));
         }
         let mut actions = actions_row().child(
-            button("import-view", "Voir mes éléments", ButtonTone::Primary, false).on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::ViewItems))),
+            button("import-view", tr("View entries"), ButtonTone::Primary, false).on_click(cx.listener(|_, _, _, cx| cx.emit(ImportEvent::ViewItems))),
         );
+        if self.format == Format::OnePux && count(report, "logins_without_passkeys") > 0 {
+            actions = actions.child(
+                button("import-transfer-keys", tr("Transfer passkeys"), ButtonTone::Secondary, false)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.start_over(false, window, cx);
+                        this.choose_source(Source::Cxf, cx);
+                        this.delete_source = false;
+                    })),
+            );
+        }
         if let Some((label, keep_source)) = again {
             actions = actions.child(
                 button("import-again", label, ButtonTone::Secondary, false)
@@ -803,29 +866,45 @@ impl ImportPage {
     fn one_pux(&self, cx: &mut Context<Self>) -> Div {
         let mut card = div().flex().flex_col().gap(px(13.)).child(Self::guide_box().child(Self::guide_head(
             Self::guide(
-                "Exporter depuis 1Password (.1pux)",
-                "Menu Fichier > Exporter > choisissez votre compte > « 1Password Unencrypted Export (.1pux) ». Coffres, 2FA, tags, favoris, archives et pièces jointes chiffrées sont conservés.",
+                tr("Export from 1Password"),
+                tr("Choose File > Export, select your account and save a .1pux file. Keep this unencrypted file in a secure location."),
             ),
-            button("open-1password", "Ouvrir 1Password", ButtonTone::Secondary, true)
+            button("open-1password", tr("Open 1Password"), ButtonTone::Secondary, true)
                 .on_click(cx.listener(|this, _, window, cx| this.open_source("1password", "", String::new(), window, cx))),
         )));
         if let Some(report) = &self.report {
-            return card.child(self.report_box("Import terminé".into(), report, Some(("Importer un autre fichier", false)), cx));
+            return card.child(self.report_box(tr("Import complete").into(), report, Some((tr("Import another file"), false)), cx));
         }
         if self.loading {
             return card.child(self.loading_box());
         }
         let Some(found) = self.preview.as_ref().filter(|_| !self.file_path.is_empty()) else {
             return card.child(self.dropzone(
-                "Choisir un fichier .1pux ou le déposer ici",
-                "Tout est lu et chiffré localement. Aucune donnée ne quitte ce Mac.",
+                tr("Choose or drop a .1pux file"),
+                tr("LocalVault reads this file on your Mac."),
                 cx,
             ));
         };
-        card = card.child(self.file_head(found, cx));
+        card = card.child(self.file_head(found, cx))
+            .child(note(format!("{} {} · {} {}",
+                tr("Passkeys included"), count(found, "passkeys_count"),
+                tr("Logins without a passkey in this file"), count(found, "logins_without_passkeys"))))
+            .child(note(tr("Existing passwords are kept. LocalVault fills missing fields only when it finds a unique match.")));
+        if count(found, "logins_without_passkeys") > 0 {
+            card = card.child(note(tr("1Password desktop exports omit passkeys. This file cannot tell you which accounts have one. Import your logins first, then transfer passkeys from your iPhone.")));
+        }
         let existing: Vec<String> = self.vaults.iter().map(|vault| vault.name.clone()).collect();
         let mut list = div().flex().flex_col().rounded(px(10.)).border_1().border_color(neutral_tint(BORDER_ALPHA));
         for (index, (name, badge, new, entries)) in one_pux_vaults(found, &existing).into_iter().enumerate() {
+            let (badge, entries) = if crate::language::code() == "fr" {
+                (badge, entries)
+            } else {
+                let badge = if new { tr("New vault") } else if badge == "Fusionné dans Personnel" { tr("Personal vault") } else { tr("Existing vault") };
+                let vault = &found["vaults"].as_array().into_iter().flatten()
+                    .filter(|v| count(v,"active_count") + count(v,"archived_count") > 0)
+                    .nth(index).unwrap_or(&Value::Null);
+                (badge, format!("{} {} · {} {}", tr("Active entries"), count(vault, "active_count"), tr("Archived"), count(vault, "archived_count")))
+            };
             list = list.child(
                 div()
                     .flex()
@@ -860,21 +939,21 @@ impl ImportPage {
         }
         card = card.child(list);
         if count(found, "skipped_trashed") > 0 {
-            card = card.child(note(format!("{} élément(s) dans la corbeille 1Password seront ignorés.", count(found, "skipped_trashed"))));
+            card = card.child(note(format!("{} {}", tr("Trash ignored"), count(found, "skipped_trashed"))));
         }
         let skipped = names(found, "attachments_skipped");
         if !skipped.is_empty() {
             card = card.child(div().text_size(px(12.5)).text_color(rgb(0xb45309)).child(format!(
-                "Remarque : {} pièce(s) jointe(s) introuvable(s) dans l'archive ou dépassant 25 Mo ({}). Les champs texte et secrets de ces fiches seront bien importés.",
+                "{} {} ({})", tr("Attachments not imported"),
                 skipped.len(),
                 first_names(&skipped, 5)
             )));
         }
         let mut modes = div().flex().flex_col().gap(px(9.));
         for (index, (mode, label)) in [
-            (Mode::Preserve, "Conserver les coffres de 1Password et compléter les fiches correspondantes"),
-            (Mode::Single, "Tout fusionner dans un seul coffre (sans doublons) :"),
-            (Mode::AttachOnly, "Compléter uniquement les fiches déjà importées (2FA, mots de passe, pièces jointes, sans créer de nouveaux éléments)"),
+            (Mode::Preserve, tr("Keep the original vaults and complete matching entries")),
+            (Mode::Single, tr("Merge into one vault")),
+            (Mode::AttachOnly, tr("Update matching entries only")),
         ]
         .into_iter()
         .enumerate()
@@ -892,46 +971,46 @@ impl ImportPage {
         }
         let total = count(found, "total_items");
         let label = if self.importing {
-            "Chiffrement et fusion en cours…".to_string()
+            tr("Importing…").to_string()
         } else if self.mode == Mode::AttachOnly {
-            format!("Compléter depuis {total} élément(s)")
+            format!("{} ({total})", tr("Update matching entries only"))
         } else {
-            format!("Importer et fusionner ({total} élément(s))")
+            format!("{} ({total})", tr("Import"))
         };
         card.child(modes)
-            .when(self.mode != Mode::AttachOnly, |card| card.child(self.delete_option("Supprimer le fichier .1pux du disque dès que l’import a réussi (fichier en clair)", cx)))
-            .when(self.mode == Mode::AttachOnly, |card| card.child(note("Seules les fiches du coffre correspondant seront complétées. L’archive reste sur le disque. Supprimez-la après vérification.")))
+            .when(self.mode != Mode::AttachOnly, |card| card.child(self.delete_option(tr("Delete the unencrypted file after a complete import"), cx)))
+            .when(self.mode == Mode::AttachOnly, |card| card.child(note(tr("The unencrypted file remains on your Mac. Keep it secure until you have verified the import."))))
             .child(self.run_row(label, total, |this, window, cx| this.start_over(false, window, cx), cx))
     }
 
     fn cxf(&self, cx: &mut Context<Self>) -> Div {
         let card = div().flex().flex_col().gap(px(13.)).child(Self::guide_box().child(Self::guide(
-            "Importer vos passkeys (1Password iOS 26+ ou fichier FIDO CXF) :",
-            "1Password Desktop n'inclut pas les passkeys dans les fichiers .1pux. Pour transférer vos passkeys 1Password : sur votre iPhone (iOS 26+), ouvrez 1Password > Réglages > Avancé > Exporter > choisissez LocalVault. Vos passkeys et leurs dates de création sont fusionnées sur vos fiches existantes puis synchronisées automatiquement vers ce Mac. Vous pouvez aussi importer ici un fichier FIDO CXF (.cxf / .json).",
+            tr("Transfer passkeys"),
+            tr("On iOS 26 or later, open 1Password, go to Settings > Advanced > Start Export and choose LocalVault. Review the selection and sync the same vault with this Mac. You can also import a CXF file below."),
         )));
         if let Some(report) = &self.report {
-            return card.child(self.report_box("Import des passkeys terminé".into(), report, None, cx));
+            return card.child(self.report_box(tr("Import complete").into(), report, None, cx));
         }
         if self.loading {
             return card.child(self.loading_box());
         }
         let Some(found) = self.preview.as_ref().filter(|_| !self.file_path.is_empty()) else {
             return card.child(self.dropzone(
-                "Choisir un fichier .cxf / .json ou le déposer ici",
-                "Les passkeys sont fusionnées sur vos fiches existantes (même domaine + identifiant).",
+                tr("Choose or drop a CXF file"),
+                tr("LocalVault reads this file on your Mac."),
                 cx,
             ));
         };
         let total = count(found, "total_items");
         let label = if self.importing {
-            "Import et fusion en cours…".to_string()
+            tr("Importing…").to_string()
         } else {
             let passkeys = count(found, "passkeys_count");
-            format!("Importer {} passkey(s) / élément(s)", if passkeys > 0 { passkeys } else { total })
+            format!("{} ({})", tr("Import"), if passkeys > 0 { passkeys } else { total })
         };
         card.child(self.file_head(found, cx))
             .child(self.vault_select(cx))
-            .child(self.delete_option("Supprimer le fichier CXF du disque après l'import (contient des clés en clair)", cx))
+            .child(self.delete_option(tr("Delete the unencrypted file after a complete import"), cx))
             .child(self.run_row(
                 label,
                 total,

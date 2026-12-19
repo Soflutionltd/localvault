@@ -7,7 +7,7 @@ use uuid::Uuid;
 type Grant = (MemberRecord, WrappedKeyRecord, Option<MemberLabel>);
 
 impl Store {
-    fn company_anchor(&self) -> Result<Option<Uuid>> {
+    pub(super) fn company_anchor(&self) -> Result<Option<Uuid>> {
         self.conn.execute_batch("CREATE TABLE IF NOT EXISTS company_consent (
             singleton INTEGER PRIMARY KEY CHECK(singleton = 1), vault_id BLOB NOT NULL, proof_by BLOB NOT NULL
         )")?;

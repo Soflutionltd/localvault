@@ -36,6 +36,40 @@ void main() {
     });
   });
 
+  test('linking and restoring clear only an unfinished creation step', () async {
+    await BiometricStore.finishPendingBackupSetup();
+    expect(await BiometricStore.readIcloudAutoBackup(), isNull);
+    expect(calls, isNot(contains('write')));
+
+    await BiometricStore.startBackupSetup();
+    await BiometricStore.finishPendingBackupSetup();
+    expect(await BiometricStore.backupSetupPending(), isFalse);
+    expect(await BiometricStore.readIcloudAutoBackup(), isFalse);
+
+    for (final chosen in [true, false]) {
+      await BiometricStore.saveIcloudAutoBackup(chosen);
+      calls.clear();
+      await BiometricStore.finishPendingBackupSetup();
+      expect(calls, isNot(contains('write')));
+      expect(await BiometricStore.readIcloudAutoBackup(), chosen);
+    }
+  });
+
+  test('iCloud choices and snapshot rotation are independent for each account', () async {
+    const second = 'acc-0123-abcd';
+    await BiometricStore.startBackupSetup();
+    expect(await BiometricStore.backupSetupPending(), isTrue);
+    await BiometricStore.saveIcloudAutoBackup(true);
+    expect(await BiometricStore.backupSetupPending(), isFalse);
+    expect(await BiometricStore.readIcloudAutoBackup(accountId: second), isNull);
+    await BiometricStore.saveIcloudAutoBackup(false, accountId: second);
+    expect(await BiometricStore.readIcloudAutoBackup(), isTrue);
+    expect(await BiometricStore.readIcloudAutoBackup(accountId: second), isFalse);
+    expect(ICloudBackupBridge.accountPath('/root', 'primary'), '/root');
+    expect(ICloudBackupBridge.accountPath('/root', second), '/root/accounts/$second');
+    expect(() => ICloudBackupBridge.accountPath('/root', '../other'), throwsStateError);
+  });
+
   test('a phone gets one identifier, written once and read back afterwards', () async {
     final first = await BiometricStore.deviceIdentifier();
     expect(first.length, 64);
@@ -66,5 +100,19 @@ void main() {
     override = (call) => call.method == 'write' ? throw PlatformException(code: '-25299') : null;
     await expectLater(BiometricStore.deviceIdentifier(), throwsA(isA<PlatformException>()));
     expect(calls, isNot(contains('delete')));
+  });
+
+  test('simultaneous unlocks enroll one persistent identifier', () async {
+    final ids = await Future.wait(List.generate(3, (_) => BiometricStore.deviceIdentifier()));
+    expect(ids.toSet(), hasLength(1));
+    expect(kept[key], ids.first);
+    expect(calls.where((method) => method == 'write'), hasLength(1));
+  });
+
+  test('a lost first write cannot enroll temporary device trust', () async {
+    override = (call) => call.method == 'write' ? #absent : null;
+    await expectLater(BiometricStore.deviceIdentifier(), throwsStateError);
+    override = null;
+    expect(await BiometricStore.deviceIdentifier(), kept[key]);
   });
 }

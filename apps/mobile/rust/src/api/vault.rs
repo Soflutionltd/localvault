@@ -23,7 +23,16 @@ const MOBILE_USER_AGENT: &str = "LocalVault-Mobile/1.0";
 const PRIMARY_ACCOUNT_ID: &str = "primary";
 
 #[flutter_rust_bridge::frb(ignore)]
+struct PendingLinkedTotp {
+    id: String,
+    created: std::time::Instant,
+    source: vault_core::IdentityPublic,
+    sealed: vault_core::AccountGuardRecord,
+}
+
+#[flutter_rust_bridge::frb(ignore)]
 struct AccountSession {
+    linked_totp: Mutex<Option<PendingLinkedTotp>>,
     node: Node,
     path: PathBuf,
 }
@@ -226,7 +235,7 @@ fn open_mobile_store(
         Ok(None) if !submitted => Err(NEW_DEVICE_NEEDS_TOTP.to_string()),
         Ok(None) => {
             refused();
-            record_two_factor_failure();
+            record_two_factor_failure(true);
             Err("Code 2FA incorrect ou déjà utilisé.".into())
         }
         Err(err) => {
@@ -314,8 +323,35 @@ pub struct MobilePasskey {
     pub created_at_unix: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MobileTransferAction {
+    Personal,
+    Existing,
+    Create,
+    Ambiguous,
+    Restricted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MobileTransferRoute {
+    pub source: Option<String>,
+    pub entries: u64,
+    pub action: MobileTransferAction,
+    pub vault_id: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MobileTransferPreview {
+    pub routes: Vec<MobileTransferRoute>,
+    pub passwords_count: u64,
+    pub total_items: u64,
+    pub collections: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct MobileCxfReport {
+    pub passwords_added: u64,
+    pub totps_added: u64,
     pub items_deferred: u64,
     pub exporter: String,
     pub items_created: u64,
@@ -323,6 +359,13 @@ pub struct MobileCxfReport {
     pub passkeys_imported: u64,
     pub passkeys_skipped: u64,
     pub total_items: u64,
+    pub deferred_unassigned: u64,
+    pub deferred_missing_vault: u64,
+    pub deferred_ambiguous_vault: u64,
+    pub deferred_read_only: u64,
+    pub deferred_unsupported: u64,
+    pub deferred_invalid_totp: u64,
+    pub deferred_unmatched_login: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -485,6 +528,7 @@ pub struct Mobile1PuxVaultPreview {
 
 #[derive(Debug, Clone)]
 pub struct Mobile1PuxPreview {
+    pub passwords_count: u64,
     pub account_name: String,
     pub vaults: Vec<Mobile1PuxVaultPreview>,
     pub total_items: u64,
@@ -495,6 +539,11 @@ pub struct Mobile1PuxPreview {
 
 #[derive(Debug, Clone)]
 pub struct Mobile1PuxReport {
+    pub passwords_added: u64,
+    pub items_updated: u64,
+    pub items_ambiguous: u64,
+    pub items_conflicting: u64,
+    pub items_skipped: u64,
     pub imported: u64,
     pub archived: u64,
     pub vaults_created: Vec<String>,
@@ -700,6 +749,7 @@ pub fn create_secondary_account(
     guard.sessions.insert(
         acc_id.clone(),
         AccountSession {
+            linked_totp: Mutex::new(None),
             node,
             path: db_path,
         },
@@ -833,6 +883,7 @@ pub fn join_secondary_account(
     guard.sessions.insert(
         acc_id.clone(),
         AccountSession {
+            linked_totp: Mutex::new(None),
             node,
             path: db_path,
         },
@@ -910,6 +961,7 @@ pub fn unlock_secondary_account(
     guard.sessions.insert(
         target_id.clone(),
         AccountSession {
+            linked_totp: Mutex::new(None),
             node,
             path: db_path,
         },
@@ -1165,6 +1217,7 @@ pub fn link_device_from_qr(
         guard.sessions.insert(
             PRIMARY_ACCOUNT_ID.to_string(),
             AccountSession {
+                linked_totp: Mutex::new(None),
                 node,
                 path: db_path.clone(),
             },
@@ -1298,6 +1351,7 @@ fn activate_session(
         guard.sessions.insert(
             PRIMARY_ACCOUNT_ID.to_string(),
             AccountSession {
+                linked_totp: Mutex::new(None),
                 node,
                 path: db_path.clone(),
             },
@@ -1737,6 +1791,7 @@ pub fn preview_1pux(path: String) -> Result<Mobile1PuxPreview, String> {
     }
     let preview = preview_1password_1pux_file(Path::new(&path)).map_err(|e| e.to_string())?;
     Ok(Mobile1PuxPreview {
+        passwords_count: preview.passwords_count,
         account_name: preview.account_name,
         vaults: preview
             .vaults
@@ -1771,6 +1826,11 @@ pub fn import_1pux(
             .import_1password_1pux_file(Path::new(&path), mode)
             .map_err(|e| e.to_string())?;
         Ok(Mobile1PuxReport {
+            passwords_added: report.passwords_added,
+            items_updated: report.items_updated,
+            items_ambiguous: report.items_ambiguous,
+            items_conflicting: report.items_conflicting,
+            items_skipped: report.items_skipped,
             imported: report.imported,
             archived: report.archived,
             vaults_created: report.vaults_created,
@@ -1780,23 +1840,43 @@ pub fn import_1pux(
     })
 }
 
-/// Keep the destination pinned while importing, even if a background unlock changes the active session.
-pub fn import_credential_exchange(
-    json_payload: String,
-    account_id: String,
-) -> Result<MobileCxfReport, String> {
+fn transfer_routes(store: &Store, payload: &str) -> Result<Vec<MobileTransferRoute>, String> {
+    use vault_core::AppleVaultTarget::*;
+    store.preview_apple_destinations(payload).map_err(|err| err.to_string())?
+        .into_iter().map(|route| {
+            let (action, id) = match route.target {
+                Personal(id) => (MobileTransferAction::Personal, id),
+                Existing(id) => (MobileTransferAction::Existing, Some(id)),
+                Create => (MobileTransferAction::Create, None),
+                Ambiguous => (MobileTransferAction::Ambiguous, None),
+                ReadOnly => (MobileTransferAction::Restricted, None),
+                Missing | Unassigned => return Err("Incomplete transfer plan".into()),
+            };
+            Ok(MobileTransferRoute {
+                source: route.source,
+                entries: route.entries,
+                action,
+                vault_id: id.map(|id| id.to_string()),
+            })
+        }).collect()
+}
+
+pub fn preview_credential_exchange(json_payload: String) -> Result<MobileTransferPreview, String> {
     let payload = Zeroizing::new(json_payload);
-    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
-    if guard.active_account_id != account_id {
-        return Err("Destination account changed".into());
-    }
-    let session = guard.sessions.get(&account_id).ok_or("Destination account locked")?;
-    let report = session.node.store().lock().unwrap_or_else(|err| err.into_inner())
-        .import_credential_exchange(&payload).map_err(|err| err.to_string())?;
-    if report.items_created + report.items_updated > 0 {
-        session.node.notify_local_change();
-    }
-    Ok(MobileCxfReport {
+    let preview = vault_core::preview_cxf_json(&payload).map_err(|_| "Invalid transfer".to_string())?;
+    let routes = with_store(|store, _| transfer_routes(store, &payload))?;
+    Ok(MobileTransferPreview {
+        routes,
+        passwords_count: preview.passwords_count,
+        total_items: preview.total_items,
+        collections: preview.collections,
+    })
+}
+
+fn mobile_cxf_report(report: vault_core::CxfImportReport) -> MobileCxfReport {
+    MobileCxfReport {
+        passwords_added: report.passwords_added,
+        totps_added: report.totps_added,
         exporter: report.exporter,
         items_created: report.items_created,
         items_updated: report.items_updated,
@@ -1804,7 +1884,51 @@ pub fn import_credential_exchange(
         passkeys_imported: report.passkeys_imported,
         passkeys_skipped: report.passkeys_skipped,
         total_items: report.total_items,
-    })
+        deferred_unassigned: report.deferrals.unassigned,
+        deferred_missing_vault: report.deferrals.missing_vault,
+        deferred_ambiguous_vault: report.deferrals.ambiguous_vault,
+        deferred_read_only: report.deferrals.read_only,
+        deferred_unsupported: report.deferrals.unsupported,
+        deferred_invalid_totp: report.deferrals.invalid_totp,
+        deferred_unmatched_login: report.deferrals.unmatched_login,
+    }
+}
+
+/// Keep the destination pinned while importing, even if a background unlock changes the active session.
+pub fn import_credential_exchange(
+    reviewed_routes: Vec<MobileTransferRoute>,
+    json_payload: String,
+    account_id: String,
+) -> Result<MobileCxfReport, String> {
+    // Only the single-key projection includes a destination. The native exchange
+    // serializes accounts itself and never copies arbitrary top-level fields.
+    #[derive(Deserialize)]
+    struct Selection {
+        #[serde(rename = "selectedVaultId")]
+        vault: Option<Uuid>,
+    }
+    let payload = Zeroizing::new(json_payload);
+    let selection: Selection = serde_json::from_str(&payload)
+        .map_err(|_| "Invalid transfer destination".to_string())?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if guard.active_account_id != account_id {
+        return Err("Destination account changed".into());
+    }
+    let session = guard.sessions.get(&account_id).ok_or("Destination account locked")?;
+    let mut store = session.node.store().lock().unwrap_or_else(|err| err.into_inner());
+    if !device_ready(&store)? {
+        return Err("DEVICE_PROOF_REQUIRED".into());
+    }
+    // A sync between review and confirmation must never redirect entries into a new share.
+    if selection.vault.is_none() && transfer_routes(&store, &payload)? != reviewed_routes {
+        return Err("TRANSFER_DESTINATIONS_CHANGED".into());
+    }
+    let report = store.import_apple_exchange(&payload, selection.vault).map_err(|err| err.to_string())?;
+    drop(store);
+    if report.items_created + report.items_updated > 0 {
+        session.node.notify_local_change();
+    }
+    Ok(mobile_cxf_report(report))
 }
 
 pub fn import_cxf_json(
@@ -1816,18 +1940,13 @@ pub fn import_cxf_json(
         None => None,
     };
     with_store_mut(|store| {
+        if !device_ready(store)? {
+            return Err("DEVICE_PROOF_REQUIRED".into());
+        }
         let report = store
             .import_cxf_json(&json_payload, target_vid)
             .map_err(|e| e.to_string())?;
-        Ok(MobileCxfReport {
-            items_deferred: report.items_deferred,
-            exporter: report.exporter,
-            items_created: report.items_created,
-            items_updated: report.items_updated,
-            passkeys_imported: report.passkeys_imported,
-            passkeys_skipped: report.passkeys_skipped,
-            total_items: report.total_items,
-        })
+        Ok(mobile_cxf_report(report))
     })
 }
 
@@ -1843,15 +1962,7 @@ pub fn import_cxf_file(
         let report = store
             .import_cxf_file(Path::new(&path), target_vid)
             .map_err(|e| e.to_string())?;
-        Ok(MobileCxfReport {
-            items_deferred: report.items_deferred,
-            exporter: report.exporter,
-            items_created: report.items_created,
-            items_updated: report.items_updated,
-            passkeys_imported: report.passkeys_imported,
-            passkeys_skipped: report.passkeys_skipped,
-            total_items: report.total_items,
-        })
+        Ok(mobile_cxf_report(report))
     })
 }
 
@@ -1968,8 +2079,13 @@ pub fn move_totp_to_item(
 const TWO_FACTOR_MAX_FAILURES: usize = 5;
 const TWO_FACTOR_WINDOW: Duration = Duration::from_secs(15 * 60);
 
-fn two_factor_failures() -> &'static Mutex<Vec<std::time::Instant>> {
-    static FAILURES: OnceLock<Mutex<Vec<std::time::Instant>>> = OnceLock::new();
+// The verifier accepts the preceding, current and next 30-second step.
+// Use a rolling window so a step boundary cannot give a code more guesses.
+const OTP_ACCEPTANCE_WINDOW: Duration = Duration::from_secs(3 * 30);
+const OTP_MAX_FAILURES: usize = 3;
+
+fn two_factor_failures() -> &'static Mutex<Vec<(std::time::Instant, bool)>> {
+    static FAILURES: OnceLock<Mutex<Vec<(std::time::Instant, bool)>>> = OnceLock::new();
     FAILURES.get_or_init(|| Mutex::new(Vec::new()))
 }
 
@@ -1977,18 +2093,31 @@ fn check_two_factor_rate_limit() -> Result<(), String> {
     let mut failures = two_factor_failures()
         .lock()
         .unwrap_or_else(|err| err.into_inner());
-    failures.retain(|at| at.elapsed() < TWO_FACTOR_WINDOW);
+    check_attempt_window(&mut failures, std::time::Instant::now())
+}
+
+fn check_attempt_window(
+    failures: &mut Vec<(std::time::Instant, bool)>,
+    now: std::time::Instant,
+) -> Result<(), String> {
+    failures.retain(|(at, _)| now.duration_since(*at) < TWO_FACTOR_WINDOW);
     if failures.len() >= TWO_FACTOR_MAX_FAILURES {
         return Err("Trop d'essais. Réessayez dans 15 minutes.".into());
+    }
+    let recent = failures.iter().filter(|(at, otp)| {
+        *otp && now.duration_since(*at) < OTP_ACCEPTANCE_WINDOW
+    });
+    if recent.count() >= OTP_MAX_FAILURES {
+        return Err("OTP_RATE_LIMIT".into());
     }
     Ok(())
 }
 
-fn record_two_factor_failure() {
+fn record_two_factor_failure(otp: bool) {
     two_factor_failures()
         .lock()
         .unwrap_or_else(|err| err.into_inner())
-        .push(std::time::Instant::now());
+        .push((std::time::Instant::now(), otp));
 }
 
 pub struct MobileTotpSetup {
@@ -2006,12 +2135,111 @@ pub fn account_totp_enabled() -> Result<bool, String> {
     })
 }
 
+fn device_ready(store: &Store) -> Result<bool, String> {
+    Ok(store.has_account_totp().map_err(|e| e.to_string())?.is_some()
+        && !store.needs_totp_on_this_device().map_err(|e| e.to_string())?)
+}
+
+pub fn account_totp_ready() -> Result<bool, String> {
+    with_store(|store, _| device_ready(store))
+}
+
+/// Fetch before asking for a short-lived code. Flutter only receives a
+/// single-use handle, bound to this unlocked session, never the sealed factor.
+pub fn prepare_linked_totp() -> Result<String, String> {
+    check_two_factor_rate_limit()?;
+    let (node, generation) = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        let session = guard.active_session().ok_or("SESSION_CHANGED")?;
+        (session.node.clone(), guard.lock_generation)
+    };
+    let (source, sealed) = shared_runtime()?.block_on(node.linked_guard()).map_err(|err| match err {
+        vault_sync::SyncError::Untrusted => "NOT_LINKED",
+        vault_sync::SyncError::Net(_) => "SYNC_FAILED",
+        _ => "PROTECTION_UNAVAILABLE",
+    })?;
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("SESSION_CHANGED")?;
+    if generation != guard.lock_generation || !std::ptr::eq(active.node.store(), node.store()) {
+        return Err("SESSION_CHANGED".into());
+    }
+    let id = Uuid::new_v4().to_string();
+    let mut pending = active.linked_totp.lock().unwrap_or_else(|err| err.into_inner());
+    *pending = Some(PendingLinkedTotp {
+        id: id.clone(),
+        created: std::time::Instant::now(),
+        source,
+        sealed,
+    });
+    Ok(id)
+}
+
+/// Validate a synced factor or recover it from an already linked device. Do not
+/// hold the session lock across network I/O or confirm a different session.
+pub fn confirm_synced_totp(
+    code: String,
+    pairing_qr: Option<String>,
+    recovery_id: Option<String>,
+) -> Result<(), String> {
+    if pairing_qr.is_some() && recovery_id.is_some() {
+        return Err("SESSION_CHANGED".into());
+    }
+    let code = Zeroizing::new(code);
+    let node = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        guard.active_session().ok_or("SESSION_CHANGED")?.node.clone()
+    };
+    check_two_factor_rate_limit()?;
+    let recovery = if let Some(qr) = pairing_qr {
+        let qr = Zeroizing::new(qr);
+        Some(shared_runtime()?.block_on(node.legacy_guard(&qr)).map_err(|err| match err {
+            vault_sync::SyncError::BadToken => "INVALID_PAIRING_QR",
+            vault_sync::SyncError::Untrusted => "NOT_LINKED",
+            _ => "SYNC_FAILED",
+        })?)
+    } else {
+        None
+    };
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    let active = guard.active_session().ok_or("SESSION_CHANGED")?;
+    if !std::ptr::eq(active.node.store(), node.store()) {
+        return Err("SESSION_CHANGED".into());
+    }
+    let recovery = if let Some(id) = recovery_id {
+        let mut pending = active.linked_totp.lock().unwrap_or_else(|err| err.into_inner());
+        let proof = pending.take_if(|proof| proof.id == id).ok_or("SESSION_CHANGED")?;
+        if proof.created.elapsed() >= Duration::from_secs(90) {
+            return Err("RECOVERY_EXPIRED".into());
+        }
+        Some((proof.source, proof.sealed))
+    } else {
+        recovery
+    };
+    let mut store = node.store().lock().unwrap_or_else(|err| err.into_inner());
+    check_two_factor_rate_limit()?;
+    let verified = if let Some((source, sealed)) = recovery {
+        store.recover_legacy_guard(&source, &sealed, code.trim())
+    } else if store.needs_totp_on_this_device().map_err(|e| e.to_string())? {
+        store.confirm_device_with_totp(code.trim())
+    } else {
+        return Err("SESSION_CHANGED".into());
+    }.map_err(|_| "SYNC_FAILED")?;
+    if !verified {
+        record_two_factor_failure(true);
+        return Err("Code 2FA incorrect ou déjà utilisé.".into());
+    }
+    drop(store);
+    node.notify_local_change();
+    Ok(())
+}
+
 /// The open account, named for the two-factor page, and how many other devices of the person
 /// this phone knows: when there are some, the account's code may already live on one of them.
 pub struct MobileTotpContext {
     pub account_name: String,
     pub account_email: String,
     pub other_devices: u32,
+    pub can_create: bool,
 }
 
 pub fn account_totp_context() -> Result<MobileTotpContext, String> {
@@ -2030,13 +2258,17 @@ pub fn account_totp_context() -> Result<MobileTotpContext, String> {
             .map(|m| (m.name.trim().to_string(), m.email.trim().to_string()))
             .unwrap_or_default()
     };
-    let other_devices = with_store(|store, _| {
-        store.other_own_device_count().map_err(|e| e.to_string())
+    let (other_devices, can_create) = with_store(|store, _| {
+        Ok((
+            store.other_own_device_count().map_err(|e| e.to_string())?,
+            store.can_start_account_totp().map_err(|e| e.to_string())?,
+        ))
     })?;
     Ok(MobileTotpContext {
         account_name,
         account_email,
         other_devices,
+        can_create,
     })
 }
 
@@ -2070,9 +2302,14 @@ pub fn enable_account_totp(current_password: String, secret: String, code: Strin
     check_two_factor_rate_limit()?;
     let current_password = Zeroizing::new(current_password);
     let secret = Zeroizing::new(secret);
+    let mut invalid_code = false;
     let outcome = with_store_mut(|store| {
+        if !store.can_start_account_totp().map_err(|e| e.to_string())? {
+            return Err("RECOVERY_REQUIRED".into());
+        }
         store
             .enable_account_totp(&current_password, &secret, code.trim())
+            .inspect_err(|err| invalid_code = matches!(err, vault_core::Error::Totp(_)))
             .map(|_| ())
             .map_err(|e| match e {
                 vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
@@ -2081,7 +2318,7 @@ pub fn enable_account_totp(current_password: String, secret: String, code: Strin
             })
     });
     if outcome.is_err() {
-        record_two_factor_failure();
+        record_two_factor_failure(invalid_code);
     }
     outcome
 }
@@ -2097,9 +2334,11 @@ pub fn replace_account_totp(
     check_two_factor_rate_limit()?;
     let current_password = Zeroizing::new(current_password);
     let secret = Zeroizing::new(secret);
+    let mut invalid_code = false;
     let outcome = with_store_mut(|store| {
         store
             .replace_account_totp(&current_password, current_code.trim(), &secret, code.trim())
+            .inspect_err(|err| invalid_code = matches!(err, vault_core::Error::Totp(_)))
             .map(|_| ())
             .map_err(|e| match e {
                 vault_core::Error::BadPassword => "Mot de passe incorrect.".to_string(),
@@ -2108,13 +2347,46 @@ pub fn replace_account_totp(
             })
     });
     if outcome.is_err() {
-        record_two_factor_failure();
+        record_two_factor_failure(invalid_code);
     }
     outcome
 }
 
 /// True when showing the pairing code needs the account's two-factor code: the new device would
 /// join as administrator of the account's protected vaults.
+pub struct DeviceLinkPreview {
+    pub name: String,
+    pub code: String,
+    pub request: bool,
+}
+
+pub fn preview_device_link(payload: String) -> Result<DeviceLinkPreview, String> {
+    if let Ok(request) = vault_sync::LinkRequest::parse(&payload) {
+        return Ok(DeviceLinkPreview {
+            name: request.name().to_owned(),
+            code: request.code(),
+            request: true,
+        });
+    }
+    let pairing = vault_sync::parse_pairing_payload(&payload).map_err(|_| "INVALID_PAIRING_QR")?;
+    Ok(DeviceLinkPreview {
+        name: pairing.device_name,
+        code: vault_sync::pairing_code(&payload).map_err(|_| "INVALID_PAIRING_QR")?,
+        request: false,
+    })
+}
+
+pub fn authorize_computer(
+    payload: String,
+    totp_code: String,
+    current_password: Option<String>,
+    account_id: String,
+) -> Result<(), String> {
+    let request = vault_sync::LinkRequest::parse(&payload).map_err(|_| "INVALID_PAIRING_QR")?;
+    let (node, pairing) = issue_mobile_pairing(Some(totp_code), current_password, Some(&account_id))?;
+    shared_runtime()?.block_on(request.reply(&node, &pairing)).map_err(|_| "LINK_FAILED".into())
+}
+
 pub fn pairing_needs_two_factor() -> Result<bool, String> {
     with_store(|store, _| store.administers_protected_vault().map_err(|e| e.to_string()))
 }
@@ -2126,6 +2398,14 @@ pub fn get_pairing_payload(
     totp_code: Option<String>,
     current_password: Option<String>,
 ) -> Result<String, String> {
+    issue_mobile_pairing(totp_code, current_password, None).map(|(_, payload)| payload)
+}
+
+fn issue_mobile_pairing(
+    totp_code: Option<String>,
+    current_password: Option<String>,
+    expected_account: Option<&str>,
+) -> Result<(Node, String), String> {
     let current_password = current_password.map(Zeroizing::new);
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.active_session().ok_or("coffre verrouillé")?;
@@ -2134,13 +2414,19 @@ pub fn get_pairing_payload(
     } else {
         PRIMARY_ACCOUNT_ID
     };
+    if expected_account.is_some_and(|id| id != active_id) {
+        return Err("SESSION_CHANGED".into());
+    }
     {
         let mut store = active
             .node
             .store()
             .lock()
             .map_err(|_| "coffre occupé".to_string())?;
-        if store.administers_protected_vault().map_err(|e| e.to_string())? {
+        if expected_account.is_some() && !device_ready(&store)? {
+            return Err("DEVICE_PROOF_REQUIRED".into());
+        }
+        if expected_account.is_some() || store.administers_protected_vault().map_err(|e| e.to_string())? {
             if store.has_account_totp().map_err(|e| e.to_string())?.is_none() {
                 return Err("Activez d'abord la double authentification du compte (Réglages > Sécurité) : elle protège l'ajout d'un appareil.".into());
             }
@@ -2156,11 +2442,11 @@ pub fn get_pairing_payload(
             if let Some(password) = &current_password
                 && !store.verify_master_password(password).map_err(|e| e.to_string())?
             {
-                record_two_factor_failure();
+                record_two_factor_failure(false);
                 return Err("Mot de passe incorrect.".into());
             }
             if !store.verify_account_totp(&code).map_err(|e| e.to_string())? {
-                record_two_factor_failure();
+                record_two_factor_failure(true);
                 return Err("Code 2FA incorrect ou déjà utilisé.".into());
             }
         }
@@ -2173,6 +2459,7 @@ pub fn get_pairing_payload(
             meta.map(|m| m.email.as_str()),
             meta.map(|m| m.color.as_str()),
         )
+        .map(|pairing| (active.node.clone(), pairing))
         .map_err(|e| e.to_string())
 }
 
@@ -2230,6 +2517,50 @@ pub fn sync_revision() -> u64 {
         .sum()
 }
 
+/// Bind the folder to the verified account, never whichever session happened to
+/// become active while iCloud was responding. No peer needs to be online.
+pub fn configure_account_backup(
+    account_id: String,
+    path: String,
+    snapshot: bool,
+) -> Result<(), String> {
+    let node = {
+        let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+        if guard.active_account_id != account_id {
+            return Err("SESSION_CHANGED".into());
+        }
+        let active = guard.active_session().ok_or("SESSION_CHANGED")?;
+        if snapshot {
+            let store = active.node.store().lock().map_err(|_| "DEVICE_PROOF_REQUIRED")?;
+            if !device_ready(&store)? {
+                return Err("DEVICE_PROOF_REQUIRED".into());
+            }
+        }
+        active.node.clone()
+    };
+    let folder = if path.is_empty() {
+        None
+    } else {
+        let root = PathBuf::from(path);
+        if !root.is_absolute() {
+            return Err("INVALID_BACKUP_PATH".into());
+        }
+        std::fs::create_dir_all(&root).map_err(|_| "BACKUP_WRITE_FAILED")?;
+        Some(root)
+    };
+    let previous = node.sync_folder();
+    let enabled = node.auto_backup_enabled();
+    node.set_auto_backup_enabled(false);
+    node.set_sync_folder(folder.clone());
+    if snapshot && !matches!(node.backup_folder_now(), Ok(Some(_))) {
+        node.set_sync_folder(previous);
+        node.set_auto_backup_enabled(enabled);
+        return Err("BACKUP_WRITE_FAILED".into());
+    }
+    node.set_auto_backup_enabled(folder.is_some());
+    Ok(())
+}
+
 pub fn set_sync_folder(path: String) -> Result<u32, String> {
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     let active = guard.active_session().ok_or("coffre verrouillé")?;
@@ -2241,11 +2572,15 @@ pub fn set_sync_folder(path: String) -> Result<u32, String> {
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         Some(dir)
     };
-    active.node.set_sync_folder(folder.clone());
+    let node = active.node.clone();
+    node.set_sync_folder(folder.clone());
+    // The local unlock and second-factor checks need the session mutex too.
+    // The sync can wait for several offline devices and only needs its node.
+    drop(guard);
     if folder.is_some() {
         let rt = shared_runtime()?;
         let reports = rt
-            .block_on(active.node.sync_now())
+            .block_on(node.sync_now())
             .map_err(|e| e.to_string())?;
         let applied: u64 = reports.iter().map(|r| r.applied_ops).sum();
         return Ok(applied as u32);
@@ -2989,7 +3324,7 @@ pub fn refresh_tfa_directory() -> Result<u32, String> {
 }
 
 pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
-    with_all_unlocked_stores(|stores| {
+    with_verified_autofill_stores(|stores| {
         let mut out = Vec::new();
         for store in stores {
             let items = store.list_all_items().map_err(|e| e.to_string())?;
@@ -3056,7 +3391,7 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
 }
 
 pub fn list_autofill_passkeys() -> Result<Vec<MobileAutofillPasskey>, String> {
-    with_all_unlocked_stores(|stores| {
+    with_verified_autofill_stores(|stores| {
         let mut out = Vec::new();
         for store in stores {
             let items = store.list_all_items().map_err(|e| e.to_string())?;
@@ -3102,7 +3437,7 @@ pub struct MobileAutofillProfile {
 }
 
 pub fn list_autofill_profiles() -> Result<Vec<MobileAutofillProfile>, String> {
-    with_all_unlocked_stores(|stores| {
+    with_verified_autofill_stores(|stores| {
         let mut out = Vec::new();
         for store in stores {
             let items = store.list_all_items().map_err(|e| e.to_string())?;
@@ -3249,7 +3584,7 @@ fn with_store<T>(run: impl FnOnce(&Store, &Path) -> Result<T, String>) -> Result
     run(&store, &active.path)
 }
 
-fn with_all_unlocked_stores<T>(
+fn with_verified_autofill_stores<T>(
     run: impl FnOnce(&[std::sync::MutexGuard<'_, Store>]) -> Result<T, String>,
 ) -> Result<T, String> {
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
@@ -3258,12 +3593,10 @@ fn with_all_unlocked_stores<T>(
     }
     let mut locked = Vec::with_capacity(guard.sessions.len());
     for sess in guard.sessions.values() {
-        locked.push(
-            sess.node
-                .store()
-                .lock()
-                .unwrap_or_else(|err| err.into_inner()),
-        );
+        let store = sess.node.store().lock().unwrap_or_else(|err| err.into_inner());
+        if device_ready(&store)? {
+            locked.push(store);
+        }
     }
     run(&locked)
 }
@@ -3313,6 +3646,23 @@ fn to_summary(item: &Item) -> MobileItemSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn otp_window_survives_retries_and_preserves_the_longer_limit() {
+        let start = std::time::Instant::now();
+        let mut attempts = vec![(start, true), (start, true), (start, false)];
+        assert!(check_attempt_window(&mut attempts, start).is_ok());
+        attempts.push((start, true));
+        assert_eq!(
+            check_attempt_window(&mut attempts, start + Duration::from_secs(89)),
+            Err("OTP_RATE_LIMIT".into()),
+        );
+        assert!(check_attempt_window(&mut attempts, start + Duration::from_secs(90)).is_ok());
+        attempts.push((start + Duration::from_secs(90), true));
+        assert!(check_attempt_window(&mut attempts, start + Duration::from_secs(91)).is_err());
+        assert!(check_attempt_window(&mut attempts, start + TWO_FACTOR_WINDOW).is_ok());
+        assert_eq!(attempts.len(), 1);
+    }
 
     #[test]
     fn mobile_ffi_generates_password_and_unlocks_vault() {
@@ -3412,6 +3762,9 @@ mod tests {
                 },
             )
             .unwrap();
+        let secret = vault_core::generate_totp_secret().unwrap();
+        let code = vault_core::totp_now(&secret).unwrap().code.to_string();
+        mac_store.enable_account_totp("mac-pass-strong", &secret, &code).unwrap();
         let mut mac_opts = NodeOptions::new("MacBook Test", mac_dir.path().join("peers.db"));
         mac_opts.auto_sync = false;
         let mac_node = rt.block_on(Node::bind(mac_store, mac_opts)).unwrap();
@@ -3441,6 +3794,32 @@ mod tests {
         assert_eq!(audit.total_logins, 1);
         assert_eq!(audit.no_totp_ids.len(), 1);
 
+        assert!(list_autofill_entries().unwrap().is_empty());
+        let request = rt.block_on(vault_sync::LinkListener::bind("Test Mac".into())).unwrap();
+        let (request_qr, display) = request.display().unwrap();
+        let comparison = preview_device_link(request_qr.clone()).unwrap();
+        assert!(comparison.request);
+        assert_eq!(comparison.code, display);
+        assert_eq!(authorize_computer(request_qr.clone(), String::new(), None, "another".into()).unwrap_err(), "SESSION_CHANGED");
+        assert_eq!(authorize_computer(request_qr.clone(), String::new(), None, PRIMARY_ACCOUNT_ID.into()).unwrap_err(), "DEVICE_PROOF_REQUIRED");
+        confirm_synced_totp(code, None, None).unwrap();
+        assert!(authorize_computer(request_qr, String::new(), None, PRIMARY_ACCOUNT_ID.into()).is_err());
+        drop(request);
+        let root = linked_dir.path().join("phone-backups");
+        let primary = PRIMARY_ACCOUNT_ID.to_owned();
+        assert!(configure_account_backup("switched".into(), root.display().to_string(), true).is_err());
+        assert!(!root.exists());
+        configure_account_backup(primary.clone(), root.display().to_string(), true).unwrap();
+        assert!(!list_folder_backups().unwrap().is_empty());
+        let broken = linked_dir.path().join("not-writable");
+        std::fs::create_dir_all(&broken).unwrap();
+        std::fs::write(broken.join("backups"), b"fixture").unwrap();
+        assert!(configure_account_backup(primary.clone(), broken.display().to_string(), true).is_err());
+        assert_eq!(get_sync_folder(), root.display().to_string());
+        assert!(get_auto_backup_enabled());
+        configure_account_backup(primary, String::new(), false).unwrap();
+        assert!(get_sync_folder().is_empty());
+        assert!(!get_auto_backup_enabled());
         let autofill = list_autofill_entries().unwrap();
         assert_eq!(autofill.len(), 1);
         assert_eq!(autofill[0].domain, "mac.test");
@@ -3480,7 +3859,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list_items(None, "all".into()).unwrap().len(), 1);
-        // Autofill aggregates both unlocked accounts
+        // An open secondary without device verification must not reach AutoFill.
+        let verified = list_autofill_entries().unwrap();
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].domain, "mac.test");
+        let setup = begin_account_totp().unwrap();
+        let code = vault_core::totp_now(&setup.secret).unwrap().code.to_string();
+        enable_account_totp("second-pass-1234".into(), setup.secret, code).unwrap();
+        // AutoFill aggregates both verified accounts.
         assert_eq!(list_autofill_entries().unwrap().len(), 2);
 
         // Switch back to primary account
@@ -3489,6 +3875,23 @@ mod tests {
         assert_eq!(primary_items.len(), 1);
         assert_eq!(primary_items[0].title, "Compte Mac");
 
+        lock_vault().unwrap();
+
+        // Face ID releases the local password, never a substitute for device trust.
+        let reopen = || unlock_or_create(
+            linked_db.display().to_string(),
+            "mot-de-passe-iphone".into(),
+            "iPhone Test".into(),
+            false,
+            None,
+        );
+        set_device_id("another-iphone-identifier".into()).unwrap();
+        assert_eq!(reopen().err().as_deref(), Some(NEW_DEVICE_NEEDS_TOTP));
+        assert!(current_status().is_err());
+        set_device_id("test-iphone-identifier".into()).unwrap();
+        assert!(reopen().unwrap().unlocked);
+        assert!(account_totp_ready().unwrap());
+        assert_eq!(list_autofill_entries().unwrap().len(), 1);
         lock_vault().unwrap();
         rt.block_on(mac_node.shutdown());
     }

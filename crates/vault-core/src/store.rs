@@ -29,10 +29,11 @@ use crate::import_1pux::{
 };
 use crate::import_csv::{CsvImportReport, parse_1password_csv, parse_csv_universal};
 use crate::import_cxf::{
-    CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
+    CxfDeferrals, CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
     normalize_b64url_str, parse_cxf_json,
 };
 use crate::kdf::{KdfParams, zeroize_key};
+use crate::migration::{conflicting_fields, contains_key, find_item, unique_keys};
 use crate::model::{
     AccountGuardRecord, ApplyReport, Attachment, Conflict, IdentityPublic, Item, ItemDraft, ItemKind,
     MAX_ATTACHMENT_BYTES, MemberInfo, MemberLabel, MemberRecord, Passkey, Role, SignedOp,
@@ -907,15 +908,112 @@ impl Store {
         Ok(Some(record))
     }
 
-    /// Takes the account's two-factor state from another of this person's devices when it is
-    /// newer than this device's. Returns whether it changed anything.
-    pub fn apply_account_guard(&mut self, record: &AccountGuardRecord) -> Result<bool> {
-        if record.recipient_x25519 != self.x25519()?
-            || record.signer_ed25519 == self.actor()?
-            || !self.accepts_account_guard_from(&record.signer_ed25519)?
+    /// Unknown is not a new account. An older phone may still belong to a
+    /// personal vault signed by another device even without an own_device row.
+    /// This hint can block creation, never authorize sync or disclosure.
+    pub fn can_start_account_totp(&self) -> Result<bool> {
+        if self.has_account_totp()?.is_some() {
+            return Ok(false);
+        }
+        // A dated removal is an explicit Emergency Kit reset (or its signed
+        // replica). An unanswered sync never writes this tombstone.
+        if self.account_guard_updated_at()? > 0 {
+            return Ok(true);
+        }
+        if self.other_own_device_count()? != 0 {
+            return Ok(false);
+        }
+        Ok(!self.conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM members me JOIN vaults v ON v.id = me.vault_id
+                WHERE v.kind = 'personal' AND me.removed = 0 AND me.ed25519_pub = ?1
+                  AND me.signer_ed25519 != ?1
+            )",
+            params![self.actor()?.as_slice()],
+            |row| row.get::<_, bool>(0),
+        )?)
+    }
+
+    /// Legacy pairing predates own_device. A shared vault, a display name or a peer
+    /// address alone is never evidence that this is the user's other device.
+    pub fn legacy_guard_source(&self, source: &IdentityPublic) -> Result<bool> {
+        if self.account_guard_updated_at()? != 0 || self.other_own_device_count()? != 0
+            || self.has_account_totp()?.is_some() || self.actor()? == source.ed25519
         {
             return Ok(false);
         }
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM members me JOIN vaults v ON v.id = me.vault_id
+                JOIN members mac ON mac.vault_id = me.vault_id
+                WHERE v.kind = 'personal' AND me.removed = 0 AND mac.removed = 0
+                  AND me.role IN ('owner','admin') AND mac.role IN ('owner','admin')
+                  AND me.ed25519_pub = ?1 AND me.signer_ed25519 = ?2
+                  AND mac.ed25519_pub = ?2 AND mac.x25519_pub = ?3
+            )",
+            params![self.actor()?.as_slice(), source.ed25519.as_slice(), source.x25519.as_slice()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Check a sealed response before prompting for a time-sensitive code.
+    pub fn validate_legacy_guard(
+        &self,
+        source: &IdentityPublic,
+        record: &AccountGuardRecord,
+    ) -> Result<()> {
+        self.legacy_guard_secret(source, record).map(drop)
+    }
+
+    fn legacy_guard_secret(
+        &self,
+        source: &IdentityPublic,
+        record: &AccountGuardRecord,
+    ) -> Result<Zeroizing<String>> {
+        if self.device_tag.is_none() || !record.enabled || record.signer_ed25519 != source.ed25519
+            || record.recipient_x25519 != self.x25519()? || !self.legacy_guard_source(source)?
+        {
+            return Err(Error::Corrupt);
+        }
+        let Some(Some(secret)) = self.open_account_guard(record)? else {
+            return Err(Error::Corrupt);
+        };
+        Ok(secret)
+    }
+
+    /// Recheck trust and require the existing authenticator before installing anything.
+    pub fn recover_legacy_guard(
+        &mut self,
+        source: &IdentityPublic,
+        record: &AccountGuardRecord,
+        code: &str,
+    ) -> Result<bool> {
+        let secret = self.legacy_guard_secret(source, record)?;
+        let Some(step) = crate::totp::verify_totp_code(&secret, code, self.now() / 1000, None)? else {
+            return Ok(false);
+        };
+        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        let write = (|| -> Result<()> {
+            if !self.legacy_guard_source(source)? {
+                return Err(Error::Corrupt);
+            }
+            self.install_verified_totp(&secret, record.updated_at, step)?;
+            self.mark_own_device(source, false)?;
+            self.conn.execute_batch("COMMIT")?;
+            Ok(())
+        })();
+        if let Err(error) = write {
+            self.conn.execute_batch("ROLLBACK")?;
+            return Err(error);
+        }
+        Ok(true)
+    }
+
+    /// None means stale, Some(None) is a signed removal.
+    fn open_account_guard(
+        &self,
+        record: &AccountGuardRecord,
+    ) -> Result<Option<Option<Zeroizing<String>>>> {
         verify(
             &record.signer_ed25519,
             &account_guard_message(record),
@@ -925,7 +1023,7 @@ impl Store {
         if record.updated_at <= totp_guard_updated_at(&self.conn)?
             || record.updated_at > self.now().saturating_add(ACCOUNT_GUARD_CLOCK_SKEW_MS)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let mut seed = [0u8; 32];
         seed.copy_from_slice(&self.unlocked()?.exchange_seed[..]);
@@ -949,6 +1047,25 @@ impl Store {
             {
                 return Err(Error::Corrupt);
             }
+            Ok(Some(Some(secret)))
+        } else {
+            Ok(Some(None))
+        }
+    }
+
+    /// Takes the account's two-factor state from another of this person's devices when it is
+    /// newer than this device's. Returns whether it changed anything.
+    pub fn apply_account_guard(&mut self, record: &AccountGuardRecord) -> Result<bool> {
+        if record.recipient_x25519 != self.x25519()?
+            || record.signer_ed25519 == self.actor()?
+            || !self.accepts_account_guard_from(&record.signer_ed25519)?
+        {
+            return Ok(false);
+        }
+        let Some(secret) = self.open_account_guard(record)? else {
+            return Ok(false);
+        };
+        if let Some(secret) = secret {
             let last_step = self
                 .totp_guard_secret()?
                 .map(|(_, step)| step)
@@ -1258,6 +1375,14 @@ impl Store {
     }
 
     pub fn create_vault(&mut self, name: &str, kind: VaultKind) -> Result<uuid::Uuid> {
+        // Do not let client-supplied kinds opt manual creation out of company policy.
+        if kind == VaultKind::Imported {
+            return Err(Error::AccessDenied);
+        }
+        self.create_vault_inner(name, kind)
+    }
+
+    fn create_vault_inner(&mut self, name: &str, kind: VaultKind) -> Result<uuid::Uuid> {
         let name = name.trim();
         if name.is_empty() {
             return Err(Error::Message("nom de coffre vide".into()));
@@ -1306,7 +1431,24 @@ impl Store {
         self.stamp_member(&mut member)?;
         let member = self.sign_member(member)?;
         let wrapped = self.sign_wrap(id, version, x25519, &dek)?;
-        let grants = self.company_grants(id, version, &dek, &owners)?;
+        let mut grants = self.company_grants(id, version, &dek, &owners)?;
+        if kind == VaultKind::Imported {
+            // Commit the owner, linked devices and wraps together, before the first item.
+            for device in self.linked_import_devices()? {
+                let mut linked = MemberRecord {
+                    x25519: device.x25519,
+                    ed25519: device.ed25519,
+                    role: Role::Admin,
+                    ..member.clone()
+                };
+                self.stamp_member(&mut linked)?;
+                grants.push((
+                    self.sign_member(linked)?,
+                    self.sign_wrap(id, version, device.x25519, &dek)?,
+                    None,
+                ));
+            }
+        }
         let tx = self.conn.transaction()?;
         insert_vault(&tx, &record)?;
         for (person, key, label) in grants {
@@ -1318,7 +1460,7 @@ impl Store {
         insert_wrap(&tx, &wrapped)?;
         tx.commit()?;
         self.cache_dek(id, version, dek);
-        if kind != VaultKind::Personal {
+        if kind == VaultKind::Shared {
             self.reconcile_full_access();
         }
         Ok(id)
@@ -1502,11 +1644,19 @@ impl Store {
     }
 
     pub fn vaults_for_member(&self, x25519: &[u8; 32]) -> Result<Vec<uuid::Uuid>> {
-        // Les membres retirés restent exportés, sinon la révocation ne leur parvient jamais.
-        let mut stmt = self
-            .conn
-            .prepare("SELECT vault_id FROM members WHERE x25519_pub = ?1")?;
-        let rows = stmt.query_map(params![x25519.as_slice()], |row| row.get::<_, Vec<u8>>(0))?;
+        self.vaults_for_sync(x25519, true)
+    }
+
+    /// Keep sending revocations, but never send an unknown signed vault kind to an old peer.
+    pub fn vaults_for_sync(&self, x25519: &[u8; 32], supports_imported: bool) -> Result<Vec<uuid::Uuid>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT m.vault_id FROM members m JOIN vaults v ON m.vault_id = v.id
+             WHERE m.x25519_pub = ?1 AND (?2 OR v.kind != ?3)",
+        )?;
+        let rows = stmt.query_map(
+            params![x25519.as_slice(), supports_imported, VaultKind::Imported.as_str()],
+            |row| row.get::<_, Vec<u8>>(0),
+        )?;
         let mut ids = Vec::new();
         for row in rows {
             ids.push(uuid_of(row?)?);
@@ -3923,7 +4073,7 @@ impl Store {
         for draft in parsed.items {
             let draft_has_totp = draft.totp_uri.is_some();
             if let Some(match_idx) =
-                find_matching_1pux_item_index(&existing, &draft, Some(vault_id), false)
+                find_item(&existing, &draft, Some(vault_id), false)?
             {
                 let existing_id = existing[match_idx].id;
                 let current = self.get_item(existing_id)?;
@@ -3984,6 +4134,9 @@ impl Store {
         parsed: Parsed1Pux,
         mode: OnePuxImportMode,
     ) -> Result<OnePuxImportReport> {
+        let mut items_ambiguous = 0u64;
+        let mut items_conflicting = 0u64;
+        let mut passwords_added = 0u64;
         let mut imported = 0u64;
         let mut items_updated = 0u64;
         let mut items_skipped = 0u64;
@@ -4011,14 +4164,29 @@ impl Store {
                 self.ensure_can_write_vault(target.id)?;
                 let mut all_existing = self.list_items(target.id)?;
                 all_existing.extend(archived_items.iter().filter(|item| item.vault_id == target.id).cloned());
-                for entry in vault.items {
-                    if let Some(match_idx) =
-                        find_matching_1pux_item_index(&all_existing, &entry.draft, Some(target.id), true)
-                    {
+                for mut entry in vault.items {
+                    unique_keys(&mut entry.draft)?;
+                    let matched = match find_item(&all_existing, &entry.draft, Some(target.id), true) {
+                        Err(Error::AmbiguousImport) => {
+                            items_ambiguous += 1;
+                            continue;
+                        }
+                        other => other?,
+                    };
+                    if let Some(match_idx) = matched {
                         let existing_id = all_existing[match_idx].id;
                         let current = self.get_item(existing_id)?;
+                        if current.kind == entry.draft.kind
+                            && conflicting_fields(&current, &entry.draft)
+                        {
+                            items_conflicting += 1;
+                            items_skipped += 1;
+                            continue;
+                        }
+                        let lacked_password = current.password.is_empty();
                         let (updated_item, changed, added_atts, added_pks) =
                             self.merge_missing_1pux_fields(current, entry.draft)?;
+                        passwords_added += u64::from(lacked_password && !updated_item.password.is_empty());
                         all_existing[match_idx] = updated_item;
                         if changed {
                             items_updated += 1;
@@ -4034,10 +4202,13 @@ impl Store {
             }
 
             return Ok(OnePuxImportReport {
+                passwords_added,
                 account_name: parsed.account_name,
                 imported,
                 items_updated,
                 items_skipped,
+                items_ambiguous,
+                items_conflicting,
                 archived,
                 vaults_created,
                 skipped_trashed: parsed.skipped_trashed,
@@ -4070,17 +4241,27 @@ impl Store {
                 }
             }
 
-            for entry in vault.items {
-                if let Some(match_idx) = find_matching_1pux_item_index(
-                    &existing_in_vault,
-                    &entry.draft,
-                    Some(target_vault_id),
-                    false,
-                ) {
+            for mut entry in vault.items {
+                unique_keys(&mut entry.draft)?;
+                let matched = match find_item(&existing_in_vault, &entry.draft, Some(target_vault_id), false) {
+                    Err(Error::AmbiguousImport) => {
+                        items_ambiguous += 1;
+                        continue;
+                    }
+                    other => other?,
+                };
+                if let Some(match_idx) = matched {
                     let existing_id = existing_in_vault[match_idx].id;
                     let current = self.get_item(existing_id)?;
+                    if conflicting_fields(&current, &entry.draft) {
+                        items_conflicting += 1;
+                        items_skipped += 1;
+                        continue;
+                    }
+                    let lacked_password = current.password.is_empty();
                     let (updated_item, changed, added_atts, added_pks) =
                         self.merge_missing_1pux_fields(current, entry.draft)?;
+                    passwords_added += u64::from(lacked_password && !updated_item.password.is_empty());
                     existing_in_vault[match_idx] = updated_item;
                     if changed {
                         items_updated += 1;
@@ -4099,6 +4280,7 @@ impl Store {
                     self.with_origin(ItemOrigin::Import, |store| store.archive_item(item.id, true))?;
                     archived += 1;
                 }
+                passwords_added += u64::from(!item.password.is_empty());
                 existing_in_vault.push(item);
                 imported += 1;
                 attachments_imported += att_count;
@@ -4107,10 +4289,13 @@ impl Store {
         }
 
         Ok(OnePuxImportReport {
+            passwords_added,
             account_name: parsed.account_name,
             imported,
             items_updated,
             items_skipped,
+            items_ambiguous,
+            items_conflicting,
             archived,
             vaults_created,
             skipped_trashed: parsed.skipped_trashed,
@@ -4133,11 +4318,18 @@ impl Store {
             let duplicate = current
                 .attachments
                 .iter()
-                .any(|a| a.name == att.name && a.size == att.size);
+                .any(|a| a.name == att.name && a.size == att.size && a.data_b64 == att.data_b64);
             if !duplicate {
                 current = self.with_origin(ItemOrigin::Import, |store| store.add_attachment(current.id, att))?;
                 added_atts += 1;
             }
+        }
+
+        if current.kind != draft.kind || (!current.username.trim().is_empty()
+            && !draft.username.trim().is_empty()
+            && !current.username.trim().eq_ignore_ascii_case(draft.username.trim()))
+        {
+            return Ok((current, added_atts > 0, added_atts, 0));
         }
 
         if current.username.trim().is_empty() && !draft.username.trim().is_empty() {
@@ -4170,6 +4362,12 @@ impl Store {
             current.notes = draft.notes;
             updated_meta = true;
         }
+        for field in draft.custom_fields {
+            if !current.custom_fields.contains(&field) {
+                current.custom_fields.push(field);
+                updated_meta = true;
+            }
+        }
         for tag in draft.tags {
             let trimmed = tag.trim();
             if !trimmed.is_empty()
@@ -4183,13 +4381,7 @@ impl Store {
             }
         }
         for pk in draft.passkeys {
-            let dup = current.passkeys.iter().any(|epk| {
-                (!pk.credential_id.is_empty() && epk.credential_id == pk.credential_id)
-                    || (!pk.rp_id.is_empty()
-                        && epk.rp_id.eq_ignore_ascii_case(&pk.rp_id)
-                        && epk.user_name.eq_ignore_ascii_case(&pk.user_name))
-            });
-            if !dup {
+            if !contains_key(&current.passkeys, &pk)? {
                 current.passkeys.push(pk);
                 added_pks += 1;
                 updated_meta = true;
@@ -4224,7 +4416,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_file(path)?;
-        self.apply_parsed_cxf(parsed, target_vault_id, false, None)
+        self.apply_parsed_cxf(parsed, target_vault_id, false, None, None)
     }
 
     pub fn import_cxf_json(
@@ -4233,7 +4425,124 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_json(json_str)?;
-        self.apply_parsed_cxf(parsed, target_vault_id, false, None)
+        self.apply_parsed_cxf(parsed, target_vault_id, false, None, None)
+    }
+
+    pub fn preview_apple_destinations(&self, payload: &str) -> Result<Vec<AppleVaultRoute>> {
+        let parsed = parse_cxf_json(payload)?;
+        self.apple_destinations(&parsed)
+    }
+
+    fn apple_destinations(&self, parsed: &ParsedCxf) -> Result<Vec<AppleVaultRoute>> {
+        use AppleVaultTarget::*;
+        let vaults = self.member_vaults()?;
+        let writable = self.list_vaults()?.into_iter().filter(|v| v.role.can_write())
+            .map(|v| v.id).collect::<HashSet<_>>();
+        let personal = match vaults.iter().find(|v| v.kind == VaultKind::Personal) {
+            Some(v) if !writable.contains(&v.id) => ReadOnly,
+            vault => Personal(vault.map(|v| v.id)),
+        };
+        let mut counts = std::collections::BTreeMap::new();
+        for entry in &parsed.items {
+            if entry.draft.kind == ItemKind::Login {
+                *counts.entry(entry.collection_name.clone()).or_insert(0u64) += 1;
+            }
+        }
+        let mut routes = Vec::new();
+        for (source, entries) in counts {
+            let target = match transfer_destination(source.as_deref(), &parsed.ambiguous_collections, &vaults, &writable) {
+                Unassigned => personal.clone(),
+                Missing => {
+                    let name = source.as_deref().unwrap_or_default().trim().to_lowercase();
+                    if matches!(name.as_str(), "personal" | "personnel" | "private" | "privé") {
+                        personal.clone()
+                    } else if self.apple_import_vault_kind()?.is_some() {
+                        Create
+                    } else {
+                        personal.clone()
+                    }
+                }
+                destination => destination,
+            };
+            routes.push(AppleVaultRoute { source, entries, target });
+        }
+        Ok(routes)
+    }
+
+    // A pairing row can outlive a revocation. Require the exact key pair to still
+    // own Personal. A membership signed by somebody else cannot establish pairing.
+    fn linked_import_devices(&self) -> Result<Vec<IdentityPublic>> {
+        let actor = self.actor()?;
+        ensure_own_devices(&self.conn)?;
+        let mut devices = Vec::new();
+        for vault in self.member_vaults()? {
+            if vault.kind != VaultKind::Personal || vault.role != Role::Owner {
+                continue;
+            }
+            for member in self.active_members(vault.id)? {
+                if member.ed25519 == actor || member.role != Role::Owner {
+                    continue;
+                }
+                let paired: bool = self.conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM own_device WHERE ed25519 = ?1 AND x25519 = ?2)",
+                    params![member.ed25519.as_slice(), member.x25519.as_slice()],
+                    |row| row.get(0),
+                )?;
+                let device = IdentityPublic { ed25519: member.ed25519, x25519: member.x25519 };
+                if (paired || member.signer_ed25519 == actor) && !devices.contains(&device) {
+                    devices.push(device);
+                }
+            }
+        }
+        Ok(devices)
+    }
+
+    fn apple_import_vault_kind(&self) -> Result<Option<VaultKind>> {
+        if self.company_anchor()?.is_some() {
+            return Ok(None);
+        }
+        if self.own_devices()?.len() > 1 {
+            // The signed kind excludes this vault from automatic grants on every peer.
+            return Ok((!self.linked_import_devices()?.is_empty()).then_some(VaultKind::Imported));
+        }
+        // A legacy phone may still share Personal without a local pairing record.
+        // Never mistake that for a standalone device and create a local-only shared vault.
+        for vault in self.member_vaults()? {
+            if vault.kind == VaultKind::Personal && self.active_members(vault.id)?.len() > 1 {
+                return Ok(None);
+            }
+        }
+        let configured: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='full_access')",
+            [], |row| row.get(0),
+        )?;
+        if configured && self.conn.query_row("SELECT EXISTS(SELECT 1 FROM full_access)", [], |row| row.get::<_, bool>(0))? {
+            return Ok(None);
+        }
+        Ok(Some(VaultKind::Shared))
+    }
+
+    /// Apple hands off a live credential. Check every key before writing the first entry.
+    pub fn import_apple_exchange(
+        &mut self,
+        payload: &str,
+        target_vault_id: Option<uuid::Uuid>,
+    ) -> Result<CxfImportReport> {
+        let parsed = parse_cxf_json(payload)?;
+        for entry in &parsed.items {
+            for key in &entry.draft.passkeys {
+                crate::passkey::validate_transferred_key(key)?;
+            }
+        }
+        if target_vault_id.is_none() && parsed.source_accounts != 1 {
+            return Err(Error::Message("Select one source account".into()));
+        }
+        let routes = if target_vault_id.is_none() {
+            Some(self.apple_destinations(&parsed)?)
+        } else {
+            None
+        };
+        self.apply_parsed_cxf(parsed, target_vault_id, true, None, routes)
     }
 
     pub fn export_cxf_json(
@@ -4275,7 +4584,7 @@ impl Store {
         if parsed.source_accounts != 1 {
             return Err(Error::Message("Select one source account".into()));
         }
-        self.apply_parsed_cxf(parsed, None, true, None)
+        self.apply_parsed_cxf(parsed, None, true, None, None)
     }
 
     /// Return only the provider keys persisted or already present. A deferred
@@ -4283,7 +4592,7 @@ impl Store {
     pub fn import_provider_passkeys(&mut self, payload: &str) -> Result<Vec<(String, String)>> {
         let parsed = parse_cxf_json(payload)?;
         let mut stored = Vec::new();
-        self.apply_parsed_cxf(parsed, None, false, Some(&mut stored))?;
+        self.apply_parsed_cxf(parsed, None, false, Some(&mut stored), None)?;
         Ok(stored)
     }
 
@@ -4293,7 +4602,10 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
         transfer: bool,
         mut provider_keys: Option<&mut Vec<(String, String)>>,
+        apple_routes: Option<Vec<AppleVaultRoute>>,
     ) -> Result<CxfImportReport> {
+        let mut destinations = apple_routes.map(|routes| routes.into_iter()
+            .map(|route| (route.source, route.target)).collect::<HashMap<_, _>>());
         let default_vault = match (target_vault_id, transfer) {
             (Some(id), _) => Some(id),
             (None, false) => Some(self.ensure_personal_vault()?),
@@ -4315,48 +4627,77 @@ impl Store {
             all_existing.retain(|item| writable_vaults.contains(&item.vault_id)
                 && target_vault_id.is_none_or(|id| id == item.vault_id));
         }
+        let mut passwords_added = 0u64;
+        let mut totps_added = 0u64;
         let mut items_created = 0u64;
         let mut items_updated = 0u64;
-        let mut items_deferred = 0u64;
+        let mut deferrals = CxfDeferrals::default();
         let mut passkeys_imported = 0u64;
         let mut passkeys_skipped = 0u64;
         let total_items = parsed.items.len() as u64;
 
-        for entry in parsed.items {
-            let draft = entry.draft;
-            let name = entry.collection_name.as_deref().unwrap_or("").trim();
-            let lower = name.to_lowercase();
-            let destination = if transfer {
-                let personal = matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
-                let mut candidates = vaults.iter().filter(|v| {
-                    if personal { v.kind == VaultKind::Personal }
-                    else { v.kind != VaultKind::Personal && v.name.trim().to_lowercase() == lower }
-                });
-                candidates.next().filter(|v| {
-                    !name.is_empty() && !parsed.ambiguous_collections.contains(&lower)
-                        && candidates.next().is_none() && v.role.can_write()
-                        && draft.kind == ItemKind::Login
-                }).map(|v| v.id)
-            } else if let Some(vid) = target_vault_id {
-                Some(vid)
-            } else if !name.is_empty() {
-                Some(self.resolve_1pux_target_vault(name, "", &mut vaults_created)?)
-            } else if entry.collection_name.is_none() {
-                default_vault
-            } else {
-                None
-            };
-            let Some(resolved_vault_id) = destination else {
-                items_deferred += 1;
+        for mut entry in parsed.items {
+            if entry.draft.totp_uri.as_ref().is_some_and(|uri| crate::totp::totp_now(uri).is_err()) {
+                deferrals.invalid_totp += 1;
                 continue;
-            };
-            let matched_idx = match cxf_match(&all_existing, &draft, resolved_vault_id, transfer) {
-                CxfMatch::Existing(index) => Some(index),
-                CxfMatch::New => None,
-                CxfMatch::Deferred => {
-                    items_deferred += 1;
+            }
+            passkeys_skipped += unique_keys(&mut entry.draft)?;
+            let name = entry.collection_name.as_deref().unwrap_or("").trim();
+            let resolved_vault_id = if let Some(vid) = target_vault_id {
+                vid
+            } else if transfer {
+                use AppleVaultTarget::*;
+                if entry.draft.kind != ItemKind::Login {
+                    deferrals.unsupported += 1;
                     continue;
                 }
+                let destination = match &destinations {
+                    Some(routes) => routes.get(&entry.collection_name).cloned().ok_or(Error::AmbiguousImport)?,
+                    None => transfer_destination(entry.collection_name.as_deref(), &parsed.ambiguous_collections, &vaults, &writable_vaults),
+                };
+                match destination {
+                    Existing(id) | Personal(Some(id)) => id,
+                    Personal(None) => self.ensure_personal_vault()?,
+                    Create => {
+                        // An existing login in another vault must not leave an empty vault behind.
+                        if !matches!(cxf_match(&all_existing, &entry.draft, None, true), CxfMatch::New) {
+                            deferrals.unmatched_login += 1;
+                            continue;
+                        }
+                        let kind = self.apple_import_vault_kind()?.ok_or(Error::AccessDenied)?;
+                        let id = self.create_vault_inner(name, kind)?;
+                        if let Some(routes) = &mut destinations {
+                            routes.insert(entry.collection_name.clone(), Existing(id));
+                        }
+                        id
+                    }
+                    Unassigned => { deferrals.unassigned += 1; continue; }
+                    Missing => { deferrals.missing_vault += 1; continue; }
+                    Ambiguous => { deferrals.ambiguous_vault += 1; continue; }
+                    ReadOnly => { deferrals.read_only += 1; continue; }
+                }
+            } else if !name.is_empty() {
+                self.resolve_1pux_target_vault(name, "", &mut vaults_created)?
+            } else if entry.collection_name.is_none() {
+                default_vault.ok_or(Error::AmbiguousImport)?
+            } else {
+                deferrals.ambiguous_vault += 1;
+                continue;
+            };
+            let draft = entry.draft;
+            let matched_idx = if transfer {
+                match cxf_match(&all_existing, &draft, Some(resolved_vault_id), true) {
+                    CxfMatch::Existing(index) => Some(index),
+                    CxfMatch::New if target_vault_id.is_none() => None,
+                    // Selecting one key must never create a second login, even on a stale device.
+                    CxfMatch::New | CxfMatch::Deferred => {
+                        deferrals.unmatched_login += 1;
+                        continue;
+                    }
+                }
+            } else {
+                let scoped = target_vault_id.is_some() || entry.collection_name.is_some();
+                find_item(&all_existing, &draft, scoped.then_some(resolved_vault_id), false)?
             };
 
             // The provider emits one complete key per entry. Never acknowledge
@@ -4379,16 +4720,23 @@ impl Store {
                 keys.push((key.rp_id.clone(), key.credential_id.clone()));
             }
             if let Some(idx) = matched_idx {
+                if all_existing[idx].vault_id != resolved_vault_id {
+                    return Err(Error::AmbiguousImport);
+                }
                 let mut existing = all_existing[idx].clone();
+                // Only a scoped, key-only file can supplement an archived credential.
+                // Live transfers never edit archives, linked entries, or ambiguous accounts.
+                if existing.link_id.is_some() || (existing.archived && (transfer
+                    || (target_vault_id.is_none() && entry.collection_name.is_none())
+                    || draft.passkeys.is_empty() || !draft.password.is_empty() || draft.totp_uri.is_some()))
+                {
+                    deferrals.unmatched_login += 1;
+                    continue;
+                }
                 let mut changed = false;
 
                 for pk in draft.passkeys {
-                    let already_present = existing.passkeys.iter().any(|known| {
-                        known.rp_id.eq_ignore_ascii_case(&pk.rp_id)
-                            && normalize_b64url_str(&known.credential_id) == normalize_b64url_str(&pk.credential_id)
-                            && (!pk.credential_id.is_empty() || known.user_name == pk.user_name)
-                    });
-                    if already_present {
+                    if contains_key(&existing.passkeys, &pk)? {
                         passkeys_skipped += 1;
                     } else {
                         existing.passkeys.push(pk);
@@ -4404,10 +4752,12 @@ impl Store {
                 }
                 if existing.password.is_empty() && !draft.password.is_empty() {
                     existing.password = draft.password;
+                    passwords_added += 1;
                     changed = true;
                 }
                 if existing.totp_uri.is_none() && draft.totp_uri.is_some() {
                     existing.totp_uri = draft.totp_uri;
+                    totps_added += 1;
                     changed = true;
                 }
                 if existing.urls.is_empty() && !draft.urls.is_empty() {
@@ -4438,6 +4788,8 @@ impl Store {
             } else {
                 let pk_count = draft.passkeys.len() as u64;
                 let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(resolved_vault_id, draft))?;
+                passwords_added += u64::from(!saved.password.is_empty());
+                totps_added += u64::from(saved.totp_uri.is_some());
                 all_existing.push(saved);
                 items_created += 1;
                 passkeys_imported += pk_count;
@@ -4445,13 +4797,16 @@ impl Store {
         }
 
         Ok(CxfImportReport {
+            passwords_added,
+            totps_added,
             exporter: parsed.exporter,
             items_created,
             items_updated,
             passkeys_imported,
             passkeys_skipped,
             total_items,
-            items_deferred,
+            items_deferred: deferrals.total(),
+            deferrals,
         })
     }
 
@@ -4468,10 +4823,12 @@ impl Store {
             return self.ensure_personal_vault();
         }
         let existing = self.list_vaults()?;
-        if let Some(found) = existing
-            .iter()
-            .find(|vault| vault.name.trim().to_lowercase() == lower && vault.role.can_write())
-        {
+        let mut matches = existing.iter().filter(|vault| vault.name.trim().to_lowercase() == lower);
+        if let Some(found) = matches.next() {
+            if matches.next().is_some() {
+                return Err(Error::Message("Several vaults have this name. Select a destination before importing.".into()));
+            }
+            self.ensure_can_write_vault(found.id)?;
             return Ok(found.id);
         }
         let clean_name = if name.trim().is_empty() {
@@ -4836,8 +5193,42 @@ impl Store {
         self.refresh_deks()?;
         self.reanchor_admin_records()?;
         self.renew_keys_after_removals()?;
+        if bundle.vaults.iter().any(|vault| vault.kind == VaultKind::Imported) {
+            self.relay_imported_vaults()?;
+        }
         self.reconcile_full_access();
         Ok(report)
+    }
+
+    // Two phones may each be paired only to the same desktop. Relay a new vault
+    // only when the linked creator admitted this device, never from a guest share.
+    fn relay_imported_vaults(&mut self) -> Result<()> {
+        let devices = self.linked_import_devices()?;
+        if devices.len() < 2 {
+            return Ok(());
+        }
+        let actor = self.actor()?;
+        for vault in self.member_vaults()? {
+            if vault.kind != VaultKind::Imported || vault.role != Role::Admin {
+                continue;
+            }
+            let creator = self.vault_record(vault.id)?.creator_ed25519;
+            let members = self.all_members(vault.id)?;
+            let linked_creator = members.iter().any(|member| {
+                member.ed25519 == creator && !member.removed && member.role == Role::Admin
+                    && devices.iter().any(|device| device.ed25519 == creator && device.x25519 == member.x25519)
+            });
+            if !linked_creator || !members.iter().any(|m| m.ed25519 == actor && m.signer_ed25519 == creator) {
+                continue;
+            }
+            for device in &devices {
+                // A previous membership, including a revocation, takes precedence.
+                if !members.iter().any(|m| m.ed25519 == device.ed25519 || m.x25519 == device.x25519) {
+                    self.invite_unchecked(vault.id, device, Role::Admin)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn export_backup(&self, passphrase: &str) -> Result<Vec<u8>> {
@@ -6967,13 +7358,61 @@ fn sql_err(err: Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(err))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppleVaultTarget {
+    Personal(Option<uuid::Uuid>),
+    Existing(uuid::Uuid),
+    Create,
+    Ambiguous,
+    ReadOnly,
+    Missing,
+    Unassigned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppleVaultRoute {
+    pub source: Option<String>,
+    pub entries: u64,
+    pub target: AppleVaultTarget,
+}
+
+fn transfer_destination(
+    source: Option<&str>,
+    ambiguous: &HashSet<String>,
+    vaults: &[VaultInfo],
+    writable: &HashSet<uuid::Uuid>,
+) -> AppleVaultTarget {
+    use AppleVaultTarget::*;
+    let Some(name) = source else { return Unassigned };
+    let lower = name.trim().to_lowercase();
+    let personal = matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
+    let mut candidates = vaults.iter().filter(|v| {
+        if personal { v.kind == VaultKind::Personal }
+        else { v.kind != VaultKind::Personal && v.name.trim().to_lowercase() == lower }
+    });
+    let candidate = candidates.next();
+    if lower.is_empty() || ambiguous.contains(&lower) || candidates.next().is_some() {
+        Ambiguous
+    } else if let Some(vault) = candidate {
+        if !writable.contains(&vault.id) {
+            ReadOnly
+        } else if personal {
+            Personal(Some(vault.id))
+        } else {
+            Existing(vault.id)
+        }
+    } else {
+        Missing
+    }
+}
+
 enum CxfMatch {
     New,
     Existing(usize),
     Deferred,
 }
 
-fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfer: bool) -> CxfMatch {
+fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: Option<uuid::Uuid>, transfer: bool) -> CxfMatch {
     let user = draft.username.trim();
     let mut matched = None;
     let mut elsewhere = false;
@@ -6992,7 +7431,7 @@ fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfe
         let same_host = item.urls.iter().filter_map(|url| crate::model::normalize_host(url))
             .any(|host| hosts.contains(&host)
                 || draft.passkeys.iter().any(|pk| !pk.rp_id.is_empty()
-                    && (same_title || (!pk.rp_name.is_empty() && pk.rp_name.trim().eq_ignore_ascii_case(item.title.trim())))
+                    && (host == format!("www.{}", pk.rp_id.to_lowercase()) || same_title || (!pk.rp_name.is_empty() && pk.rp_name.trim().eq_ignore_ascii_case(item.title.trim())))
                     && host.ends_with(&format!(".{}", pk.rp_id.to_lowercase()))
                     && hosts_match(&host, &pk.rp_id)))
             || item.passkeys.iter().any(|pk| hosts.contains(&pk.rp_id.to_lowercase()));
@@ -7002,7 +7441,7 @@ fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfe
             }
             continue;
         }
-        if item.vault_id != vault_id {
+        if Some(item.vault_id) != vault_id {
             if transfer && same_key {
                 return CxfMatch::Deferred;
             }
@@ -7024,90 +7463,6 @@ fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfe
         None => CxfMatch::New,
     }
 }
-
-fn find_matching_1pux_item_index(
-    existing: &[Item],
-    draft: &ItemDraft,
-    preferred_vault_id: Option<uuid::Uuid>,
-    allow_cross_vault: bool,
-) -> Option<usize> {
-    let title_lower = draft.title.trim().to_lowercase();
-    let user_lower = draft.username.trim().to_lowercase();
-    let draft_hosts: Vec<String> = draft
-        .urls
-        .iter()
-        .filter_map(|u| crate::model::normalize_host(u))
-        .collect();
-
-    let kind_ok = |it: &Item| allow_cross_vault || it.kind == draft.kind;
-    let hosts_compatible = |it: &Item| {
-        if draft_hosts.is_empty() || it.urls.is_empty() {
-            return true;
-        }
-        it.urls
-            .iter()
-            .filter_map(|u| crate::model::normalize_host(u))
-            .any(|h| draft_hosts.iter().any(|dh| dh == &h))
-    };
-
-    // 1. Exact title + username match inside preferred vault
-    if !user_lower.is_empty() {
-        if let Some(idx) = existing.iter().position(|it| {
-            kind_ok(it)
-                && preferred_vault_id.is_none_or(|vid| it.vault_id == vid)
-                && it.title.trim().to_lowercase() == title_lower
-                && it.username.trim().to_lowercase() == user_lower
-        }) {
-            return Some(idx);
-        }
-        if allow_cross_vault
-            && let Some(idx) = existing.iter().position(|it| {
-                kind_ok(it)
-                    && it.title.trim().to_lowercase() == title_lower
-                    && it.username.trim().to_lowercase() == user_lower
-            })
-        {
-            return Some(idx);
-        }
-    }
-
-    // 2. Title match when at least one side has an empty username (backfilling missing username,
-    //    notes, attachments, or cards/documents without usernames). Never collide two items with
-    //    two different non-empty usernames.
-    let partial_match = |it: &Item| {
-        if !kind_ok(it) || it.title.trim().to_lowercase() != title_lower || !hosts_compatible(it) {
-            return false;
-        }
-        let ex_user = it.username.trim().to_lowercase();
-        ex_user.is_empty() || user_lower.is_empty()
-    };
-
-    if let Some(idx) = existing
-        .iter()
-        .position(|it| preferred_vault_id.is_none_or(|vid| it.vault_id == vid) && partial_match(it))
-    {
-        return Some(idx);
-    }
-
-    if allow_cross_vault {
-        if let Some(idx) = existing.iter().position(partial_match) {
-            return Some(idx);
-        }
-        // In AttachOnly mode, if there is a single unambiguous item with the exact same title
-        // (e.g. local item has a slightly different username than the 1Password export), match it;
-        // never guess when multiple accounts share the same title.
-        let mut title_matches = existing
-            .iter()
-            .enumerate()
-            .filter(|(_, it)| it.title.trim().to_lowercase() == title_lower);
-        if let (Some((only_idx, _)), None) = (title_matches.next(), title_matches.next()) {
-            return Some(only_idx);
-        }
-    }
-
-    None
-}
-
 
 /// The keys of one vault, kept by the desktop app in the system keychain so AI agents can read
 /// that vault while the app is locked (see [`AgentVaultReader`]). Every key version is kept, so

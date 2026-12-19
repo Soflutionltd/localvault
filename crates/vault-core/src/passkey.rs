@@ -314,6 +314,15 @@ pub fn sign_assertion(
     })
 }
 
+pub(crate) fn validate_transferred_key(key: &crate::model::Passkey) -> Result<()> {
+    if key.rp_id.is_empty() || decode_b64_flexible(&key.credential_id)?.is_empty()
+        || decode_b64_flexible(&key.user_handle_b64)?.is_empty()
+    {
+        return Err(Error::Message("Incomplete passkey identifiers.".into()));
+    }
+    load_p256_signing_key(&key.private_key_pkcs8_b64).map(|_| ())
+}
+
 fn load_p256_signing_key(encoded: &str) -> Result<SigningKey> {
     let trimmed = encoded.trim();
     if trimmed.is_empty() {

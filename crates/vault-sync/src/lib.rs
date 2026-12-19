@@ -3,6 +3,8 @@ mod error;
 mod folder;
 mod guardian;
 mod invitation;
+mod link;
+pub use link::{LinkListener, LinkRequest, pairing_code};
 mod peers;
 
 use std::collections::{HashMap, HashSet};
@@ -20,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, watch};
 use tokio::task::JoinSet;
 use vault_core::{
-    ApplyReport, GuardSyncBundle, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, TransfersSyncBundle,
+    AccountGuardRecord, ApplyReport, GuardSyncBundle, IdentityPublic, LegacySyncBundle, Role, Store, SyncBundle, TransfersSyncBundle,
     Watermark,
     decode_public_key,
     decode_signature, encode_public_key, encode_signature, member_email, verify_endpoint,
@@ -81,7 +83,9 @@ pub struct NodeOptions {
     /// used to exchange immutable end-to-end encrypted `.lvdelta` files asynchronously
     /// and store rotating `.lvbk` snapshots when `auto_backup` is enabled.
     pub sync_folder: Option<PathBuf>,
-    /// When true and `sync_folder` is configured, writes rotating encrypted LVBK v2 snapshots
+    /// Device-only snapshot root, never used for exchanging operations.
+    pub local_backup_dir: Option<PathBuf>,
+    /// When enabled, writes rotating encrypted LVBK v2 snapshots
     /// automatically after vault edits.
     pub auto_backup: bool,
 }
@@ -94,6 +98,7 @@ impl NodeOptions {
             peer_db,
             auto_sync: true,
             sync_folder: None,
+            local_backup_dir: None,
             auto_backup: true,
         }
     }
@@ -167,6 +172,20 @@ struct Hello {
 #[derive(Serialize, Deserialize)]
 struct Marks {
     marks: Vec<Watermark>,
+    #[serde(default)]
+    supports_imported: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+struct LegacyMarks {
+    marks: Vec<Watermark>,
+}
+
+fn decode_marks(bytes: &[u8], codec: WireCodec) -> Result<Marks> {
+    decode::<Marks>(bytes, codec).or_else(|_| {
+        let previous = decode::<LegacyMarks>(bytes, codec)?;
+        Ok(Marks { marks: previous.marks, supports_imported: false })
+    })
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,7 +208,11 @@ struct Inner {
     guardian_dir: PathBuf,
     poke: Notify,
     change_tx: watch::Sender<u64>,
+    // Short-lived, encrypted reply for a phone which predates own_device.
+    // Never persist it or grant trust before the user proves the code.
+    linked_reply: watch::Sender<Option<(Instant, EndpointId, AccountGuardRecord)>>,
     sync_folder: Mutex<Option<PathBuf>>,
+    local_backup_dir: Option<PathBuf>,
     auto_backup_enabled: AtomicBool,
     auto_backup_dirty: AtomicBool,
     guardian_push_dirty: AtomicBool,
@@ -244,7 +267,7 @@ impl Node {
         let needs_initial_backup = opts.auto_backup
             && opts
                 .sync_folder
-                .as_ref()
+                .as_ref().or(opts.local_backup_dir.as_ref())
                 .is_some_and(|dir| backup::list_folder_backups(dir).is_empty());
         let guardian_dir = opts.peer_db.with_file_name("guardian_blobs");
         let inner = Arc::new(Inner {
@@ -256,7 +279,9 @@ impl Node {
             guardian_dir,
             poke: Notify::new(),
             change_tx,
+            linked_reply: watch::channel(None).0,
             sync_folder: Mutex::new(opts.sync_folder),
+            local_backup_dir: opts.local_backup_dir,
             auto_backup_enabled: AtomicBool::new(opts.auto_backup),
             auto_backup_dirty: AtomicBool::new(needs_initial_backup),
             guardian_push_dirty: AtomicBool::new(false),
@@ -266,17 +291,25 @@ impl Node {
         });
         spawn_accept(inner.clone());
         let node = Self { inner };
+        if node.inner.local_backup_dir.is_some() {
+            spawn_auto(node.inner.clone());
+        }
         if opts.auto_sync || has_sync_folder {
-            if has_sync_folder {
+            if has_sync_folder || needs_initial_backup {
                 node.inner.poke.notify_one();
             }
             node.start_auto_sync();
+        } else if node.inner.local_backup_dir.is_some() {
+            if needs_initial_backup {
+                node.inner.poke.notify_one();
+            }
         }
         Ok(node)
     }
 
     pub fn start_auto_sync(&self) {
-        if !self.inner.auto_sync_started.swap(true, Ordering::SeqCst) {
+        if !self.inner.auto_sync_started.swap(true, Ordering::SeqCst)
+            && self.inner.local_backup_dir.is_none() {
             spawn_auto(self.inner.clone());
         }
     }
@@ -288,7 +321,7 @@ impl Node {
             .sync_folder
             .lock()
             .unwrap_or_else(|err| err.into_inner()) = path;
-        if has_path && self.inner.auto_backup_enabled.load(Ordering::Relaxed) {
+        if (has_path || self.inner.local_backup_dir.is_some()) && self.inner.auto_backup_enabled.load(Ordering::Relaxed) {
             self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
         }
         self.inner.poke.notify_one();
@@ -302,8 +335,12 @@ impl Node {
             .clone()
     }
 
+    fn backup_root(&self) -> Option<PathBuf> {
+        self.sync_folder().or_else(|| self.inner.local_backup_dir.clone())
+    }
+
     pub fn schedule_credential_backup(&self) {
-        if self.auto_backup_enabled() && self.sync_folder().is_some() {
+        if self.auto_backup_enabled() && self.backup_root().is_some() {
             self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
             self.inner.poke.notify_one();
         }
@@ -313,7 +350,7 @@ impl Node {
         self.inner
             .auto_backup_enabled
             .store(enabled, Ordering::Relaxed);
-        if enabled && self.sync_folder().is_some() {
+        if enabled && self.backup_root().is_some() {
             self.inner.auto_backup_dirty.store(true, Ordering::Relaxed);
             self.inner.poke.notify_one();
         }
@@ -324,7 +361,7 @@ impl Node {
     }
 
     pub fn backup_folder_now(&self) -> Result<Option<FolderBackupEntry>> {
-        let Some(root_dir) = self.sync_folder() else {
+        let Some(root_dir) = self.backup_root() else {
             return Ok(None);
         };
         let entry =
@@ -334,7 +371,7 @@ impl Node {
     }
 
     pub fn list_folder_backups(&self) -> Vec<FolderBackupEntry> {
-        let Some(root_dir) = self.sync_folder() else {
+        let Some(root_dir) = self.backup_root() else {
             return Vec::new();
         };
         backup::list_folder_backups(&root_dir)
@@ -577,6 +614,105 @@ impl Node {
         self.sync_with(addr).await
     }
 
+    /// Only the unique, already paired signer of our personal membership
+    /// can supply the missing factor. Never enroll a peer during recovery.
+    fn linked_source(&self) -> Result<(IdentityPublic, EndpointAddr)> {
+        let peers = lock_peers(&self.inner).list_peers()?;
+        let store = lock_store(&self.inner);
+        let mut selected = None;
+        for peer in peers {
+            let source = IdentityPublic { x25519: peer.x25519, ed25519: peer.ed25519 };
+            if peer.present_token.is_some() || !store.legacy_guard_source(&source)? {
+                continue;
+            }
+            if selected.is_some() || verify_optional_endpoint_sig(
+                &peer.ed25519,
+                &peer.x25519,
+                &peer.device_name,
+                &peer.endpoint_id,
+                peer.endpoint_signature.as_deref(),
+            ).is_none() {
+                return Err(Error::Untrusted);
+            }
+            selected = Some((source, build_endpoint_addr(&peer.endpoint_id, &peer.addrs)?));
+        }
+        selected.ok_or(Error::Untrusted)
+    }
+
+    pub async fn linked_guard(&self) -> Result<(IdentityPublic, AccountGuardRecord)> {
+        let (source, addr) = self.linked_source()?;
+        let mut replies = self.inner.linked_reply.subscribe();
+        let recent = |reply: &Option<(Instant, EndpointId, AccountGuardRecord)>| {
+            reply.as_ref().and_then(|(at, id, record)| {
+                (*id == addr.id && at.elapsed() < Duration::from_secs(15)
+                    && record.signer_ed25519 == source.ed25519)
+                    .then(|| record.clone())
+            })
+        };
+        // A regular sync can finish before the UI opens or during the lookup.
+        // Consume its signed response instead of requiring a second round trip.
+        let cached = recent(&replies.borrow_and_update());
+        let guard = if let Some(record) = cached {
+            record
+        } else {
+            tokio::time::timeout(Duration::from_secs(8), async {
+                let fetch = async {
+                    let peer_id = addr.id.to_string();
+                    // Join an exchange already underway, but do not spend the
+                    // entire deadline on one that is stalled or backing off.
+                    let _flight = match try_acquire_in_flight(&self.inner, &peer_id) {
+                        Some(flight) => Some(flight),
+                        None => {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            try_acquire_in_flight(&self.inner, &peer_id)
+                        }
+                    };
+                    let (_, sealed) = sync_one_unlocked(&self.inner, addr.clone()).await?;
+                    sealed.ok_or(Error::Untrusted)
+                };
+                tokio::select! {
+                    response = fetch => response,
+                    received = replies.wait_for(|reply| recent(reply).is_some()) => {
+                        let reply = received.map_err(|_| Error::Locked)?;
+                        recent(&reply).ok_or(Error::Untrusted)
+                    }
+                }
+            }).await.map_err(|_| net("Linked device did not respond"))??
+        };
+        let (current, endpoint) = self.linked_source()?;
+        if endpoint.id != addr.id || source.ed25519 != current.ed25519
+            || source.x25519 != current.x25519
+        {
+            return Err(Error::Untrusted);
+        }
+        lock_store(&self.inner).validate_legacy_guard(&source, &guard)?;
+        Ok((source, guard))
+    }
+
+    /// Recover from an existing link only. Do not register the QR token, add a
+    /// peer, send it to the other device for enrollment, or use QR-supplied routes.
+    pub async fn legacy_guard(&self, qr: &str) -> Result<(IdentityPublic, AccountGuardRecord)> {
+        let payload = parse_pairing_payload(qr)?;
+        let peer = lock_peers(&self.inner).get(&payload.endpoint_id)?.ok_or(Error::Untrusted)?;
+        let source = IdentityPublic { x25519: peer.x25519, ed25519: peer.ed25519 };
+        if encode_public_key(&source.ed25519) != payload.ed25519
+            || encode_public_key(&source.x25519) != payload.x25519
+            || peer.present_token.is_some()
+            || !lock_store(&self.inner).legacy_guard_source(&source)?
+        {
+            return Err(Error::Untrusted);
+        }
+        let addr = build_endpoint_addr(&payload.endpoint_id, &peer.addrs)?;
+        let (_, sealed) = sync_one_unlocked(&self.inner, addr).await?;
+        let guard = sealed.ok_or(Error::Untrusted)?;
+        if guard.signer_ed25519 != source.ed25519 || !guard.enabled
+            || payload.expires_unix < unix_now()?
+        {
+            return Err(Error::Untrusted);
+        }
+        Ok((source, guard))
+    }
+
     pub fn request_sync(&self) {
         self.inner.poke.notify_one();
     }
@@ -785,9 +921,37 @@ fn spawn_auto(inner: Arc<Inner>) {
             if inner.endpoint.is_closed() {
                 return;
             }
-            let _ = sync_all(&inner, true).await;
+            if inner.auto_sync_started.load(Ordering::SeqCst) {
+                let _ = sync_all(&inner, true).await;
+            } else {
+                write_pending_backup(&inner).await;
+            }
         }
     });
+}
+
+async fn write_pending_backup(inner: &Arc<Inner>) {
+    let backup_folder = inner
+        .sync_folder
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone().or_else(|| inner.local_backup_dir.clone());
+    if inner.auto_backup_enabled.load(Ordering::Relaxed)
+        && inner.auto_backup_dirty.swap(false, Ordering::Relaxed)
+        && let Some(root_dir) = backup_folder
+    {
+        let inner_backup = Arc::clone(inner);
+        let write_ok = tokio::task::spawn_blocking(move || {
+            backup::write_auto_backup_to_folder(&inner_backup, &root_dir, DEFAULT_KEEP_SNAPSHOTS)
+        })
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .is_some();
+        if !write_ok {
+            inner.auto_backup_dirty.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<ApplyReport>> {
@@ -809,27 +973,7 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
         inner.guardian_push_dirty.store(true, Ordering::Relaxed);
         reports.push(folder_report);
     }
-    let backup_folder = inner
-        .sync_folder
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .clone();
-    if inner.auto_backup_enabled.load(Ordering::Relaxed)
-        && inner.auto_backup_dirty.swap(false, Ordering::Relaxed)
-        && let Some(root_dir) = backup_folder
-    {
-        let inner_backup = Arc::clone(inner);
-        let write_ok = tokio::task::spawn_blocking(move || {
-            backup::write_auto_backup_to_folder(&inner_backup, &root_dir, DEFAULT_KEEP_SNAPSHOTS)
-        })
-        .await
-        .ok()
-        .and_then(|r| r.ok())
-        .is_some();
-        if !write_ok {
-            inner.auto_backup_dirty.store(true, Ordering::Relaxed);
-        }
-    }
+    write_pending_backup(inner).await;
     if inner.guardian_push_dirty.swap(false, Ordering::Relaxed) {
         let inner_guardian = Arc::clone(inner);
         tokio::spawn(async move {
@@ -858,7 +1002,7 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
             let _guard = try_acquire_in_flight(&inner_clone, &peer_id)?;
             let _permit = permit_sem.acquire_owned().await.ok()?;
             match sync_one_unlocked(&inner_clone, addr).await {
-                Ok(report) => {
+                Ok((report, _)) => {
                     record_peer_success(&inner_clone, &peer_id);
                     Some(report)
                 }
@@ -881,10 +1025,13 @@ async fn sync_all(inner: &Arc<Inner>, respect_backoff: bool) -> Result<Vec<Apply
 async fn sync_one(inner: &Arc<Inner>, addr: EndpointAddr) -> Result<ApplyReport> {
     let peer_id = addr.id.to_string();
     let _guard = try_acquire_in_flight(inner, &peer_id);
-    sync_one_unlocked(inner, addr).await
+    sync_one_unlocked(inner, addr).await.map(|(report, _)| report)
 }
 
-async fn sync_one_unlocked(inner: &Arc<Inner>, addr: EndpointAddr) -> Result<ApplyReport> {
+async fn sync_one_unlocked(
+    inner: &Arc<Inner>,
+    addr: EndpointAddr,
+) -> Result<(ApplyReport, Option<AccountGuardRecord>)> {
     let (conn, codec) = match tokio::time::timeout(
         CONNECT_TIMEOUT,
         inner.endpoint.connect(addr.clone(), ALPN_V2),
@@ -928,32 +1075,46 @@ async fn exchange(
     mut send: SendStream,
     mut recv: RecvStream,
     codec: WireCodec,
-) -> Result<ApplyReport> {
+) -> Result<(ApplyReport, Option<AccountGuardRecord>)> {
     let hello = make_hello(inner, &remote);
     let peer_hello: Hello = roundtrip(&mut send, &mut recv, &hello, codec).await?;
     let peer = authorize(inner, &remote, &peer_hello)?;
     record_peer_success(inner, &remote.to_string());
     let marks = local_marks(inner, &peer.x25519)?;
-    let their_marks: Marks = roundtrip(&mut send, &mut recv, &Marks { marks }, codec).await?;
+    let ours = Marks { marks, supports_imported: true };
+    let ((), incoming) = tokio::try_join!(write_frame(&mut send, &ours, codec), read_frame_bytes(&mut recv))?;
+    let their_marks = decode_marks(&incoming, codec)?;
     let inner_export = Arc::clone(inner);
     let peer_x = peer.x25519;
-    let their_marks_vec = their_marks.marks;
-    let bundle = tokio::task::spawn_blocking(move || export_for(&inner_export, &peer_x, &their_marks_vec))
+    let bundle = tokio::task::spawn_blocking(move || export_for(&inner_export, &peer_x, &their_marks))
         .await
         .map_err(|_| Error::Protocol)??;
     let their_bundle = roundtrip_bundle(&mut send, &mut recv, &bundle, codec).await?;
     let inner_apply = Arc::clone(inner);
-    let report = tokio::task::spawn_blocking(move || apply_bundle(&inner_apply, &their_bundle))
+    let (report, sealed) = tokio::task::spawn_blocking(move || {
+        (apply_bundle(&inner_apply, &their_bundle), their_bundle.account_guard)
+    })
         .await
         .map_err(|_| Error::Protocol)?;
     if report.is_ok() && !peer_hello.known_peers.is_empty() {
         ingest_gossip_peers(inner, &peer_hello.known_peers);
     }
     let ack = Ack { ok: report.is_ok() };
-    let _their_ack: Ack = roundtrip(&mut send, &mut recv, &ack, codec).await?;
+    let their_ack: Ack = roundtrip(&mut send, &mut recv, &ack, codec).await?;
     let _ = send.finish();
     let _ = lock_peers(inner).clear_present_token(&remote.to_string());
-    report
+    if report.is_ok() && their_ack.ok
+        && let Some(record) = &sealed
+        && record.enabled && record.signer_ed25519 == peer.ed25519
+    {
+        let store = lock_store(inner);
+        if matches!(store.has_account_totp(), Ok(None))
+            && store.validate_legacy_guard(&peer, record).is_ok()
+        {
+            inner.linked_reply.send_replace(Some((Instant::now(), remote, record.clone())));
+        }
+    }
+    report.map(|applied| (applied, sealed))
 }
 
 fn make_hello(inner: &Inner, remote: &EndpointId) -> Hello {
@@ -1272,10 +1433,10 @@ fn local_marks(inner: &Inner, peer_x: &[u8; 32]) -> Result<Vec<Watermark>> {
         .collect())
 }
 
-fn export_for(inner: &Inner, peer_x: &[u8; 32], marks: &[Watermark]) -> Result<SyncBundle> {
+fn export_for(inner: &Inner, peer_x: &[u8; 32], peer: &Marks) -> Result<SyncBundle> {
     let store = lock_store(inner);
-    let ids = store.vaults_for_member(peer_x)?;
-    let mut bundle = store.export_ops_since(&ids, marks)?;
+    let ids = store.vaults_for_sync(peer_x, peer.supports_imported)?;
+    let mut bundle = store.export_ops_since(&ids, &peer.marks)?;
     bundle.account_guard = store.account_guard_for(peer_x)?;
     Ok(bundle)
 }
@@ -1297,6 +1458,7 @@ fn apply_bundle(inner: &Inner, bundle: &SyncBundle) -> Result<ApplyReport> {
             .send_modify(|rev| *rev = rev.saturating_add(1));
     }
     if report.applied_ops > 0 || vault_added {
+        inner.auto_backup_dirty.store(true, Ordering::Relaxed);
         // Relay newly received changes immediately to other connected peers (strictly gated on
         // real new ops/vaults to prevent ping-pong loops).
         inner.poke.notify_one();
@@ -1485,6 +1647,18 @@ fn build_endpoint_addr(endpoint_id: &str, addrs: &[String]) -> Result<EndpointAd
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_peers_can_keep_syncing_without_receiving_imported_vaults() {
+        let current = Marks { marks: Vec::new(), supports_imported: true };
+        let legacy = LegacyMarks { marks: Vec::new() };
+        for codec in [WireCodec::PostcardV2, WireCodec::JsonV1] {
+            let frame = encode(&current, codec);
+            assert!(decode::<LegacyMarks>(&frame, codec).unwrap().marks.is_empty());
+            assert!(decode_marks(&frame, codec).unwrap().supports_imported);
+            assert!(!decode_marks(&encode(&legacy, codec), codec).unwrap().supports_imported);
+        }
+    }
 
     #[test]
     fn bundles_cross_between_builds_with_and_without_transfers() {

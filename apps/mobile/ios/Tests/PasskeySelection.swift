@@ -13,6 +13,15 @@ struct PasskeySelectionTest {
         let second = make("example.org")
         let other = make("other.test")
         let keys = [first, second, other]
+        let outstanding = AutofillSharedStore.unconfirmed([first, second], saved: [first])
+        precondition(outstanding.map(\.credentialId) == [second.credentialId])
+        precondition(AutofillSharedStore.unconfirmed(keys, saved: keys).isEmpty)
+        var conflict = first
+        conflict.privateKeyPkcs8B64 = second.privateKeyPkcs8B64
+        precondition(AutofillSharedStore.unconfirmed([first], saved: [conflict]).count == 1)
+        conflict = first
+        conflict.rpId = other.rpId
+        precondition(AutofillSharedStore.unconfirmed([first], saved: [conflict]).count == 1)
         let id = PasskeyCrypto.decodeBase64Flexible(second.credentialId)!
         let matches = PasskeyCrypto.matching(keys, rp: "EXAMPLE.org", allowed: [id])
         precondition(matches.map(\.credentialId) == [second.credentialId])

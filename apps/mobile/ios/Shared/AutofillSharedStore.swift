@@ -1,5 +1,6 @@
 import AuthenticationServices
 import CryptoKit
+import Darwin
 import Foundation
 import Security
 
@@ -106,34 +107,78 @@ enum AutofillSharedStore {
         readEncrypted(fileName: fileName, aad: aad) ?? []
     }
 
-    static func savePasskeys(_ passkeys: [AutofillPasskey]) {
-        // Keep any locally created pending passkeys not yet merged into the main vault
-        let pending = loadPendingPasskeys()
-        var merged = passkeys
-        for pk in pending where !merged.contains(where: { $0.credentialId == pk.credentialId }) {
-            merged.append(pk)
+    // The extension can register another credential while the app imports a previous batch.
+    // Use a stable lock file because the encrypted indexes are replaced atomically.
+    private static func withPendingLock(_ body: (URL) -> Bool) -> Bool {
+        guard let directory = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroup
+        ) else { return false }
+        let lock = directory.appendingPathComponent("pending-passkeys.lock")
+        let fd = open(lock.path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX) == 0 else { return false }
+        defer { flock(fd, LOCK_UN) }
+        return body(directory.appendingPathComponent(pendingPasskeysFileName))
+    }
+
+    static func unconfirmed(_ pending: [AutofillPasskey], saved: [AutofillPasskey]) -> [AutofillPasskey] {
+        func equalBytes(_ left: String, _ right: String) -> Bool {
+            guard let bytes = PasskeyCrypto.decodeBase64Flexible(left), !bytes.isEmpty else { return false }
+            return bytes == PasskeyCrypto.decodeBase64Flexible(right)
         }
-        guard writeEncrypted(merged, fileName: passkeysFileName, aad: passkeysAad) else { return }
-        registerIdentities(entries: load(), passkeys: merged)
+        return pending.filter { key in
+            !saved.contains {
+                $0.rpId.caseInsensitiveCompare(key.rpId) == .orderedSame
+                    && equalBytes($0.credentialId, key.credentialId)
+                    && equalBytes($0.userHandleB64, key.userHandleB64)
+                    && equalBytes($0.privateKeyPkcs8B64, key.privateKeyPkcs8B64)
+            }
+        }
+    }
+
+    private static func pendingForWrite(_ url: URL) -> [AutofillPasskey]? {
+        if !FileManager.default.fileExists(atPath: url.path) { return [] }
+        return readEncrypted(fileName: pendingPasskeysFileName, aad: pendingPasskeysAad)
+    }
+
+    static func savePasskeys(_ passkeys: [AutofillPasskey]) {
+        var merged = passkeys
+        let saved = withPendingLock { url in
+            guard let pending = pendingForWrite(url) else { return false }
+            let remaining = unconfirmed(pending, saved: passkeys)
+            for key in remaining where !merged.contains(where: {
+                $0.rpId == key.rpId && $0.credentialId == key.credentialId
+            }) {
+                merged.append(key)
+            }
+            guard writeEncrypted(merged, fileName: passkeysFileName, aad: passkeysAad) else { return false }
+            return remaining.count == pending.count
+                || writeEncrypted(remaining, fileName: pendingPasskeysFileName, aad: pendingPasskeysAad)
+        }
+        if saved { registerIdentities(entries: load(), passkeys: merged) }
     }
 
     static func loadPasskeys() -> [AutofillPasskey] {
         readEncrypted(fileName: passkeysFileName, aad: passkeysAad) ?? []
     }
 
-    static func appendPendingPasskey(_ passkey: AutofillPasskey) {
-        var pending = loadPendingPasskeys()
-        if !pending.contains(where: { $0.credentialId == passkey.credentialId }) {
-            pending.append(passkey)
+    static func appendPendingPasskey(_ passkey: AutofillPasskey) -> Bool {
+        var current: [AutofillPasskey] = []
+        let saved = withPendingLock { url in
+            guard var pending = pendingForWrite(url) else { return false }
+            if !pending.contains(where: { $0.credentialId == passkey.credentialId && $0.rpId == passkey.rpId }) {
+                pending.append(passkey)
+            }
+            guard writeEncrypted(pending, fileName: pendingPasskeysFileName, aad: pendingPasskeysAad) else { return false }
+            current = loadPasskeys()
+            if !current.contains(where: { $0.credentialId == passkey.credentialId && $0.rpId == passkey.rpId }) {
+                current.append(passkey)
+            }
+            return writeEncrypted(current, fileName: passkeysFileName, aad: passkeysAad)
         }
-        _ = writeEncrypted(pending, fileName: pendingPasskeysFileName, aad: pendingPasskeysAad)
-
-        var current = loadPasskeys()
-        if !current.contains(where: { $0.credentialId == passkey.credentialId }) {
-            current.append(passkey)
-        }
-        _ = writeEncrypted(current, fileName: passkeysFileName, aad: passkeysAad)
-        registerIdentities(entries: load(), passkeys: current)
+        if saved { registerIdentities(entries: load(), passkeys: current) }
+        return saved
     }
 
     static func loadPendingPasskeys() -> [AutofillPasskey] {
@@ -181,14 +226,6 @@ enum AutofillSharedStore {
             return nil
         }
         return String(decoding: data, as: UTF8.self)
-    }
-
-    static func clearPendingPasskeys() {
-        if let directory = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: appGroup
-        ) {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(pendingPasskeysFileName))
-        }
     }
 
     static func saveProfiles(_ profiles: [AutofillProfile]) {

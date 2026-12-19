@@ -89,9 +89,6 @@ enum AutofillChannel {
                         result(json)
                     }
                 }
-            case "clearPendingPasskeys":
-                AutofillSharedStore.clearPendingPasskeys()
-                result(nil)
             case "syncProfiles":
                 guard
                     let args = call.arguments as? [String: Any],
@@ -202,13 +199,10 @@ enum ICloudBackupChannel {
                         DispatchQueue.main.async { result(nil) }
                         return
                     }
+                    // Availability checks must not create backup folders. The vault
+                    // engine creates this directory only when configuring a backup.
                     let docs = root.appendingPathComponent("Documents", isDirectory: true)
-                    do {
-                        try fm.createDirectory(at: docs, withIntermediateDirectories: true)
-                        DispatchQueue.main.async { result(docs.path) }
-                    } catch {
-                        DispatchQueue.main.async { result(nil) }
-                    }
+                    DispatchQueue.main.async { result(docs.path) }
                 }
             default:
                 result(FlutterMethodNotImplemented)
@@ -223,12 +217,19 @@ enum CredentialExchangeChannel {
     private static let lock = NSLock()
     private static var channel: FlutterMethodChannel?
     private static var pendingPayloads: [String] = []
+    private static var importsInFlight = 0
     private static var lastError: String?
 
     static func register(messenger: FlutterBinaryMessenger) {
         let ch = FlutterMethodChannel(name: name, binaryMessenger: messenger)
         ch.setMethodCallHandler { call, result in
             switch call.method {
+            case "hasIncomingTransfer":
+                // Check intent without fetching credentials or consuming a pending error.
+                let pending = lock.withLock {
+                    importsInFlight > 0 || !pendingPayloads.isEmpty || lastError != nil
+                }
+                result(pending)
             case "peekPendingPayload":
                 lock.lock()
                 let next = pendingPayloads.first
@@ -318,7 +319,9 @@ enum CredentialExchangeChannel {
                 enqueueError("missing_transfer_token")
                 return true
             }
+            lock.withLock { importsInFlight += 1 }
             Task {
+                defer { lock.withLock { importsInFlight -= 1 } }
                 do {
                     let manager = ASCredentialImportManager()
                     let exported = try await manager.importCredentials(token: token)

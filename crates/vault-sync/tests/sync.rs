@@ -9,6 +9,121 @@ const TOTP: &str =
     "otpauth://totp/Bank:bob@example?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Bank";
 
 #[tokio::test]
+async fn blank_computer_receives_phone_authorization_then_syncs_both_ways() {
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac_dir = tempfile::tempdir().unwrap();
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let personal = {
+        let mut store = phone.store().lock().unwrap();
+        let id = store.ensure_personal_vault().unwrap();
+        store.put_item(id, login("Phone", "https://one.example", "fixture")).unwrap();
+        id
+    };
+    let listener = vault_sync::LinkListener::bind("Mac".into()).await.unwrap();
+    let (qr, display) = listener.display().unwrap();
+    let request = vault_sync::LinkRequest::parse(&qr).unwrap();
+    assert_eq!(request.code(), display);
+    assert!(vault_sync::parse_pairing_payload(&qr).is_err());
+    let mut invalid: serde_json::Value = serde_json::from_str(&qr).unwrap();
+    invalid["expires"] = 0.into();
+    assert!(vault_sync::LinkRequest::parse(&invalid.to_string()).is_err());
+    let token = phone.pairing_payload().unwrap();
+    assert!(vault_sync::LinkRequest::parse(&token).is_err());
+    assert!(request.reply(&mac, &token).await.is_err());
+    assert!(phone.trusted_peers().unwrap().is_empty());
+    let (received, sent) = tokio::join!(listener.receive(), request.reply(&phone, &token));
+    sent.unwrap();
+    let received = received.unwrap();
+    assert!(mac.trusted_peers().unwrap().is_empty());
+    mac.connect_with_pairing(&received).await.unwrap();
+    assert_eq!(titles(&mac, personal), vec!["Phone".to_owned()]);
+    mac.store().lock().unwrap().put_item(personal, login("Mac", "https://two.example", "fixture")).unwrap();
+    mac.sync_with(phone.endpoint_addr()).await.unwrap();
+    assert!(titles(&phone, personal).contains(&"Mac".to_string()));
+    assert_eq!(titles(&phone, personal).len(), 2);
+    mac.shutdown().await;
+    phone.shutdown().await;
+}
+
+#[tokio::test]
+async fn apple_import_creates_vaults_on_the_phone_and_syncs_them_to_the_paired_mac() {
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac_dir = tempfile::tempdir().unwrap();
+    let tablet_dir = tempfile::tempdir().unwrap();
+    let tablet = bind_node(tablet_dir.path(), "tablet.db", "Tablet").await;
+    let guest_dir = tempfile::tempdir().unwrap();
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let guest = bind_node(guest_dir.path(), "guest.db", "Guest").await;
+    let guest_id = guest.store().lock().unwrap().identity().unwrap();
+    let (personal, office) = {
+        let mut store = mac.store().lock().unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let office = store.create_vault("Office", VaultKind::Shared).unwrap();
+        store.grant_full_access(&guest_id, "guest@example.org").unwrap();
+        (personal, office)
+    };
+    phone.connect_with_pairing(&mac.pairing_payload().unwrap()).await.unwrap();
+    tablet.connect_with_pairing(&mac.pairing_payload().unwrap()).await.unwrap();
+    let payload = serde_json::json!({"accounts":[{
+        "collections":[
+            {"title":"Studio","items":[{"item":"sample"}]},
+            {"title":"Travel","items":[{"item":"trip"}]}
+        ],
+        "items":[
+            {"id":"sample","title":"Sample","scope":{"urls":["https://sample.example"]},
+                "credentials":[{"type":"basic-auth","userName":{"value":"user@example.org"},"password":{"value":"fixture"}}]},
+            {"id":"trip","title":"Trip","scope":{"urls":["https://trip.example"]},
+                "credentials":[{"type":"basic-auth","userName":{"value":"user@example.org"},"password":{"value":"fixture"}}]}
+        ]
+    }]}).to_string();
+    let studio = {
+        let mut store = phone.store().lock().unwrap();
+        let report = store.import_apple_exchange(&payload, None).unwrap();
+        assert_eq!((report.items_created, report.items_deferred), (2, 0));
+        store.list_vaults().unwrap().into_iter().find(|v| v.name == "Studio").unwrap().id
+    };
+    phone.notify_local_change();
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert_eq!(titles(&mac, studio), vec!["Sample"]);
+    assert!(titles(&mac, personal).is_empty());
+    {
+        let mut store = mac.store().lock().unwrap();
+        let vaults = store.list_vaults().unwrap();
+        assert_eq!(vaults.len(), 4);
+        let travel = vaults.iter().find(|v| v.name == "Travel").unwrap();
+        assert_eq!(store.list_items(travel.id).unwrap().len(), 1);
+        assert_eq!(store.vaults_for_member(&guest_id.x25519).unwrap(), vec![office]);
+        let mut draft = draft_of(&store.list_items(studio).unwrap()[0]);
+        draft.notes = Zeroizing::new("Updated on desktop".into());
+        store.put_item(studio, draft).unwrap();
+    }
+    tablet.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert_eq!(titles(&tablet, studio), vec!["Sample"]);
+    assert_eq!(tablet.store().lock().unwrap().list_vaults().unwrap().len(), 4);
+    mac.sync_with(phone.endpoint_addr()).await.unwrap();
+    {
+        let mut store = phone.store().lock().unwrap();
+        assert_eq!(store.list_items(studio).unwrap()[0].notes.as_str(), "Updated on desktop");
+        let repeat = store.import_apple_exchange(&payload, None).unwrap();
+        assert_eq!((repeat.items_created, repeat.items_updated, repeat.items_deferred), (0, 0, 0));
+        assert_eq!(store.list_vaults().unwrap().len(), 4);
+    }
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert_eq!(mac.store().lock().unwrap().vaults_for_member(&guest_id.x25519).unwrap(), vec![office]);
+    let tablet_id = tablet.store().lock().unwrap().identity().unwrap();
+    mac.store().lock().unwrap().revoke(studio, &tablet_id.ed25519).unwrap();
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    tablet.sync_with(mac.endpoint_addr()).await.unwrap();
+    assert!(!tablet.store().lock().unwrap().list_vaults().unwrap().iter().any(|v| v.id == studio));
+    tablet.shutdown().await;
+    phone.shutdown().await;
+    mac.shutdown().await;
+    guest.shutdown().await;
+}
+
+#[tokio::test]
 async fn two_nodes_pair_sync_and_converge() {
     let alice_dir = tempfile::tempdir().unwrap();
     let bob_dir = tempfile::tempdir().unwrap();
@@ -154,6 +269,99 @@ async fn unknown_endpoint_is_refused() {
     );
     alice.shutdown().await;
     carol.shutdown().await;
+}
+
+#[tokio::test]
+async fn regular_sync_recovers_a_legacy_phone_once_then_unlocks_offline() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let path = phone_dir.path().join("phone.db");
+    mac.store().lock().unwrap().ensure_personal_vault().unwrap();
+    phone.connect_with_pairing(&mac.pairing_payload().unwrap()).await.unwrap();
+    let fixture = rusqlite::Connection::open(&path).unwrap();
+    fixture.execute("DELETE FROM own_device", []).unwrap();
+    drop(fixture);
+    phone.store().lock().unwrap().set_device_id("phone").unwrap();
+    let secret = vault_core::generate_totp_secret().unwrap();
+    let code = vault_core::totp_now(&secret).unwrap().code.to_string();
+    mac.store().lock().unwrap().enable_account_totp(PASSWORD, &secret, &code).unwrap();
+    phone.sync_with(mac.endpoint_addr()).await.unwrap();
+    mac.shutdown().await;
+    let (source, sealed) = phone.linked_guard().await.unwrap();
+    {
+        let mut store = phone.store().lock().unwrap();
+        assert!(store.has_account_totp().unwrap().is_none());
+        assert!(!store.recover_legacy_guard(&source, &sealed, "invalid").unwrap());
+        assert!(!store.can_start_account_totp().unwrap());
+        assert!(store.recover_legacy_guard(&source, &sealed, &code).unwrap());
+    }
+    assert!(phone.linked_guard().await.is_err());
+    phone.shutdown().await;
+    drop(phone);
+    let reopened = Store::open_for_device(&path, PASSWORD, "phone", None).unwrap().unwrap();
+    assert!(reopened.has_account_totp().unwrap().is_some());
+    assert!(!reopened.needs_totp_on_this_device().unwrap());
+    assert!(Store::open_for_device(&path, PASSWORD, "new-phone", None).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn legacy_guard_requires_known_mac_signed_personal_membership_and_live_code() {
+    let mac_dir = tempfile::tempdir().unwrap();
+    let phone_dir = tempfile::tempdir().unwrap();
+    let mac = bind_node(mac_dir.path(), "mac.db", "Mac").await;
+    let phone = bind_node(phone_dir.path(), "phone.db", "Phone").await;
+    let secret = vault_core::generate_totp_secret().unwrap();
+    let code = vault_core::totp_now(&secret).unwrap().code.to_string();
+    {
+        let mut store = mac.store().lock().unwrap();
+        store.ensure_personal_vault().unwrap();
+        store.create_vault("Shared", VaultKind::Shared).unwrap();
+    }
+    let initial = mac.pairing_payload().unwrap();
+    assert!(phone.legacy_guard(&initial).await.is_err());
+    assert!(phone.linked_guard().await.is_err());
+    assert!(phone.store().lock().unwrap().can_start_account_totp().unwrap());
+    phone.connect_with_pairing(&initial).await.unwrap();
+    assert!(!phone.store().lock().unwrap().can_start_account_totp().unwrap());
+    // Model an old client that kept its peers and signed vault memberships
+    // but predates the own_device table. Only edit the isolated fixture.
+    let db = rusqlite::Connection::open(phone_dir.path().join("phone.db")).unwrap();
+    db.execute("DELETE FROM own_device", []).unwrap();
+    assert!(!phone.store().lock().unwrap().can_start_account_totp().unwrap());
+    mac.store().lock().unwrap().enable_account_totp(PASSWORD, &secret, &code).unwrap();
+    phone.sync_now().await.unwrap();
+    let qr = mac.pairing_payload().unwrap();
+    let mut tampered: serde_json::Value = serde_json::from_str(&qr).unwrap();
+    tampered["ed25519"] = tampered["x25519"].clone();
+    assert!(phone.legacy_guard(&tampered.to_string()).await.is_err());
+    phone.store().lock().unwrap().set_device_id("test-device").unwrap();
+    let (scanned, manual) = phone.legacy_guard(&qr).await.unwrap();
+    let (source, sealed) = phone.linked_guard().await.unwrap();
+    assert_eq!(source.ed25519, scanned.ed25519);
+    assert_eq!(sealed.recipient_x25519, manual.recipient_x25519);
+    {
+        let mut store = phone.store().lock().unwrap();
+        assert_eq!(store.other_own_device_count().unwrap(), 0);
+        assert!(store.has_account_totp().unwrap().is_none());
+        let mut altered = sealed.clone();
+        altered.signature[0] ^= 1;
+        assert!(store.validate_legacy_guard(&source, &altered).is_err());
+        assert!(store.recover_legacy_guard(&source, &altered, &code).is_err());
+        assert!(!store.recover_legacy_guard(&source, &sealed, "invalid").unwrap());
+        assert_eq!(store.other_own_device_count().unwrap(), 0);
+        assert!(store.has_account_totp().unwrap().is_none());
+        assert!(store.recover_legacy_guard(&source, &sealed, &code).unwrap());
+        assert!(!store.needs_totp_on_this_device().unwrap());
+        assert!(!store.verify_account_totp(&code).unwrap());
+        assert_eq!(store.other_own_device_count().unwrap(), 1);
+        assert_eq!(store.list_vaults().unwrap().len(), 2);
+        assert!(store.recover_legacy_guard(&source, &sealed, &code).is_err());
+    }
+    assert!(phone.linked_guard().await.is_err());
+    mac.shutdown().await;
+    phone.shutdown().await;
 }
 
 #[tokio::test]
@@ -639,6 +847,31 @@ async fn auto_backup_folder_writes_and_rotates_five_lvbk_v2_snapshots() {
     let reopened = Store::open(&restored_db, "new-master-password-99").unwrap();
     assert_eq!(reopened.list_all_items().unwrap().len(), 8);
 
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn local_backup_without_folder_sync_can_restore_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::create(&dir.path().join("vault.db"), "test-password", &KdfParams::testing()).unwrap();
+    let vault = store.ensure_personal_vault().unwrap();
+    let rescue = store.create_recovery_code().unwrap();
+    let mut options = NodeOptions::new("Test Mac", dir.path().join("peers.db"));
+    options.auto_sync = false;
+    options.local_backup_dir = Some(dir.path().join("local"));
+    let node = Node::bind(store, options).await.unwrap();
+    assert!(node.sync_folder().is_none());
+    node.store().lock().unwrap().put_item(vault, login("MonApp", "https://app.example", "synthetic")).unwrap();
+    node.notify_local_change();
+    tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        while node.list_folder_backups().is_empty() {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+    }).await.unwrap();
+    let bytes = std::fs::read(&node.list_folder_backups()[0].path).unwrap();
+    let dest = dir.path().join("restored.db");
+    Store::restore_backup_with_recovery_code(&dest, &rescue, "restored-pass", &bytes).unwrap();
+    assert_eq!(Store::open(&dest, "restored-pass").unwrap().list_all_items().unwrap().len(), 1);
     node.shutdown().await;
 }
 

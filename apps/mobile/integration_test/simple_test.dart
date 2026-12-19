@@ -79,12 +79,18 @@ void main() {
         "credentials":[{"type":"basic-auth","userName":{"value":"user@example.com"},
           "password":{"value":"synthetic"}},{"type":"totp","secret":"JBSWY3DPEHPK3PXP"}]}]
     }]}""";
+    final preview = await previewCredentialExchange(jsonPayload: payload);
+    expect(preview.routes.single.action, MobileTransferAction.personal);
     await expectLater(
-      importCredentialExchange(jsonPayload: payload, accountId: 'other'),
+      importCredentialExchange(jsonPayload: payload, accountId: target.id, reviewedRoutes: const []),
+      throwsA(predicate((e) => e.toString().contains('TRANSFER_DESTINATIONS_CHANGED'))),
+    );
+    await expectLater(
+      importCredentialExchange(jsonPayload: payload, accountId: 'other', reviewedRoutes: preview.routes),
       throwsA(predicate((e) => e.toString().contains('Destination account changed'))),
     );
     Future<MobileCxfReport> transfer() =>
-        importCredentialExchange(jsonPayload: payload, accountId: target.id);
+        importCredentialExchange(jsonPayload: payload, accountId: target.id, reviewedRoutes: preview.routes);
     expect((await transfer()).itemsCreated, BigInt.one);
     final second = await transfer();
     expect(second.itemsCreated, BigInt.zero);

@@ -183,6 +183,7 @@ class BiometricStore {
 
   static const _deviceIdKey = 'localvault_device_id_v1';
   static String? _deviceId;
+  static Future<String>? _deviceIdRead;
 
   /// A random identifier for this phone, kept in its keychain for this device only: a vault
   /// copied to another phone does not find it, and the account's 2FA code is asked there.
@@ -193,6 +194,11 @@ class BiometricStore {
   static Future<String> deviceIdentifier() async {
     final cached = _deviceId;
     if (cached != null) return cached;
+    // Concurrent unlocks must never enroll different identifiers.
+    return _deviceIdRead ??= _loadDeviceIdentifier().whenComplete(() => _deviceIdRead = null);
+  }
+
+  static Future<String> _loadDeviceIdentifier() async {
     final existing = await _storage.read(key: _deviceIdKey);
     if (existing != null && existing.length >= 32) return _deviceId = existing;
     final keychainReady = !Platform.isIOS || await _storage.isCupertinoProtectedDataAvailable() != false;
@@ -206,6 +212,9 @@ class BiometricStore {
     // A plain write: `_writeSafely` deletes before it retries, which would erase an identifier
     // that exists but could not be read.
     await _storage.write(key: _deviceIdKey, value: fresh);
+    if (await _storage.read(key: _deviceIdKey) != fresh) {
+      throw StateError('DEVICE_ID_UNAVAILABLE');
+    }
     return _deviceId = fresh;
   }
 
@@ -460,10 +469,23 @@ class BiometricStore {
     await _writeSafely(_setupDoneKey, '1');
   }
 
-  /// Returns `null` if the user has not explicitly chosen yet (default = auto-enable when iCloud is ready).
-  static Future<bool?> readIcloudAutoBackup() async {
+  static Future<void> startBackupSetup() async {
+    await _storage.write(key: _icloudAutoBackupKey, value: 'pending');
+  }
+
+  static Future<bool> backupSetupPending() async =>
+      await _storage.read(key: _icloudAutoBackupKey) == 'pending';
+
+  // A stale onboarding marker must never turn a linked or restored vault
+  // into a new account. Preserve any explicit backup preference.
+  static Future<void> finishPendingBackupSetup() async {
+    if (await backupSetupPending()) await saveIcloudAutoBackup(false);
+  }
+
+  /// Returns null until a destination has been explicitly selected.
+  static Future<bool?> readIcloudAutoBackup({String accountId = 'primary'}) async {
     try {
-      final raw = await _storage.read(key: _icloudAutoBackupKey);
+      final raw = await _storage.read(key: _backupKey(accountId));
       if (raw == '1') return true;
       if (raw == '0') return false;
       return null;
@@ -472,8 +494,11 @@ class BiometricStore {
     }
   }
 
-  static Future<void> saveIcloudAutoBackup(bool enabled) async {
-    await _writeSafely(_icloudAutoBackupKey, enabled ? '1' : '0');
+  static String _backupKey(String accountId) =>
+      accountId == 'primary' ? _icloudAutoBackupKey : '${_icloudAutoBackupKey}_$accountId';
+
+  static Future<void> saveIcloudAutoBackup(bool enabled, {String accountId = 'primary'}) async {
+    await _storage.write(key: _backupKey(accountId), value: enabled ? '1' : '0');
   }
 
   static String _accountSecretKey(String accountId) => 'localvault_account_secret_v1_$accountId';
@@ -678,6 +703,16 @@ class BiometricStore {
 }
 
 class ICloudBackupBridge {
+  // Keep the original primary directory readable. Each extra account rotates
+  // only its own files, even when two accounts share the same Apple ID.
+  static String accountPath(String root, String accountId) {
+    if (accountId == 'primary') return root;
+    if (!RegExp(r'^acc-[a-fA-F0-9-]+$').hasMatch(accountId)) {
+      throw StateError('INVALID_BACKUP_PATH');
+    }
+    return '$root/accounts/$accountId';
+  }
+
   static const MethodChannel _channel = MethodChannel('com.soflution.localvault/icloud');
 
   static Future<String?> getContainerPath() async {
@@ -707,14 +742,16 @@ class AutofillBridge {
     }
   }
 
-  static Future<int> syncFromVault() async {
+  static Future<int> syncFromVault({bool Function()? isCurrent}) async {
     if (!Platform.isIOS) return 0;
     try {
+      if (!await accountTotpReady() || isCurrent?.call() == false) return 0;
       // First import any passkeys newly registered via the iOS Credential Provider Extension
       final pendingCxf = await _channel.invokeMethod<String>('peekPendingPasskeysCxf');
       if (pendingCxf != null && pendingCxf.isNotEmpty) {
+        // Native sync only retires keys that are present in the vault readback.
+        if (isCurrent?.call() == false) return 0;
         await importCxfJson(jsonPayload: pendingCxf);
-        await _channel.invokeMethod<void>('clearPendingPasskeys');
       }
 
       final entries = await listAutofillEntries();
@@ -737,6 +774,7 @@ class AutofillBridge {
             };
           })
           .toList();
+      if (isCurrent?.call() == false) return 0;
       final count = await _channel.invokeMethod<int>('syncEntries', {'entries': payload});
 
       final passkeys = await listAutofillPasskeys();
@@ -754,6 +792,7 @@ class AutofillBridge {
                 'sign_count': pk.signCount,
               })
           .toList();
+      if (isCurrent?.call() == false) return 0;
       await _channel.invokeMethod<int>('syncPasskeys', {'passkeys': passkeyPayload});
 
       final profiles = await listAutofillProfiles();
@@ -775,6 +814,7 @@ class AutofillBridge {
                     .toList(),
               })
           .toList();
+      if (isCurrent?.call() == false) return 0;
       await _channel.invokeMethod<int>('syncProfiles', {'profiles': profilePayload});
       return count ?? entries.length;
     } catch (_) {
@@ -811,17 +851,18 @@ class CredentialExchangeBridge {
   static const MethodChannel _channel =
       MethodChannel('com.soflution.localvault/credential_exchange');
 
-  static void setHandlers({
-    required Future<void> Function() onReady,
-    required void Function(String message) onError,
-  }) {
+  static Future<bool> hasIncomingTransfer() async {
+    if (!Platform.isIOS) return false;
+    return await _channel.invokeMethod<bool>('hasIncomingTransfer') == true;
+  }
+
+  static void setHandlers({required Future<void> Function() onReady}) {
     if (!Platform.isIOS) return;
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'onCredentialExchangeReady') {
+      if (call.method == 'onCredentialExchangeReady' ||
+          call.method == 'onCredentialExchangeError') {
+        // Both notifications refer to state retained by iOS until consumed.
         await onReady();
-      } else if (call.method == 'onCredentialExchangeError') {
-        final msg = (call.arguments as String?) ?? 'Erreur Credential Exchange';
-        onError(msg);
       }
     });
   }
@@ -833,18 +874,12 @@ class CredentialExchangeBridge {
 
   static Future<String?> peekPendingPayload() async {
     if (!Platform.isIOS) return null;
-    try {
-      return await _channel.invokeMethod<String>('peekPendingPayload');
-    } catch (_) {
-      return null;
-    }
+    return _channel.invokeMethod<String>('peekPendingPayload');
   }
 
   static Future<void> ackPendingPayload() async {
     if (!Platform.isIOS) return;
-    try {
-      await _channel.invokeMethod<void>('ackPendingPayload');
-    } catch (_) {}
+    await _channel.invokeMethod<void>('ackPendingPayload');
   }
 
   static Future<String?> consumeLastError() async {
