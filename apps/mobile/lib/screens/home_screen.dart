@@ -555,8 +555,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final root = enable ? await ICloudBackupBridge.getContainerPath() : null;
       if (enable && root == null) {
-        if (inline) throw StateError('iCloud Drive unavailable');
-        _snack(_text('Enable iCloud Drive in iOS Settings.', 'Activez iCloud Drive dans les réglages iOS.'));
+        final message = _text('Enable iCloud Drive in iOS Settings.', 'Activez iCloud Drive dans les réglages iOS.');
+        if (inline) throw message;
+        _snack(message);
         return false;
       }
       final path = root == null ? '' : ICloudBackupBridge.accountPath(root, accountId);
