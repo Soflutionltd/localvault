@@ -3323,6 +3323,12 @@ pub fn refresh_tfa_directory() -> Result<u32, String> {
     Ok(count)
 }
 
+// A bank access code is for manual entry, including accounts that also
+// have an authenticator. Never copy it into the system AutoFill cache.
+fn autofill_password(kind: ItemKind, password: &str) -> &str {
+    if kind == ItemKind::Bank { "" } else { password }
+}
+
 pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
     with_verified_autofill_stores(|stores| {
         let mut out = Vec::new();
@@ -3332,7 +3338,8 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                 if item.archived || item.deleted {
                     continue;
                 }
-                if item.password.is_empty() && item.totp_uri.is_none() {
+                let password = autofill_password(item.kind, item.password.as_str());
+                if password.is_empty() && item.totp_uri.is_none() {
                     continue;
                 }
                 let non_blocked_urls: Vec<&String> = item
@@ -3357,7 +3364,7 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                         title: item.title.clone(),
                         domain: String::new(),
                         username: item.username.clone(),
-                        password: item.password.as_str().to_string(),
+                        password: password.to_owned(),
                         totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
                     });
                 } else if domains.is_empty() {
@@ -3369,7 +3376,7 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                         title: item.title.clone(),
                         domain: String::new(),
                         username: item.username.clone(),
-                        password: item.password.as_str().to_string(),
+                        password: password.to_owned(),
                         totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
                     });
                 } else {
@@ -3379,7 +3386,7 @@ pub fn list_autofill_entries() -> Result<Vec<MobileAutofillEntry>, String> {
                             title: item.title.clone(),
                             domain,
                             username: item.username.clone(),
-                            password: item.password.as_str().to_string(),
+                            password: password.to_owned(),
                             totp_uri: item.totp_uri.as_ref().map(|t| t.as_str().to_string()),
                         });
                     }
@@ -3646,6 +3653,12 @@ fn to_summary(item: &Item) -> MobileItemSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bank_codes_stay_out_of_autofill() {
+        assert!(autofill_password(ItemKind::Bank, "001234").is_empty());
+        assert_eq!(autofill_password(ItemKind::Login, "001234"), "001234");
+    }
 
     #[test]
     fn otp_window_survives_retries_and_preserves_the_longer_limit() {

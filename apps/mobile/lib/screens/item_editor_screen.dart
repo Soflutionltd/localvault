@@ -329,6 +329,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     if (nextKind == _kind) return;
     setState(() {
       _kind = nextKind;
+      _obscurePassword = true;
       if (widget.existing == null) {
         for (final f in _fields) {
           f.dispose();
@@ -445,6 +446,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     final scheme = Theme.of(context).colorScheme;
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final showLoginCore = _kind == 'login';
+    final bank = isBankAccount(_kind, _fields.map((field) => field.nameCtrl.text));
     final selectedVault = _selectedVault;
     final pwStrength = evaluatePasswordStrength(_passwordCtrl.text);
     final editorTitle = widget.existing != null
@@ -553,27 +555,32 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             textCapitalization: TextCapitalization.sentences,
           ),
           const SizedBox(height: 12),
-          if (showLoginCore) ...[
+          if (showLoginCore || bank) ...[
             TextField(
               controller: _usernameCtrl,
-              decoration: const InputDecoration(labelText: 'Identifiant / E-mail'),
-              keyboardType: TextInputType.emailAddress,
+              decoration: InputDecoration(labelText: bank ? bankCustomerIdLabel : 'Identifiant / E-mail'),
+              keyboardType: bank ? TextInputType.number : TextInputType.text,
+              enableSuggestions: false,
               autocorrect: false,
             ),
             const SizedBox(height: 12),
             TextField(
               controller: _passwordCtrl,
               obscureText: _obscurePassword,
+              keyboardType: bank ? TextInputType.number : TextInputType.visiblePassword,
+              autocorrect: false,
+              enableSuggestions: false,
               decoration: InputDecoration(
-                labelText: 'Mot de passe',
+                labelText: bank ? bankAccessCodeLabel : 'Mot de passe',
                 suffixIcon: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    IconButton(
-                      icon: const Icon(Icons.auto_awesome_rounded, size: 20),
-                      tooltip: 'Générateur de mot de passe',
-                      onPressed: _openPasswordGenerator,
-                    ),
+                    if (!bank)
+                      IconButton(
+                        icon: const Icon(Icons.auto_awesome_rounded, size: 20),
+                        tooltip: 'Générateur de mot de passe',
+                        onPressed: _openPasswordGenerator,
+                      ),
                     IconButton(
                       icon: Icon(_obscurePassword ? Icons.visibility_outlined : Icons.visibility_off_outlined),
                       onPressed: () => setState(() => _obscurePassword = !_obscurePassword),
@@ -582,6 +589,9 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                 ),
               ),
             ),
+            if (bank) const SizedBox(height: 12),
+          ],
+          if (showLoginCore) ...[
             if (pwStrength.score > 0) ...[
               const SizedBox(height: 6),
               Row(

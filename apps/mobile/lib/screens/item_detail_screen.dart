@@ -1003,6 +1003,9 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   }
 
   Widget _buildPrimaryFieldsCard(MobileItemDetail item) {
+    final bank = isBankAccount(item.kind, item.customFields.map((field) => field.name));
+    final userLabel = bank ? bankCustomerIdLabel : 'Identifiant';
+    final passwordLabel = bank ? bankAccessCodeLabel : 'Mot de passe';
     final rows = <Widget>[];
     String? ssoProvider;
     String? autofillRule;
@@ -1023,10 +1026,10 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     if (item.username.isNotEmpty) {
       rows.add(
         _detailRow(
-          'Identifiant',
+          userLabel,
           item.username,
           fieldKey: 'username',
-          onLargeType: () => _showLargeType('Identifiant', item.username),
+          onLargeType: () => _showLargeType(userLabel, item.username),
         ),
       );
     }
@@ -1037,17 +1040,17 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       final strength = evaluatePasswordStrength(item.password);
       rows.add(
         _detailRow(
-          'Mot de passe',
+          passwordLabel,
           item.password,
           fieldKey: 'password',
           secret: true,
           revealed: _revealPassword,
-          strengthInfo: strength,
+          strengthInfo: bank ? null : strength,
           onToggleReveal: () {
                         setState(() => _revealPassword = !_revealPassword);
                         if (_revealPassword) unawaited(_recordUsage(_item));
                       },
-          onLargeType: () => _showLargeType('Mot de passe', item.password),
+          onLargeType: () => _showLargeType(passwordLabel, item.password),
         ),
       );
     }

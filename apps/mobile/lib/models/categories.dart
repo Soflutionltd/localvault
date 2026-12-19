@@ -1,6 +1,23 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 
+bool isBankAccount(String kind, Iterable<String> fields) {
+  if (kind != 'bank') return false;
+  // Crypto wallets use the same storage kind, with their own credential fields.
+  final wallet = kItemTemplates.firstWhere((template) => template.id == 'crypto_wallet');
+  return !wallet.defaultFields.any((field) => fields.contains(field.name));
+}
+
+String get bankCustomerIdLabel =>
+    WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr'
+        ? 'Identifiant client'
+        : 'Customer ID';
+
+String get bankAccessCodeLabel =>
+    WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr'
+        ? 'Code secret'
+        : 'Access code';
+
 class CategoryMeta {
   final String id;
   final String label;
