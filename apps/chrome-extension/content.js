@@ -6419,6 +6419,19 @@ function isForeignFrame(rulesText = "") {
     if (!popupHost.isConnected) return;
     const popupNode = popupShadow.querySelector("[data-popup]");
     if (!popupNode) return;
+    // The form may have moved before the next positioning callback.
+    if (key === "Enter" || key === "ArrowUp" || key === "ArrowDown") {
+      const rect = currentField?.isConnected && currentField.getBoundingClientRect();
+      const viewport = window.visualViewport;
+      const left = viewport?.offsetLeft || 0;
+      const top = viewport?.offsetTop || 0;
+      if (!rect || !rect.width || !rect.height || rect.bottom <= top || rect.right <= left ||
+          rect.top >= top + (viewport?.height || innerHeight) ||
+          rect.left >= left + (viewport?.width || innerWidth)) {
+        closePopup();
+        return;
+      }
+    }
     const visible = getFilteredPopupSuggestions();
     const total = visible.length;
     if (key === "ArrowDown") {

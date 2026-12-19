@@ -1896,7 +1896,9 @@ test('admin hint yields to typing before lookup, offscreen menu ignores Enter', 
       email.value='member@example.org'; email.dispatchEvent(new Event('input',{bubbles:true}));`);
     for (let i=0; i<80 && !(await run('return fieldMenu.addresses().length')); i++) await wait(35);
     assert.equal((await run('return fieldMenu.addresses()'))[0], 'member@example.org');
-    await page.evaluate("document.querySelector('form').style.cssText='position:fixed;top:150vh'");
+    // The form can move in the same frame as the key press, before layout observers run.
+    assert.equal(await run(`document.querySelector('form').style.cssText='position:fixed;top:150vh';
+      return fieldMenu.enterConsumed()`), false);
     await run('fieldMenu.startEmail()');
     await wait(650);
     assert.equal(await run('return fieldMenu.enterConsumed()'), false);
