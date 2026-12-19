@@ -11273,6 +11273,10 @@ mod tests {
         assert!(state.agents_suspended());
         assert_eq!(read(3)["ok"],false);
         for client in ["mcp", "browser"] {
+            let denied = handle_ipc(&state, json!({"cmd":"matches","client":client})).unwrap();
+            assert_eq!(denied["locked"], true);
+            assert_eq!(denied["ok"], false);
+            assert!(denied.get("matches").is_none());
             let status = handle_ipc(&state, json!({"cmd":"status","client":client})).unwrap();
             assert_eq!(status["unlocked"],false);
             assert_eq!(status["touch_id_available"],false);

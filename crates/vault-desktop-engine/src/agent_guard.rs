@@ -105,7 +105,7 @@ impl AppState {
             return Some(json!({"id":id,"ok":true,"unlocked":false,"touch_id_available":false}));
         }
         Some(
-            json!({"id":id,"ok":false,"unlocked":false,"error":"LocalVault locked after unusual AI agent activity."}),
+            json!({"id":id,"ok":false,"locked":true,"unlocked":false,"error":"Agent read limit reached. Unlock LocalVault to resume."}),
         )
     }
 
