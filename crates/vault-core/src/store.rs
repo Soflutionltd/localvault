@@ -29,7 +29,7 @@ use crate::import_1pux::{
 };
 use crate::import_csv::{CsvImportReport, parse_1password_csv, parse_csv_universal};
 use crate::import_cxf::{
-    CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
+    CxfDeferrals, CxfExportResult, CxfImportReport, ParsedCxf, build_cxf_export_json, parse_cxf_file,
     normalize_b64url_str, parse_cxf_json,
 };
 use crate::kdf::{KdfParams, zeroize_key};
@@ -4327,7 +4327,7 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_file(path)?;
-        self.apply_parsed_cxf(parsed, target_vault_id, false)
+        self.apply_parsed_cxf(parsed, target_vault_id, false, None)
     }
 
     pub fn import_cxf_json(
@@ -4336,7 +4336,62 @@ impl Store {
         target_vault_id: Option<uuid::Uuid>,
     ) -> Result<CxfImportReport> {
         let parsed = parse_cxf_json(json_str)?;
-        self.apply_parsed_cxf(parsed, target_vault_id, false)
+        self.apply_parsed_cxf(parsed, target_vault_id, false, None)
+    }
+
+    pub fn preview_apple_destinations(&self, payload: &str) -> Result<Vec<AppleVaultRoute>> {
+        let parsed = parse_cxf_json(payload)?;
+        self.apple_destinations(&parsed)
+    }
+
+    fn apple_destinations(&self, parsed: &ParsedCxf) -> Result<Vec<AppleVaultRoute>> {
+        use AppleVaultTarget::*;
+        let vaults = self.member_vaults()?;
+        let writable = self.list_vaults()?.into_iter().filter(|v| v.role.can_write())
+            .map(|v| v.id).collect::<HashSet<_>>();
+        let personal = match vaults.iter().find(|v| v.kind == VaultKind::Personal) {
+            Some(v) if !writable.contains(&v.id) => ReadOnly,
+            vault => Personal(vault.map(|v| v.id)),
+        };
+        let mut counts = std::collections::BTreeMap::new();
+        for entry in &parsed.items {
+            if entry.draft.kind == ItemKind::Login {
+                *counts.entry(entry.collection_name.clone()).or_insert(0u64) += 1;
+            }
+        }
+        let mut routes = Vec::new();
+        for (source, entries) in counts {
+            let target = match transfer_destination(source.as_deref(), &parsed.ambiguous_collections, &vaults, &writable) {
+                Unassigned => personal.clone(),
+                Missing => {
+                    let name = source.as_deref().unwrap_or_default().trim().to_lowercase();
+                    if matches!(name.as_str(), "personal" | "personnel" | "private" | "privé") {
+                        personal.clone()
+                    } else if self.can_create_unshared_vault()? {
+                        Create
+                    } else {
+                        personal.clone()
+                    }
+                }
+                destination => destination,
+            };
+            routes.push(AppleVaultRoute { source, entries, target });
+        }
+        Ok(routes)
+    }
+
+    // Ordinary vault creation can grant company owners and full-access members access.
+    // Never opt imported credentials into those grants.
+    fn can_create_unshared_vault(&self) -> Result<bool> {
+        // Each paired device has its own full-access list and can reconcile it on sync.
+        if self.own_devices()?.len() > 1 || self.company_anchor()?.is_some() {
+            return Ok(false);
+        }
+        let configured: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='full_access')",
+            [], |row| row.get(0),
+        )?;
+        Ok(!configured || !self.conn.query_row("SELECT EXISTS(SELECT 1 FROM full_access)", [], |row| row.get::<_, bool>(0))?)
     }
 
     /// Apple hands off a live credential. Check every key before writing the first entry.
@@ -4354,7 +4409,12 @@ impl Store {
         if target_vault_id.is_none() && parsed.source_accounts != 1 {
             return Err(Error::Message("Select one source account".into()));
         }
-        self.apply_parsed_cxf(parsed, target_vault_id, true)
+        let routes = if target_vault_id.is_none() {
+            Some(self.apple_destinations(&parsed)?)
+        } else {
+            None
+        };
+        self.apply_parsed_cxf(parsed, target_vault_id, true, routes)
     }
 
     pub fn export_cxf_json(
@@ -4396,7 +4456,7 @@ impl Store {
         if parsed.source_accounts != 1 {
             return Err(Error::Message("Select one source account".into()));
         }
-        self.apply_parsed_cxf(parsed, None, true)
+        self.apply_parsed_cxf(parsed, None, true, None)
     }
 
     fn apply_parsed_cxf(
@@ -4404,7 +4464,10 @@ impl Store {
         parsed: ParsedCxf,
         target_vault_id: Option<uuid::Uuid>,
         transfer: bool,
+        apple_routes: Option<Vec<AppleVaultRoute>>,
     ) -> Result<CxfImportReport> {
+        let mut destinations = apple_routes.map(|routes| routes.into_iter()
+            .map(|route| (route.source, route.target)).collect::<HashMap<_, _>>());
         let default_vault = match (target_vault_id, transfer) {
             (Some(id), _) => Some(id),
             (None, false) => Some(self.ensure_personal_vault()?),
@@ -4430,52 +4493,69 @@ impl Store {
         let mut totps_added = 0u64;
         let mut items_created = 0u64;
         let mut items_updated = 0u64;
-        let mut items_deferred = 0u64;
+        let mut deferrals = CxfDeferrals::default();
         let mut passkeys_imported = 0u64;
         let mut passkeys_skipped = 0u64;
         let total_items = parsed.items.len() as u64;
 
-        for entry in parsed.items {
-            let mut draft = entry.draft;
-            // Keep an invalid authenticator out of the vault and leave the entry for review.
-            if draft.totp_uri.as_ref().is_some_and(|uri| crate::totp::totp_now(uri).is_err()) {
-                items_deferred += 1;
+        for mut entry in parsed.items {
+            if entry.draft.totp_uri.as_ref().is_some_and(|uri| crate::totp::totp_now(uri).is_err()) {
+                deferrals.invalid_totp += 1;
                 continue;
             }
-            passkeys_skipped += unique_keys(&mut draft)?;
+            passkeys_skipped += unique_keys(&mut entry.draft)?;
             let name = entry.collection_name.as_deref().unwrap_or("").trim();
-            let lower = name.to_lowercase();
-            let destination = if transfer && target_vault_id.is_none() {
-                let personal = matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
-                let mut candidates = vaults.iter().filter(|v| {
-                    if personal { v.kind == VaultKind::Personal }
-                    else { v.kind != VaultKind::Personal && v.name.trim().to_lowercase() == lower }
-                });
-                candidates.next().filter(|v| {
-                    !name.is_empty() && !parsed.ambiguous_collections.contains(&lower)
-                        && candidates.next().is_none() && v.role.can_write()
-                        && draft.kind == ItemKind::Login
-                }).map(|v| v.id)
-            } else if let Some(vid) = target_vault_id {
-                Some(vid)
+            let resolved_vault_id = if let Some(vid) = target_vault_id {
+                vid
+            } else if transfer {
+                use AppleVaultTarget::*;
+                if entry.draft.kind != ItemKind::Login {
+                    deferrals.unsupported += 1;
+                    continue;
+                }
+                let destination = match &destinations {
+                    Some(routes) => routes.get(&entry.collection_name).cloned().ok_or(Error::AmbiguousImport)?,
+                    None => transfer_destination(entry.collection_name.as_deref(), &parsed.ambiguous_collections, &vaults, &writable_vaults),
+                };
+                match destination {
+                    Existing(id) | Personal(Some(id)) => id,
+                    Personal(None) => self.ensure_personal_vault()?,
+                    Create => {
+                        // An existing login in another vault must not leave an empty vault behind.
+                        if !matches!(cxf_match(&all_existing, &entry.draft, None, true), CxfMatch::New) {
+                            deferrals.unmatched_login += 1;
+                            continue;
+                        }
+                        if !self.can_create_unshared_vault()? {
+                            return Err(Error::AccessDenied);
+                        }
+                        let id = self.create_vault(name, VaultKind::Shared)?;
+                        if let Some(routes) = &mut destinations {
+                            routes.insert(entry.collection_name.clone(), Existing(id));
+                        }
+                        id
+                    }
+                    Unassigned => { deferrals.unassigned += 1; continue; }
+                    Missing => { deferrals.missing_vault += 1; continue; }
+                    Ambiguous => { deferrals.ambiguous_vault += 1; continue; }
+                    ReadOnly => { deferrals.read_only += 1; continue; }
+                }
             } else if !name.is_empty() {
-                Some(self.resolve_1pux_target_vault(name, "", &mut vaults_created)?)
+                self.resolve_1pux_target_vault(name, "", &mut vaults_created)?
             } else if entry.collection_name.is_none() {
-                default_vault
+                default_vault.ok_or(Error::AmbiguousImport)?
             } else {
-                None
-            };
-            let Some(resolved_vault_id) = destination else {
-                items_deferred += 1;
+                deferrals.ambiguous_vault += 1;
                 continue;
             };
+            let draft = entry.draft;
             let matched_idx = if transfer {
-                match cxf_match(&all_existing, &draft, resolved_vault_id, true) {
+                match cxf_match(&all_existing, &draft, Some(resolved_vault_id), true) {
                     CxfMatch::Existing(index) => Some(index),
                     CxfMatch::New if target_vault_id.is_none() => None,
                     // Selecting one key must never create a second login, even on a stale device.
                     CxfMatch::New | CxfMatch::Deferred => {
-                        items_deferred += 1;
+                        deferrals.unmatched_login += 1;
                         continue;
                     }
                 }
@@ -4494,7 +4574,7 @@ impl Store {
                     || (target_vault_id.is_none() && entry.collection_name.is_none())
                     || draft.passkeys.is_empty() || !draft.password.is_empty() || draft.totp_uri.is_some()))
                 {
-                    items_deferred += 1;
+                    deferrals.unmatched_login += 1;
                     continue;
                 }
                 let mut changed = false;
@@ -4569,7 +4649,8 @@ impl Store {
             passkeys_imported,
             passkeys_skipped,
             total_items,
-            items_deferred,
+            items_deferred: deferrals.total(),
+            deferrals,
         })
     }
 
@@ -7048,13 +7129,61 @@ fn sql_err(err: Error) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(err))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AppleVaultTarget {
+    Personal(Option<uuid::Uuid>),
+    Existing(uuid::Uuid),
+    Create,
+    Ambiguous,
+    ReadOnly,
+    Missing,
+    Unassigned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppleVaultRoute {
+    pub source: Option<String>,
+    pub entries: u64,
+    pub target: AppleVaultTarget,
+}
+
+fn transfer_destination(
+    source: Option<&str>,
+    ambiguous: &HashSet<String>,
+    vaults: &[VaultInfo],
+    writable: &HashSet<uuid::Uuid>,
+) -> AppleVaultTarget {
+    use AppleVaultTarget::*;
+    let Some(name) = source else { return Unassigned };
+    let lower = name.trim().to_lowercase();
+    let personal = matches!(lower.as_str(), "personal" | "personnel" | "private" | "privé");
+    let mut candidates = vaults.iter().filter(|v| {
+        if personal { v.kind == VaultKind::Personal }
+        else { v.kind != VaultKind::Personal && v.name.trim().to_lowercase() == lower }
+    });
+    let candidate = candidates.next();
+    if lower.is_empty() || ambiguous.contains(&lower) || candidates.next().is_some() {
+        Ambiguous
+    } else if let Some(vault) = candidate {
+        if !writable.contains(&vault.id) {
+            ReadOnly
+        } else if personal {
+            Personal(Some(vault.id))
+        } else {
+            Existing(vault.id)
+        }
+    } else {
+        Missing
+    }
+}
+
 enum CxfMatch {
     New,
     Existing(usize),
     Deferred,
 }
 
-fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfer: bool) -> CxfMatch {
+fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: Option<uuid::Uuid>, transfer: bool) -> CxfMatch {
     let user = draft.username.trim();
     let mut matched = None;
     let mut elsewhere = false;
@@ -7083,7 +7212,7 @@ fn cxf_match(existing: &[Item], draft: &ItemDraft, vault_id: uuid::Uuid, transfe
             }
             continue;
         }
-        if item.vault_id != vault_id {
+        if Some(item.vault_id) != vault_id {
             if transfer && same_key {
                 return CxfMatch::Deferred;
             }

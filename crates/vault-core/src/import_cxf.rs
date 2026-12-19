@@ -73,6 +73,25 @@ pub struct CxfPreview {
     pub collections: Vec<String>,
 }
 
+/// Disjoint counts only. No account names or credentials leave the store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CxfDeferrals {
+    pub unassigned: u64,
+    pub missing_vault: u64,
+    pub ambiguous_vault: u64,
+    pub read_only: u64,
+    pub unsupported: u64,
+    pub invalid_totp: u64,
+    pub unmatched_login: u64,
+}
+
+impl CxfDeferrals {
+    pub fn total(&self) -> u64 {
+        self.unassigned + self.missing_vault + self.ambiguous_vault + self.read_only
+            + self.unsupported + self.invalid_totp + self.unmatched_login
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfImportReport {
     #[serde(default)]
@@ -86,6 +105,8 @@ pub struct CxfImportReport {
     pub passkeys_skipped: u64,
     pub total_items: u64,
     pub items_deferred: u64,
+    #[serde(default)]
+    pub deferrals: CxfDeferrals,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
