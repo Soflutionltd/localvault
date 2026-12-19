@@ -461,8 +461,31 @@ String? wifiPasswordOf(List<MobileCustomField> fields) {
   return null;
 }
 
+enum ItemFieldSlot { email, website, other }
+
+ItemFieldSlot itemFieldSlot(String kind, String name, String section) {
+  if (section.trim().isNotEmpty) return ItemFieldSlot.other;
+  if (kind == 'email') return ItemFieldSlot.email;
+  if (kind == 'url') return ItemFieldSlot.website;
+  if ((kind == 'text' || kind.isEmpty) && const {'email', 'e-mail'}.contains(name.trim().toLowerCase())) {
+    return ItemFieldSlot.email;
+  }
+  return ItemFieldSlot.other;
+}
+
+String get itemEmailLabel => const {
+  'en': 'Email', 'fr': 'E-mail', 'de': 'E-Mail', 'es': 'Correo electrónico',
+  'it': 'Email', 'pt': 'E-mail',
+}[WidgetsBinding.instance.platformDispatcher.locale.languageCode] ?? 'Email';
+
+String get itemWebsiteLabel => const {
+  'en': 'Website', 'fr': 'Site web', 'de': 'Website', 'es': 'Sitio web',
+  'it': 'Sito web', 'pt': 'Site web',
+}[WidgetsBinding.instance.platformDispatcher.locale.languageCode] ?? 'Website';
+
 /// Fields offered by "Ajouter un champ". Keys and tokens use the `password` kind so that every app masks them.
 const List<({String label, String name, String kind})> addableFieldChoices = [
+  (label: 'Email', name: 'Email', kind: 'email'),
   (label: 'Champ texte', name: '', kind: 'text'),
   (label: 'Mot de passe', name: 'Mot de passe', kind: 'password'),
   (label: 'Clé API ou jeton', name: 'Clé API ou jeton', kind: 'password'),

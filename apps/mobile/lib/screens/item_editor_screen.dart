@@ -51,6 +51,7 @@ class _EditableField {
   String section;
   bool isObscured = true;
 
+  ItemFieldSlot get slot => itemFieldSlot(kind, nameCtrl.text, section);
   bool get isSecret => kind == 'password' || kind == 'security';
 
   _EditableField({
@@ -80,6 +81,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
   final Set<String> _usedRecoveryCodes = <String>{};
   late final TextEditingController _tagsCtrl;
   late final TextEditingController _notesCtrl;
+  final _scroll = ScrollController();
   final List<_EditableField> _fields = [];
   String _ssoProvider = '';
   String _autofillRule = 'default'; // 'default' | 'exact' | 'never'
@@ -160,6 +162,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
   @override
   void dispose() {
     _passwordCtrl.removeListener(_onPasswordChanged);
+    _scroll.dispose();
     _titleCtrl.dispose();
     _usernameCtrl.dispose();
     _passwordCtrl.dispose();
@@ -450,6 +453,61 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     }
   }
 
+  Widget _fieldEditor(_EditableField field) =>
+      Row(
+        key: ObjectKey(field),
+        children: [
+          Expanded(
+            flex: 4,
+            child: TextField(
+              controller: field.nameCtrl,
+              decoration: const InputDecoration(labelText: 'Libellé'),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            flex: 6,
+            child: TextField(
+              controller: field.valueCtrl,
+              keyboardType: switch (field.kind) {
+                'email' => TextInputType.emailAddress,
+                'url' => TextInputType.url,
+                _ => null,
+              },
+              obscureText: field.isSecret && field.isObscured,
+              autocorrect: !field.isSecret,
+              enableSuggestions: !field.isSecret,
+              decoration: InputDecoration(
+                labelText: field.isSecret ? 'Valeur secrète' : 'Valeur',
+                suffixIcon: field.isSecret
+                    ? IconButton(
+                        icon: Icon(
+                          field.isObscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                        ),
+                        tooltip: field.isObscured ? 'Afficher' : 'Masquer',
+                        onPressed: () => setState(() => field.isObscured = !field.isObscured),
+                      )
+                    : null,
+              ),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.remove_circle_outline, size: 20),
+            onPressed: () {
+              setState(() {
+                field.dispose();
+                _fields.remove(field);
+              });
+            },
+          ),
+        ],
+      );
+
+  List<Widget> _positionedEditors(ItemFieldSlot slot) => [
+    for (final field in _fields)
+      if (field.slot == slot) ...[_fieldEditor(field), const SizedBox(height: 10)],
+  ];
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -475,6 +533,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
         ],
       ),
       body: ListView(
+        controller: _scroll,
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 36),
         children: [
           // Top Account + Vault selector pill
@@ -564,6 +623,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             textCapitalization: TextCapitalization.sentences,
           ),
           const SizedBox(height: 12),
+          ..._positionedEditors(ItemFieldSlot.email),
           if (showLoginCore || bank) ...[
             TextField(
               controller: _usernameCtrl,
@@ -656,6 +716,9 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
               autocorrect: false,
             ),
             const SizedBox(height: 14),
+          ],
+          ..._positionedEditors(ItemFieldSlot.website),
+          if (showLoginCore) ...[
             // "Se connecter avec" (SSO provider) selector
             Text(
               'Se connecter avec (optionnel)',
@@ -711,7 +774,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             ),
             const SizedBox(height: 12),
           ],
-          for (var i = 0; i < _fields.length; i++) ...[
+          for (var i = 0; i < _fields.length; i++) if (_fields[i].slot == ItemFieldSlot.other) ...[
             if (_kind == 'card' && isCardBillingSection(_fields[i].section) &&
                 (i == 0 || _fields[i - 1].section != _fields[i].section))
               Padding(
@@ -725,48 +788,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                 decoration: InputDecoration(labelText: _fields[i].nameCtrl.text),
               )
             else
-              Row(
-                children: [
-                  Expanded(
-                    flex: 4,
-                    child: TextField(
-                      controller: _fields[i].nameCtrl,
-                      decoration: const InputDecoration(labelText: 'Libellé'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    flex: 6,
-                    child: TextField(
-                      controller: _fields[i].valueCtrl,
-                      obscureText: _fields[i].isSecret && _fields[i].isObscured,
-                      autocorrect: !_fields[i].isSecret,
-                      enableSuggestions: !_fields[i].isSecret,
-                      decoration: InputDecoration(
-                        labelText: _fields[i].isSecret ? 'Valeur secrète' : 'Valeur',
-                        suffixIcon: _fields[i].isSecret
-                            ? IconButton(
-                                icon: Icon(
-                                  _fields[i].isObscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                                ),
-                                tooltip: _fields[i].isObscured ? 'Afficher' : 'Masquer',
-                                onPressed: () => setState(() => _fields[i].isObscured = !_fields[i].isObscured),
-                              )
-                            : null,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.remove_circle_outline, size: 20),
-                    onPressed: () {
-                      setState(() {
-                        _fields[i].dispose();
-                        _fields.removeAt(i);
-                      });
-                    },
-                  ),
-                ],
-              ),
+              _fieldEditor(_fields[i]),
             const SizedBox(height: 10),
           ],
           Align(
@@ -776,9 +798,10 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
                 for (final choice in addableFieldChoices)
                   MenuItemButton(
                     onPressed: () => setState(() {
-                      _fields.add(_EditableField(name: choice.name, value: '', kind: choice.kind, section: ''));
+                      _fields.add(_EditableField(name: choice.kind == 'email' ? itemEmailLabel : choice.name, value: '', kind: choice.kind, section: ''));
+                      if (choice.kind == 'email') _scroll.jumpTo(0);
                     }),
-                    child: Text(choice.label),
+                    child: Text(choice.kind == 'email' ? itemEmailLabel : choice.label),
                   ),
               ],
               builder: (context, controller, _) => TextButton.icon(

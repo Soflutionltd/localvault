@@ -660,12 +660,12 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
                       const SizedBox(height: 12),
                       _buildTrashActions(item),
                     ],
+                    const SizedBox(height: 14),
+                    _buildPrimaryFieldsCard(item),
                     if (_totpCode != null && _totpCode!.isNotEmpty) ...[
                       const SizedBox(height: 14),
                       _buildTotpCard(scheme),
                     ],
-                    const SizedBox(height: 14),
-                    _buildPrimaryFieldsCard(item),
                     ..._buildRecoveryCodesSections(item, scheme),
                     ..._buildCustomFieldSections(item),
                     if (item.kind == 'wifi') ...[
@@ -1020,10 +1020,17 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       }
     }
 
-    if (ssoProvider != null) {
-      rows.add(_buildSsoRow(ssoProvider));
+    void appendFields(ItemFieldSlot slot) {
+      for (var index = 0; index < item.customFields.length; index++) {
+        final field = item.customFields[index];
+        if (itemFieldSlot(field.kind, field.name, field.section) == slot && field.value.trim().isNotEmpty) {
+          rows.add(_customFieldRow(index, field));
+        }
+      }
     }
-    if (item.username.isNotEmpty) {
+
+    appendFields(ItemFieldSlot.email);
+    if (item.username.trim().isNotEmpty) {
       rows.add(
         _detailRow(
           userLabel,
@@ -1032,9 +1039,6 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           onLargeType: () => _showLargeType(userLabel, item.username),
         ),
       );
-    }
-    for (final pk in item.passkeys) {
-      rows.add(_buildPasskeyRow(item, pk));
     }
     if (item.password.isNotEmpty) {
       final strength = evaluatePasswordStrength(item.password);
@@ -1056,17 +1060,25 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     }
     for (var i = 0; i < item.urls.length; i++) {
       final url = item.urls[i];
+      if (url.trim().isEmpty) continue;
       final badge = i == 0 && autofillRule == 'exact'
           ? 'Hôte exact'
           : (i == 0 && autofillRule == 'never' ? 'Jamais remplir' : null);
       rows.add(
         _detailRow(
-          'Site web',
+          itemWebsiteLabel,
           url,
           fieldKey: 'url:$i',
           trailingBadge: badge,
         ),
       );
+    }
+    appendFields(ItemFieldSlot.website);
+    for (final pk in item.passkeys) {
+      rows.add(_buildPasskeyRow(item, pk));
+    }
+    if (ssoProvider != null) {
+      rows.add(_buildSsoRow(ssoProvider));
     }
     if (rows.isEmpty) return const SizedBox.shrink();
     return Card(
@@ -1263,6 +1275,34 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     return widgets;
   }
 
+  Widget _customFieldRow(int idx, MobileCustomField field) {
+    final isSec = field.kind == 'password' || field.kind == 'security';
+    final isCard = _isCardNumber(field);
+    final revealed = _revealedFields.contains(idx);
+    final label = field.name.isNotEmpty ? field.name : switch (field.kind) {
+      'email' => itemEmailLabel,
+      'url' => itemWebsiteLabel,
+      _ => 'Champ',
+    };
+    return _detailRow(
+      label,
+      field.value,
+      fieldKey: 'custom:$label',
+      secret: isSec || isCard,
+      maskedOverride: isCard && !revealed ? _maskCard(field.value) : null,
+      revealed: revealed,
+      onToggleReveal: () => setState(() {
+        if (revealed) {
+          _revealedFields.remove(idx);
+        } else {
+          _revealedFields.add(idx);
+          unawaited(_recordUsage(_item));
+        }
+      }),
+      onLargeType: () => _showLargeType(label, field.value),
+    );
+  }
+
   List<Widget> _buildCustomFieldSections(MobileItemDetail item) {
     final grouped = <String, List<MapEntry<int, MobileCustomField>>>{};
     for (var i = 0; i < item.customFields.length; i++) {
@@ -1273,6 +1313,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
           f.kind == 'strict_host_match') {
         continue;
       }
+      if (itemFieldSlot(f.kind, f.name, f.section) != ItemFieldSlot.other) continue;
       if (f.name.isEmpty && f.value.isEmpty) continue;
       final sec = f.section.trim();
       grouped.putIfAbsent(sec, () => []).add(MapEntry(i, f));
@@ -1303,33 +1344,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
             children: [
               for (var j = 0; j < entry.value.length; j++) ...[
                 if (j > 0) const Divider(height: 1),
-                Builder(
-                  builder: (_) {
-                    final idx = entry.value[j].key;
-                    final field = entry.value[j].value;
-                    final isSec = field.kind == 'password' || field.kind == 'security';
-                    final isCard = _isCardNumber(field);
-                    final revealed = _revealedFields.contains(idx);
-                    final label = field.name.isEmpty ? 'Champ' : field.name;
-                    return _detailRow(
-                      label,
-                      field.value,
-                      fieldKey: 'custom:$label',
-                      secret: isSec || isCard,
-                      maskedOverride: isCard && !revealed ? _maskCard(field.value) : null,
-                      revealed: revealed,
-                      onToggleReveal: () => setState(() {
-                        if (revealed) {
-                          _revealedFields.remove(idx);
-                        } else {
-                          _revealedFields.add(idx);
-                          unawaited(_recordUsage(_item));
-                        }
-                      }),
-                      onLargeType: () => _showLargeType(label, field.value),
-                    );
-                  },
-                ),
+                _customFieldRow(entry.value[j].key, entry.value[j].value),
               ],
             ],
           ),

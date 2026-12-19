@@ -4,6 +4,39 @@ import 'package:mobile/models/categories.dart';
 import 'package:mobile/screens/item_editor_screen.dart';
 
 void main() {
+  test('only root email and website fields join the login block', () {
+    expect(itemFieldSlot('email', 'Personal', ''), ItemFieldSlot.email);
+    expect(itemFieldSlot('text', ' E-mail ', ''), ItemFieldSlot.email);
+    expect(itemFieldSlot('url', 'Account', ''), ItemFieldSlot.website);
+    expect(itemFieldSlot('security', 'Email', ''), ItemFieldSlot.other);
+    expect(itemFieldSlot('email', 'Email', 'Contact'), ItemFieldSlot.other);
+  });
+
+  testWidgets('a late email precedes the existing login without changing it', (tester) async {
+    tester.binding.platformDispatcher.localeTestValue = const Locale('fr');
+    addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
+    tester.view.physicalSize = const Size(1200, 4000);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: ItemEditorScreen(vaults: [], initialVaultId: '')));
+    Finder input(String label) => find.byWidgetPredicate(
+      (widget) => widget is TextField && widget.decoration?.labelText == label,
+    );
+    final username = input('Identifiant / E-mail');
+    await tester.enterText(username, '00042');
+    await tester.tap(find.text('Ajouter un champ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('E-mail'));
+    await tester.pumpAndSettle();
+    final email = input('Valeur');
+    final password = input('Mot de passe');
+    expect(tester.widget<TextField>(username).controller!.text, '00042');
+    expect(tester.widget<TextField>(email).keyboardType, TextInputType.emailAddress);
+    expect(tester.getTopLeft(email).dy, lessThan(tester.getTopLeft(username).dy));
+    expect(tester.getTopLeft(username).dy, lessThan(tester.getTopLeft(password).dy));
+    expect(tester.getTopLeft(password).dy, lessThan(tester.getTopLeft(input('Site web (URL)')).dy));
+  });
+
   test('editing a field preserves secondary websites', () {
     const sites = ['https://example.org', 'https://login.example.org', 'https://example.org/account'];
     expect(editedItemUrls(sites.first, sites), sites);

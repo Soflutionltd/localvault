@@ -5,6 +5,21 @@ use vault_core::{CustomField, Item, ItemKind};
 use zeroize::Zeroizing;
 
 pub(crate) const MARKER: &str = "localvault_category_v1";
+
+// Presentation only. Keep the original indices for reveal, edit and save.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum FieldSlot { Email, Website, Other }
+
+pub(crate) fn field_slot(kind: &str, name: &str, grouped: bool) -> FieldSlot {
+    if grouped { return FieldSlot::Other; }
+    match kind {
+        "email" => FieldSlot::Email,
+        "url" => FieldSlot::Website,
+        "text" | "" if matches!(name.trim().to_ascii_lowercase().as_str(), "email" | "e-mail") => FieldSlot::Email,
+        _ => FieldSlot::Other,
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Template {
     Native(ItemKind),
@@ -142,6 +157,15 @@ impl Template {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn login_slots_keep_groups_and_secrets_in_place() {
+        assert_eq!(field_slot("email", "Work", false), FieldSlot::Email);
+        assert_eq!(field_slot("text", " E-mail ", false), FieldSlot::Email);
+        assert_eq!(field_slot("url", "Portal", false), FieldSlot::Website);
+        assert_eq!(field_slot("email", "Contact", true), FieldSlot::Other);
+        assert_eq!(field_slot("security", "Email", false), FieldSlot::Other);
+    }
+
     #[test]
     fn the_filter_starts_with_seven_primary_categories_then_api_and_passports() {
         let labels: Vec<_> = ALL.iter().take(9).map(|kind| kind.plural()).collect();

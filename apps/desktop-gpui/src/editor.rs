@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 
 use crate::language::tr;
 use crate::main_screen::{BadgeSize, Revision, item_badge};
-use crate::templates::{ALL, MARKER, Template};
+use crate::templates::{ALL, MARKER, Template, FieldSlot, field_slot};
 use crate::ui::{
     accent_color, accent_hover_color, detail_color, surface_color, subtle_color, BORDER_ALPHA, BORDER_STRONG_ALPHA,
     ButtonTone, danger_color, FONT_MONO, HOVER_ALPHA, ink_color, secondary_color, tertiary_color, neutral_tint, icon,
@@ -407,6 +407,12 @@ struct FieldDraft {
     kind: String,
     section: Option<usize>,
     shown: bool,
+}
+
+impl FieldDraft {
+    fn slot(&self, cx: &App) -> FieldSlot {
+        field_slot(&self.kind, &self.name.value(cx), self.section.is_some())
+    }
 }
 
 /// What a field starts with.
@@ -833,7 +839,15 @@ impl ItemEditor {
                 let seed = FieldSeed { name: "Champ", fixed_name: false, value: "", kind: "text", placeholder: "" };
                 self.push_field(seed, Some(key), window, cx);
             }
-            _ => self.push_field(FieldSeed { name, fixed_name: false, value: "", kind, placeholder }, section, window, cx),
+            _ => {
+                self.push_field(FieldSeed { name, fixed_name: false, value: "", kind, placeholder }, section, window, cx);
+                if let Some(field) = self.fields.last()
+                    && field.slot(cx) != FieldSlot::Other
+                    && let FieldValue::Line(input) = &field.value
+                {
+                    input.update(cx, |state, cx| state.focus(window, cx));
+                }
+            }
         }
         cx.notify();
     }
@@ -1119,10 +1133,12 @@ impl ItemEditor {
 
     fn login_card(&self, cx: &mut Context<Self>) -> Option<Div> {
         let login = self.template == Template::Native(ItemKind::Login) || self.urls.iter().any(|(_, u)| !u.read(cx).value().is_empty());
-        if !login && !self.show_username && !self.show_password && !self.show_totp {
-            return None;
-        }
         let mut rows = Rows::default();
+        for field in &self.fields {
+            if field.slot(cx) == FieldSlot::Email {
+                rows.push(self.custom_row(field, cx));
+            }
+        }
         if self.show_username {
             rows.push(
                 Self::row("username", &self.username).child(
@@ -1169,6 +1185,13 @@ impl ItemEditor {
                         }),
                 );
             }
+        }
+        for field in &self.fields {
+            if field.slot(cx) == FieldSlot::Website {
+                rows.push(self.custom_row(field, cx));
+            }
+        }
+        if login {
             rows.push(
                 div()
                     .id("add-url")
@@ -1238,7 +1261,7 @@ impl ItemEditor {
                     ),
             );
         }
-        Some(rows.into_card(Self::card()))
+        (!rows.0.is_empty()).then(|| rows.into_card(Self::card()))
     }
 
     fn custom_row(&self, field: &FieldDraft, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1653,7 +1676,7 @@ impl Render for ItemEditor {
             body = body.child(card);
         }
 
-        let root: Vec<&FieldDraft> = self.fields.iter().filter(|field| field.section.is_none()).collect();
+        let root: Vec<&FieldDraft> = self.fields.iter().filter(|field| field.section.is_none() && field.slot(cx) == FieldSlot::Other).collect();
         if root.is_empty() {
             body = body.child(self.add_field(MenuOwner::Root, true, cx));
         } else {

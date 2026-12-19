@@ -25,7 +25,7 @@ mod welcome;
 mod tutorials;
 mod history;
 mod search;
-use crate::templates::{Template, ALL, MARKER};
+use crate::templates::{Template, ALL, MARKER, FieldSlot, field_slot};
 mod collections;
 mod entry_views;
 mod insights;
@@ -3219,24 +3219,37 @@ impl MainScreen {
             inner = inner.child(self.attachments_card(item, cx));
             if media { inner = inner.child(self.media_zone(false, cx)); }
         }
+        let fields = |slot| item.custom_fields.iter().enumerate().filter(move |(_, field)| {
+            field_slot(&field.kind, &field.name, !field.section.trim().is_empty()) == slot
+        });
+        for (index, field) in fields(FieldSlot::Email) {
+            if field.value.trim().is_empty() { continue; }
+            let label = if field.name.is_empty() { crate::language::tr("Email address") } else { &field.name };
+            card.push(self.value_row(("field", index), label.to_owned(), &field.value, RowKind::Plain, cx));
+        }
         if !item.username.trim().is_empty() {
             card.push(self.value_row("username", "Nom d'utilisateur", &item.username, RowKind::Plain, cx));
         }
-        for (index, passkey) in item.passkeys.iter().enumerate() {
-            card.push(self.passkey_row(item, index, passkey, cx));
-        }
         if !item.password.is_empty() {
             card.push(self.value_row("password", "Mot de passe", &item.password, RowKind::Password, cx));
-        }
-        if let Some(uri) = &item.totp_uri {
-            card.push(self.totp_row(item.id, uri, cx));
         }
         for (index, url) in item.urls.iter().filter(|url| !url.is_empty()).enumerate() {
             let label = if index == 0 { "Site web".to_string() } else { format!("Site web {}", index + 1) };
             card.push(self.value_row(("url", index), label, url, RowKind::Link, cx));
         }
+        for (index, field) in fields(FieldSlot::Website) {
+            if field.value.trim().is_empty() { continue; }
+            let label = if field.name.is_empty() { crate::language::tr("Website") } else { &field.name };
+            card.push(self.value_row(("field", index), label.to_owned(), &field.value, RowKind::Link, cx));
+        }
+        for (index, passkey) in item.passkeys.iter().enumerate() {
+            card.push(self.passkey_row(item, index, passkey, cx));
+        }
+        if let Some(uri) = &item.totp_uri {
+            card.push(self.totp_row(item.id, uri, cx));
+        }
         let mut sections: Vec<(&str, Card)> = Vec::new();
-        for (index, field) in item.custom_fields.iter().enumerate() {
+        for (index, field) in fields(FieldSlot::Other) {
             if field.kind == MARKER || field.kind == "strict_host_match" || (field.name.is_empty() && field.value.is_empty()) {
                 continue;
             }
