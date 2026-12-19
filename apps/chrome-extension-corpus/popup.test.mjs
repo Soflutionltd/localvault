@@ -768,6 +768,29 @@ test('the browser favicon appears in suggestions and the detail without a remote
   }
 });
 
+test('autofill-only previews discard hidden fields from older hosts', async () => {
+  const page = await session.open('22-admin-icon.html');
+  const item = {id:'sample', account_id:'demo', vault_id:'v', kind:'login', autofill_only:true,
+    title:'Workspace', urls:[page.url()], username:'00301', custom_fields:[
+      {name:'Answer', kind:'security', value:'private-answer'},
+      {name:'Reference', kind:'text', value:'public-reference'},
+    ]};
+  const fixture = {accounts:[{id:'demo', name:'Demo', unlocked:true}],
+    vaults:[{id:'v', name:'Test', account_id:'demo'}], items:[item], preview:true};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_locked:false})`);
+    await open('open');
+    await until("view.document.querySelector('#right-pane')?.textContent.includes('public-reference')");
+    assert.doesNotMatch(await popup("view.document.querySelector('#right-pane').textContent"), /Answer|private-answer/);
+    assert.equal(await popup("view.document.querySelector('.detail-vault-actions')"), null);
+    assert.deepEqual(await popup("view.send({cmd:'reveal',itemId:'sample'}).then(reply=>reply.custom_fields.map(field=>field.name))"), ['Reference']);
+  } finally {
+    await popup('view.close()');
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
 test('direct site favicon is fetched once without cookies and reused locally, even away from the site', async () => {
   const page = await session.open('22-admin-icon.html?remote');
   const url = 'https://portal.example.org/admin/login';

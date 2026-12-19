@@ -8052,6 +8052,7 @@ fn item_redacted_for(
             let kind = field.kind.to_ascii_lowercase();
             let name = field.name.to_ascii_lowercase();
             kind != "password"
+                && kind != "security"
                 && kind != "concealed"
                 && kind != "recovery_codes"
                 && kind != "card_number"
@@ -10499,7 +10500,20 @@ mod tests {
                     password: Zeroizing::new("secret-equipe".into()),
                     totp_uri: None,
                     notes: Zeroizing::new("Confidentiel".into()),
-                    custom_fields: Vec::new(),
+                    custom_fields: vec![
+                        CustomField {
+                            name: "Reference".into(),
+                            value: Zeroizing::new("public".into()),
+                            kind: "text".into(),
+                            section: String::new(),
+                        },
+                        CustomField {
+                            name: "Answer".into(),
+                            value: Zeroizing::new("private-answer".into()),
+                            kind: "security".into(),
+                            section: String::new(),
+                        },
+                    ],
                     tags: Vec::new(),
                     favorite: false,
                     attachments: Vec::new(),
@@ -10587,6 +10601,9 @@ mod tests {
         assert_eq!(reveal_team["password"], "");
         assert_eq!(reveal_team["notes"], "");
         assert_eq!(reveal_team["autofill_only"], true);
+        assert_eq!(reveal_team["custom_fields"].as_array().unwrap().len(), 1);
+        assert_eq!(reveal_team["custom_fields"][0]["name"], "Reference");
+        assert!(!reveal_team.to_string().contains("private-answer"));
 
         // autofill_fill refuses wrong domain and succeeds on matching domain
         let fill_wrong = handle_ipc(

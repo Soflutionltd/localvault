@@ -723,6 +723,11 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
     const cmd = command.cmd === "passkey_vaults" ? "vaults" : command.cmd;
     const answer = await queueNative({ ...command, cmd, vault_ids: ids, scope_account_id: accountId }, backgroundMatch);
     if (stale()) return empty;
+    // Older desktop versions included security answers in autofill-only previews.
+    if (cmd === "reveal" && answer?.autofill_only && Array.isArray(answer.custom_fields)) {
+      answer.custom_fields = answer.custom_fields.filter(field =>
+        !["security", "password", "concealed", "recovery_codes"].includes(String(field.kind).toLowerCase()));
+    }
     if (usualPassword && command.cmd === "reveal" &&
         (answer?.account_id !== accountId || answer.vault_id !== command.vault_id ||
          answer.item_id !== command.item_id || answer.kind !== "identity")) return empty;
