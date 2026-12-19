@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/widgets/new_device_code.dart';
+import 'package:mobile/widgets/transfer_page.dart';
 
 String _text(String english, String french) =>
     WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr'
@@ -95,61 +96,39 @@ class _BackupSetupPageState extends State<BackupSetupPage> {
     }
   }
 
-  Widget _option(
-    BackupChoice choice,
-    IconData icon,
-    String title,
-    String detail,
-  ) {
-    final theme = Theme.of(context);
-    return Card(
-      clipBehavior: Clip.antiAlias,
-      child: ListTile(
-        enabled: !_busy,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        leading: Icon(icon, color: theme.colorScheme.primary),
-        title: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(detail),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: _busy ? null : () => _select(choice),
-      ),
-    );
-  }
-
   @override
-  Widget build(BuildContext context) => ProtectionPage(
+  Widget build(BuildContext context) => TransferPage(
     title: _text('Backup', 'Sauvegarde'),
-    icon: Icons.folder_copy_outlined,
-    heading: _text('Back up your vaults', 'Sauvegarder vos coffres'),
-    description: _text(
-      'Your backup is encrypted. Keep your recovery code in a separate place.',
-      'Votre sauvegarde est chiffrée. Conservez votre code de secours à part.',
-    ),
+    icon: Icons.shield_outlined,
+    caption: _text('Back up your vaults', 'Sauvegarder vos coffres'),
+    busy: _busy,
+    action: _text('Not now', 'Plus tard'),
+    onAction: () => _select(BackupChoice.later),
     children: [
-      _option(
-        BackupChoice.files,
-        Icons.folder_outlined,
-        _text('Save a copy', 'Enregistrer une copie'),
-        _text(
-          'Choose a location in Files.',
-          'Choisissez un emplacement dans Fichiers.',
-        ),
-      ),
       FutureBuilder<bool>(
         future: widget.icloudAvailable,
-        builder: (_, snapshot) => snapshot.data == true
-            ? Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: _option(
-                  BackupChoice.icloud,
-                  Icons.cloud_outlined,
-                  'iCloud Drive',
-                  _text('Back up automatically.', 'Sauvegarde automatique.'),
-                ),
-              )
-            : const SizedBox.shrink(),
+        builder: (_, snapshot) => TransferGroup([
+          if (snapshot.data == true)
+            TransferRow(
+              Icons.cloud_outlined,
+              'iCloud Drive',
+              value: _text('Automatic', 'Automatique'),
+              open: _busy ? null : () => _select(BackupChoice.icloud),
+            ),
+          TransferRow(
+            Icons.folder_outlined,
+            _text('Save a copy', 'Enregistrer une copie'),
+            value: _text('Files', 'Fichiers'),
+            open: _busy ? null : () => _select(BackupChoice.files),
+          ),
+        ]),
       ),
-      const SizedBox(height: 20),
+      TransferNote(
+        _text(
+          'Encrypted backup. Keep your recovery code separate.',
+          'Sauvegarde chiffrée. Gardez votre code de secours à part.',
+        ),
+      ),
       if (_error != null)
         Semantics(
           liveRegion: true,
@@ -157,13 +136,6 @@ class _BackupSetupPageState extends State<BackupSetupPage> {
             _error!,
             style: TextStyle(color: Theme.of(context).colorScheme.error),
           ),
-        ),
-      if (_busy)
-        const Center(child: CircularProgressIndicator.adaptive())
-      else
-        TextButton(
-          onPressed: () => _select(BackupChoice.later),
-          child: Text(_text('Not now', 'Plus tard')),
         ),
     ],
   );

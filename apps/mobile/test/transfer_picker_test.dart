@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mobile/services/transfer_key.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/transfer_picker.dart';
+import 'package:mobile/widgets/transfer_page.dart';
 
 void main() {
   const credential = {
@@ -35,6 +36,11 @@ void main() {
       },
     ],
   });
+  final preview = MobileTransferPreview(
+    passwordsCount: BigInt.from(248),
+    totalItems: BigInt.from(251),
+    collections: const ['Team'],
+  );
   const vault = MobileVault(
     id: 'team',
     name: 'Team',
@@ -77,6 +83,7 @@ void main() {
                     TransferKey.read(payload),
                     'Demo',
                     [vault],
+                    preview: preview,
                   );
                   closed = true;
                 },
@@ -92,6 +99,7 @@ void main() {
       }
 
       await tap('Start');
+      await tap('Choose one passkey');
       expect(find.text('registry.example'), findsOneWidget);
       expect(find.textContaining('not-selected'), findsNothing);
       await tap('registry.example');
@@ -100,6 +108,7 @@ void main() {
       expect(chosen, isNull);
       expect(closed, isTrue);
       await tap('Start');
+      await tap('Choose one passkey');
       await tap('registry.example');
       await tap('Team');
       expect(chosen?.target, 'team');
@@ -123,9 +132,14 @@ void main() {
           body: Builder(
             builder: (context) => TextButton(
               onPressed: () async {
-                selected = await chooseTransfer(context, [], 'Demo', [
-                  vault,
-                ], source: 'Example');
+                selected = await chooseTransfer(
+                  context,
+                  [],
+                  'Demo',
+                  [vault],
+                  preview: preview,
+                  source: 'Example',
+                );
               },
               child: const Text('Start'),
             ),
@@ -145,6 +159,8 @@ void main() {
     }
 
     await tap('Start');
+    expect(find.text('248'), findsOneWidget);
+    expect(find.text('Mots de passe détectés'), findsOneWidget);
     expect(find.textContaining('Depuis Example'), findsOneWidget);
     expect(find.text('Transfert vers Demo'), findsOneWidget);
     await tap('Importer toutes les fiches');
@@ -176,6 +192,7 @@ void main() {
                   TransferKey.read(payload),
                   'Demo',
                   [vault],
+                  preview: preview,
                 );
               },
               child: const Text('Start'),
@@ -185,10 +202,61 @@ void main() {
       ),
     );
     for (final label in ['Start', 'Import all entries', 'Cancel']) {
+      await tester.ensureVisible(find.text(label));
+      await tester.pumpAndSettle();
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }
     expect(selected, isNull);
     expect(find.text('Start'), findsOneWidget);
   });
+
+  testWidgets(
+    'results keep details and backup optional and disclose pending sync',
+    (tester) async {
+      tester.platformDispatcher.localeTestValue = const Locale('fr');
+      addTearDown(tester.platformDispatcher.clearAllTestValues);
+      var saves = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: TransferResultPage(
+            count: BigInt.one,
+            caption: passwordCount(BigInt.one, added: true),
+            details: const [
+              TransferRow(
+                Icons.timer_outlined,
+                'Codes 2FA ajoutés',
+                value: '3',
+              ),
+            ],
+            sync: Future.value(false),
+            onBackup: () async {
+              saves++;
+              return 'Copie chiffrée enregistrée';
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Mot de passe importé'), findsOneWidget);
+      expect(find.textContaining('Synchronisation en attente'), findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.byType(SnackBar), findsNothing);
+      expect(find.text('Codes 2FA ajoutés'), findsNothing);
+      expect(saves, 0);
+      await tester.tap(find.text('Voir le détail'));
+      await tester.pumpAndSettle();
+      expect(find.text('Codes 2FA ajoutés'), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+      final backup = find.text('Configurer la sauvegarde');
+      await tester.ensureVisible(backup);
+      await tester.pumpAndSettle();
+      await tester.tap(backup);
+      await tester.pumpAndSettle();
+      expect(saves, 1);
+      expect(backup, findsNothing);
+      expect(find.text('Copie chiffrée enregistrée'), findsOneWidget);
+    },
+  );
 }

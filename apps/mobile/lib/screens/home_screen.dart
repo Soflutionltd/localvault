@@ -18,6 +18,7 @@ import 'package:mobile/widgets/activity_labels.dart';
 import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/services/transfer_key.dart';
 import 'package:mobile/widgets/transfer_picker.dart';
+import 'package:mobile/widgets/transfer_page.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/utils/item_search.dart';
@@ -218,7 +219,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _credentialExchangeBusy = true;
     try {
       final err = await CredentialExchangeBridge.consumeLastError();
-      if (err != null && err.isNotEmpty && isCurrent()) _snack(credentialTransferError(err));
+      if (err != null && err.isNotEmpty && isCurrent()) await _transferError(credentialTransferError(err));
       while (isCurrent()) {
         final payload = await CredentialExchangeBridge.peekPendingPayload();
         if (payload == null || payload.isEmpty) break;
@@ -228,8 +229,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           keys = TransferKey.read(payload);
         } on FormatException {
           await CredentialExchangeBridge.ackPendingPayload();
-          if (mounted) {
-            _snack(_french
+          if (isCurrent()) {
+            await _transferError(_french
                 ? 'Transfert incomplet. Les originaux restent dans le gestionnaire source.'
                 : 'Incomplete transfer. The originals remain in the source app.');
           }
@@ -238,8 +239,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final source = credentialTransferSource(payload);
         if (source == null) {
           await CredentialExchangeBridge.ackPendingPayload();
-          if (mounted) {
-            _snack(_french
+          if (isCurrent()) {
+            await _transferError(_french
                 ? 'Sélectionnez un seul compte source et relancez le transfert.'
                 : 'Select one source account and start the transfer again.');
           }
@@ -251,7 +252,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           const {'owner', 'editor', 'admin', 'manager', 'coowner'}.contains(vault.role)).toList();
         if (!mounted || !isCurrent() || active == null || !active.unlocked) return;
         final destination = active.name.trim().isEmpty ? active.email : active.name;
-        final selection = await chooseTransfer(context, keys, destination, vaults, source: source);
+        final preview = await previewCredentialExchange(jsonPayload: payload);
+        if (!mounted || !isCurrent()) return;
+        final selection = await chooseTransfer(context, keys, destination, vaults, preview: preview, source: source);
         if (!isCurrent()) return;
         if (selection == null) {
           await CredentialExchangeBridge.ackPendingPayload();
@@ -265,18 +268,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           accountId: active.id,
         );
         await CredentialExchangeBridge.ackPendingPayload();
-        if (!mounted) return;
+        if (!isCurrent()) return;
         await _refreshAll(silent: true);
-        if (!mounted) return;
-        if (report.itemsUpdated + report.itemsCreated > BigInt.zero) {
-          unawaited(_syncTransfer());
-        }
-        _snack(credentialTransferSummary(report, french: _french));
+        if (isCurrent()) await _showTransferReport(report);
       }
     } catch (_) {
-      if (mounted) {
+      if (isCurrent()) {
         final fr = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'fr';
-        _snack(fr
+        await _transferError(fr
             ? 'Transfert interrompu. Vérifiez le compte déverrouillé avant de réessayer.'
             : 'Transfer interrupted. Check the unlocked account before retrying.');
       }
@@ -289,16 +288,94 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _syncTransfer() async {
+  Future<bool> _syncTransfer() async {
     try {
-      if (await syncNow() > 0) return;
+      return await syncNow() > 0;
     } catch (_) {
       // The local import is already committed. Do not retry the import.
+      return false;
     }
-    if (mounted) {
-      _snack(_french ? 'Enregistré sur cet iPhone. Vérifiez que le Mac est jumelé et que LocalVault est ouvert.' :
-      'Saved on this iPhone. Check that the Mac is paired and LocalVault is open.');
-    }
+  }
+
+  Future<void> _transferError(String message) async {
+    if (!mounted || _locking) return;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (ctx) => TransferPage(
+        title: _text('Import', 'Import'),
+        caption: _text('Import interrupted', 'Import interrompu'),
+        icon: Icons.info_outline,
+        action: _text('Close', 'Fermer'),
+        onAction: () => Navigator.pop(ctx),
+        children: [TransferNote(message)],
+      ),
+    ));
+  }
+
+  Future<void> _showTransferReport(MobileCxfReport report) async {
+    final passwords = report.passwordsAdded;
+    final keys = report.passkeysImported;
+    final codes = report.totpsAdded;
+    final changed = report.itemsUpdated + report.itemsCreated;
+    final (count, label) = passwords > BigInt.zero
+        ? (passwords, passwordCount(passwords, added: true))
+        : keys > BigInt.zero
+            ? (keys, keys == BigInt.one ? _text('Passkey added', 'Clé d’accès ajoutée') : _text('Passkeys added', 'Clés d’accès ajoutées'))
+            : codes > BigInt.zero
+                ? (codes, codes == BigInt.one ? _text('Authenticator added', 'Code 2FA ajouté') : _text('Authenticators added', 'Codes 2FA ajoutés'))
+                : (changed, transferEntries(changed, added: true));
+    await _transferResult(
+      count: count,
+      caption: label,
+      changed: changed > BigInt.zero,
+      note: report.itemsDeferred > BigInt.zero
+          ? credentialTransferSummary(report, french: _french)
+          : null,
+      details: [
+        TransferRow(Icons.password, _text('Passwords added', 'Mots de passe ajoutés'), value: '$passwords'),
+        TransferRow(Icons.vpn_key_outlined, _text('Passkeys added', 'Clés d’accès ajoutées'), value: '$keys'),
+        TransferRow(Icons.timer_outlined, _text('Authenticators added', 'Codes 2FA ajoutés'), value: '$codes'),
+        if (report.passkeysSkipped > BigInt.zero)
+          TransferRow(Icons.info_outline, _text('Passkeys skipped', 'Clés ignorées'), value: '${report.passkeysSkipped}'),
+        TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.itemsCreated}'),
+        TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
+      ],
+    );
+  }
+
+  Future<void> _transferResult({
+    required BigInt count,
+    required String caption,
+    required bool changed,
+    required List<Widget> details,
+    String? note,
+  }) async {
+    final generation = _accountGeneration;
+    bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
+    if (!current()) return;
+    final sync = changed ? _syncTransfer() : null;
+    final canConfigure = !_icloudAutoBackup && _activeAccount?.isPrimary == true;
+    await Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (ctx) => TransferResultPage(
+        count: count, caption: caption, details: details, note: note, sync: sync,
+        onBackup: !canConfigure ? null : () async {
+          if (!current()) return null;
+          String? saved;
+          final available = ICloudBackupBridge.getContainerPath().then((path) => path != null);
+          await Navigator.of(ctx).push(MaterialPageRoute<void>(
+            builder: (_) => BackupSetupPage(
+              icloudAvailable: available,
+              choose: (choice) async {
+                if (!current() || !await _chooseBackup(choice, inline: true)) return false;
+                if (choice == BackupChoice.files) saved = _text('Encrypted copy saved', 'Copie chiffrée enregistrée');
+                if (choice == BackupChoice.icloud) saved = _text('iCloud Drive enabled', 'iCloud Drive activé');
+                return true;
+              },
+            ),
+          ));
+          return saved;
+        },
+      ),
+    ));
   }
 
   void _startSyncWatch() {
@@ -403,9 +480,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _chooseBackup(BackupChoice choice) async {
+  Future<bool> _chooseBackup(BackupChoice choice, {bool inline = false}) async {
     if (!mounted || _locking) return false;
-    if (choice == BackupChoice.icloud) return _toggleIcloudAutoBackup(true);
+    if (choice == BackupChoice.icloud) return _toggleIcloudAutoBackup(true, inline: inline);
     if (choice == BackupChoice.files) {
       final bytes = await exportAutoBackupBytes();
       if (!mounted || _locking) return false;
@@ -414,7 +491,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         bytes: bytes,
       );
       if (saved == null || !mounted || _locking) return false;
-      _snack(_text('Encrypted backup saved.', 'Sauvegarde chiffrée enregistrée.'));
+      if (!inline) _snack(_text('Encrypted backup saved.', 'Sauvegarde chiffrée enregistrée.'));
     }
     return true;
   }
@@ -441,7 +518,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return path;
   }
 
-  Future<bool> _toggleIcloudAutoBackup(bool enable) async {
+  Future<bool> _toggleIcloudAutoBackup(bool enable, {bool inline = false}) async {
     if (_icloudBusy) return _icloudAutoBackup;
     final accountId = _activeAccount?.id ?? 'primary';
     final generation = _accountGeneration;
@@ -449,6 +526,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final root = enable ? await ICloudBackupBridge.getContainerPath() : null;
       if (enable && root == null) {
+        if (inline) throw StateError('iCloud Drive unavailable');
         _snack(_text('Enable iCloud Drive in iOS Settings.', 'Activez iCloud Drive dans les réglages iOS.'));
         return false;
       }
@@ -464,11 +542,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       }
       if (!mounted || _locking || generation != _accountGeneration) return false;
       setState(() => _icloudAutoBackup = enable);
-      _snack(enable
-          ? _text('Automatic iCloud Drive backups enabled.', 'Sauvegarde automatique iCloud Drive activée.')
-          : _text('Automatic iCloud Drive backups disabled.', 'Sauvegarde automatique iCloud Drive désactivée.'));
+      if (!inline) {
+        _snack(enable
+            ? _text('Automatic iCloud Drive backups enabled.', 'Sauvegarde automatique iCloud Drive activée.')
+            : _text('Automatic iCloud Drive backups disabled.', 'Sauvegarde automatique iCloud Drive désactivée.'));
+      }
       await _refreshAll(silent: true);
     } catch (err) {
+      if (inline) rethrow;
       if (mounted && !_locking) _snack(deviceUnlockError(err));
     } finally {
       if (mounted) setState(() => _icloudBusy = false);
@@ -1545,88 +1626,99 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _import1Pux() async {
+    final generation = _accountGeneration;
+    bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['1pux'],
     );
     final filePath = picked.firstOrNull?.path;
-    if (filePath == null) return;
+    if (filePath == null || !current()) return;
     try {
       final preview = await preview1Pux(path: filePath);
-      if (!mounted) return;
-      final confirm = await showDialog<bool>(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(_french ? 'Importer depuis 1Password' : 'Import from 1Password'),
-          content: SingleChildScrollView(child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(_french ? 'Coffres détectés ${preview.vaults.length}' : 'Vaults found ${preview.vaults.length}'),
-              Text(_french ? 'Total des fiches ${preview.totalItems}' : 'Total entries ${preview.totalItems}'),
+      if (!mounted || !current()) return;
+      final confirm = await Navigator.of(context).push(MaterialPageRoute<bool>(
+        builder: (ctx) => TransferPage(
+          title: _text('From 1Password', 'Depuis 1Password'),
+          count: preview.passwordsCount > BigInt.zero ? preview.passwordsCount : preview.totalItems,
+          caption: preview.passwordsCount > BigInt.zero
+              ? passwordCount(preview.passwordsCount, added: false)
+              : transferEntries(preview.totalItems, added: false),
+          onCancel: () => Navigator.pop(ctx, false),
+          action: _text('Import all', 'Tout importer'),
+          onAction: () => Navigator.pop(ctx, true),
+          children: [
+            TransferGroup([
+              TransferRow(Icons.folder_outlined, _text('Source vaults', 'Coffres source'),
+                value: preview.vaults.map((v) => v.name).join(', ')),
               if (preview.totalArchived > BigInt.zero)
-                Text(_french ? 'Fiches archivées ${preview.totalArchived}' : 'Archived entries ${preview.totalArchived}'),
-              Text(_french
-                  ? 'Les exports de 1Password sur ordinateur ne contiennent pas les clés d’accès. Transférez-les ensuite depuis 1Password sur cet iPhone.'
-                  : 'Desktop exports from 1Password omit passkeys. Transfer them next from 1Password on this iPhone.'),
+                TransferRow(Icons.archive_outlined, _text('Archived', 'Archives'), value: '${preview.totalArchived}'),
               if (preview.attachmentsSkipped.isNotEmpty)
-                Text(_french ? 'Pièces jointes ignorées ${preview.attachmentsSkipped.length}' : 'Skipped attachments ${preview.attachmentsSkipped.length}'),
-            ],
-          )),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: Text(_french ? 'Annuler' : 'Cancel')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: Text(_french ? 'Importer' : 'Import')),
+                TransferRow(Icons.attachment, _text('Attachments excluded', 'Pièces jointes exclues'), value: '${preview.attachmentsSkipped.length}'),
+            ]),
+            TransferNote(_text('Transfer passkeys separately from 1Password on this iPhone.',
+              'Transférez les clés d’accès séparément depuis 1Password sur cet iPhone.')),
           ],
         ),
-      );
-      if (confirm != true) return;
+      ));
+      if (confirm != true || !current()) return;
       final report = await import1Pux(path: filePath, preserveVaults: true);
-      _snack(_french
-          ? 'Fiches créées ${report.imported}. Conservez le fichier pour vérifier les correspondances.'
-          : 'Entries created ${report.imported}. Keep the file to review matches.');
-      unawaited(_syncTransfer());
-      await _refreshAll();
-    } catch (err) {
-      _snack(_french ? 'Vérifiez le fichier 1Password et les coffres de destination.' : 'Check your 1Password file and destination vaults.');
+      if (!current()) return;
+      await _refreshAll(silent: true);
+      if (!current()) return;
+      final changed = report.imported + report.itemsUpdated;
+      final review = report.itemsAmbiguous + report.itemsConflicting;
+      final passwords = report.passwordsAdded;
+      await _transferResult(
+        count: passwords > BigInt.zero ? passwords : changed,
+        changed: changed > BigInt.zero,
+        caption: passwords > BigInt.zero ? passwordCount(passwords, added: true) : transferEntries(changed, added: true),
+        note: review > BigInt.zero ? _text('Entries to review: $review', 'Fiches à vérifier : $review') : null,
+        details: [
+          TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.imported}'),
+          TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
+          TransferRow(Icons.info_outline, _text('Skipped', 'Fiches ignorées'), value: '${report.itemsSkipped}'),
+          TransferRow(Icons.archive_outlined, _text('Archived', 'Archives'), value: '${report.archived}'),
+          TransferRow(Icons.delete_outline, _text('Deleted entries skipped', 'Fiches supprimées ignorées'), value: '${report.skippedTrashed}'),
+          TransferRow(Icons.attachment, _text('Attachments skipped', 'Pièces jointes ignorées'), value: '${report.attachmentsSkipped.length}'),
+        ],
+      );
+    } catch (_) {
+      if (current()) await _transferError(_text('Check your 1Password file and destination vaults.', 'Vérifiez le fichier 1Password et les coffres de destination.'));
     }
   }
 
   Future<void> _importPasskeysCxf() async {
-    final action = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(_french ? 'Transférer des clés d’accès' : 'Transfer passkeys'),
-        content: Text(_french
-            ? 'Sur iOS 26 ou plus récent, ouvrez 1Password, puis Réglages > Avancé > Démarrer l’exportation. Choisissez LocalVault, puis sélectionnez la clé et son coffre. Vous pouvez aussi importer un fichier CXF.'
-            : 'On iOS 26 or later, open 1Password and go to Settings > Advanced > Start Export. Choose LocalVault, then select the passkey and its vault. You can also import a CXF file.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop('close'),
-            child: Text(_french ? 'Fermer' : 'Close'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop('file'),
-            child: Text(_french ? 'Choisir un fichier CXF' : 'Choose a CXF file'),
-          ),
+    final generation = _accountGeneration;
+    bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
+    final importFile = await Navigator.of(context).push(MaterialPageRoute<bool>(
+      builder: (ctx) => TransferPage(
+        title: _text('Import', 'Import'),
+        caption: _text('Transfer passkeys', 'Transférer des clés d’accès'),
+        onCancel: () => Navigator.pop(ctx, false),
+        action: _text('Choose a CXF file', 'Choisir un fichier CXF'),
+        onAction: () => Navigator.pop(ctx, true),
+        children: [
+          TransferNote(_text(
+            'On iOS 26 or later, open 1Password and go to Settings > Advanced > Start Export. Choose LocalVault.',
+            'Sur iOS 26 ou plus récent, ouvrez 1Password, puis Réglages > Avancé > Démarrer l’exportation. Choisissez LocalVault.')),
         ],
       ),
-    );
-    if (action != 'file') return;
+    ));
+    if (importFile != true || !current()) return;
     final picked = await FilePicker.pickFiles(
       type: FileType.custom,
       allowedExtensions: ['cxf', 'json'],
     );
     final filePath = picked.firstOrNull?.path;
-    if (filePath == null) return;
+    if (filePath == null || !current()) return;
     try {
       final report = await importCxfFile(path: filePath);
-      await _refreshAll();
-      unawaited(_syncTransfer());
-      _snack(_french
-          ? 'Clés ajoutées ${report.passkeysImported} · Fiches complétées ${report.itemsUpdated}'
-          : 'Passkeys added ${report.passkeysImported} · Entries updated ${report.itemsUpdated}');
+      if (!current()) return;
+      await _refreshAll(silent: true);
+      if (current()) await _showTransferReport(report);
     } catch (_) {
-      _snack(_french ? 'Vérifiez le fichier CXF et les coffres de destination.' : 'Check your CXF file and destination vaults.');
+      if (current()) await _transferError(_text('Check your CXF file and destination vaults.', 'Vérifiez le fichier CXF et les coffres de destination.'));
     }
   }
 
@@ -3251,11 +3343,8 @@ String? credentialTransferSource(String payload) {
 }
 
 String credentialTransferSummary(MobileCxfReport report, {required bool french}) {
-  final created = report.itemsCreated;
-  final updated = report.itemsUpdated;
-  final keys = report.passkeysImported;
   final deferred = report.itemsDeferred;
   return french
-      ? 'Créations : $created · Mises à jour : $updated · Clés ajoutées : $keys · À vérifier : $deferred'
-      : 'Created $created · Updated $updated · Passkeys added $keys · To review $deferred';
+      ? 'À vérifier : $deferred. Les fiches concernées restent dans l’application d’origine.'
+      : 'To review $deferred. These entries remain in the source app.';
 }
