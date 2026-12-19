@@ -5170,6 +5170,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
     if let Some(reply) = state.agent_lock_reply(cmd, &id) {
         return Ok(reply);
     }
+    let include_login_email = !is_mcp && request.get("include_login_email") == Some(&Value::Bool(true));
     let writer = if is_mcp { vault_core::ItemOrigin::Agent } else { vault_core::ItemOrigin::Browser };
 
     if is_mcp {
@@ -5612,6 +5613,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                     match_items_by_url_with_policy(
                         store,
                         &url,
+                        include_login_email,
                         &SearchPolicy {
                             allowed_vaults: vault_ids.as_ref(),
                             account_id: &acc_id,
@@ -5679,7 +5681,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                     ui(store.record_activity("browser_fill", &item.title, "", Some(item.id), Some(item.vault_id)))
                 });
             }
-            Ok(json!({
+            let mut response = json!({
                 "item_id": item.id,
                 "title": item.title,
                 "username": item.username,
@@ -5689,7 +5691,11 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 "totp_seconds": totp.as_ref().map(|code| code.seconds_remaining),
                 "autofill_only": is_af_only,
                 "hide_page_eye": is_af_only && hide_page_eye,
-            }))
+            });
+            if include_login_email {
+                response["login_email"] = json!(login_email(&item));
+            }
+            Ok(response)
         }
         "reveal" | "totp" => {
             let item_id = request.get("item_id").and_then(Value::as_str).unwrap_or("");
@@ -7960,6 +7966,23 @@ fn is_api_secret_name(name: &str) -> bool {
         .any(|word| lower.contains(word))
 }
 
+// Only the login's own email slot, never a grouped contact or a secret field.
+fn login_email(item: &Item) -> Option<&str> {
+    let username = item.username.trim();
+    if is_plausible_email(username) {
+        return Some(username);
+    }
+    item.custom_fields.iter().find_map(|field| {
+        let label = field.name.trim();
+        let email_slot = field.kind == "email"
+            || (matches!(field.kind.as_str(), "text" | "")
+                && (label.eq_ignore_ascii_case("email") || label.eq_ignore_ascii_case("e-mail")));
+        let address = field.value.trim();
+        (email_slot && field.section.trim().is_empty() && is_plausible_email(address))
+            .then_some(address)
+    })
+}
+
 fn effective_login_password(item: &Item) -> &str {
     if !item.password.is_empty() {
         return item.password.as_str();
@@ -8276,6 +8299,7 @@ fn rank_search_items(items: Vec<Item>, query: &str) -> Vec<Item> {
 fn match_items_by_url_with_policy(
     store: &Store,
     url: &str,
+    include_login_email: bool,
     policy: &SearchPolicy<'_>,
 ) -> Result<Vec<Value>, String> {
     let url = url.trim();
@@ -8288,14 +8312,20 @@ fn match_items_by_url_with_policy(
         .into_iter()
         .filter(|item| item.kind == ItemKind::Login && vault_allowed(item.vault_id, policy.allowed_vaults))
         .collect();
-    Ok(items_public_with_policy(
+    let mut matches = items_public_with_policy(
         &domain_matches,
         policy.account_id,
         policy.account_name,
         policy.account_color,
         policy.force_autofill_only,
         policy.autofill_vaults,
-    ))
+    );
+    if include_login_email {
+        for (row, item) in matches.iter_mut().zip(&domain_matches) {
+            row["login_email"] = json!(login_email(item));
+        }
+    }
+    Ok(matches)
 }
 
 fn search_items_with_policy(
@@ -11042,6 +11072,7 @@ mod tests {
         let unmatched = match_items_by_url_with_policy(
             &store,
             "https://unrelated.example.net/https://github.com/org/repo",
+            false,
             &policy,
         )
         .unwrap();
@@ -11050,12 +11081,78 @@ mod tests {
         let matched = match_items_by_url_with_policy(
             &store,
             "https://github.com/org/repo",
+            false,
             &policy,
         )
         .unwrap();
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0]["title"], "GitHub");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn browser_email_is_scoped_to_the_matching_login_and_does_not_replace_its_handle() {
+        let dir = std::env::temp_dir().join(format!("lv-email-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("test.db");
+        let mut store = Store::create(&db, "test-fixture", &KdfParams::default()).unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let url = "https://portal.example.org/login";
+        let field = |kind: &str, section: &str, value: &str| CustomField {
+            name: "E-mail".into(),
+            value: Zeroizing::new(value.into()),
+            kind: kind.into(),
+            section: section.into(),
+        };
+        let mut login = store.put_item(personal, ItemDraft {
+            id: None,
+            kind: ItemKind::Login,
+            title: "Portal".into(),
+            urls: vec![url.into()],
+            username: "00123".into(),
+            password: Zeroizing::new(String::new()),
+            custom_fields: vec![
+                field("password", "", "hidden@example.org"),
+                field("email", "Contacts", "other@example.org"),
+                field("email", "", "invalid"),
+                field("email", "", " demo@example.org "),
+            ],
+            totp_uri: None,
+            notes: Zeroizing::new(String::new()),
+            tags: Vec::new(),
+            favorite: false,
+            attachments: Vec::new(),
+            passkeys: Vec::new(),
+        }).unwrap();
+        login.custom_fields.pop();
+        assert_eq!(login_email(&login), None);
+        login.custom_fields.push(field("text", "", "legacy@example.org"));
+        assert_eq!(login_email(&login), Some("legacy@example.org"));
+        login.username = "primary@example.org".into();
+        assert_eq!(login_email(&login), Some("primary@example.org"));
+
+        let mut opts = NodeOptions::new("Test", dir.join("peers.db"));
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+        let state = test_state(Settings::default());
+        state.sessions.lock().unwrap().insert(
+            PRIMARY_ACCOUNT_ID.into(), Session { node, path: db },
+        );
+        for cmd in ["matches", "autofill_fill"] {
+            let mut request = json!({
+                "id": 1, "cmd": cmd, "url": url, "tab_url": url, "item_id": login.id
+            });
+            let regular = handle_ipc(&state, request.clone()).unwrap();
+            assert!(!regular.to_string().contains("login_email"));
+            request["include_login_email"] = json!(true);
+            let reply = handle_ipc(&state, request).unwrap();
+            let row = if cmd == "matches" { &reply["matches"][0] } else { &reply };
+            assert_eq!(row["username"], "00123");
+            assert_eq!(row["login_email"], "demo@example.org");
+            assert!(row.get("custom_fields").is_none());
+        }
+        lock_account(&state, None).await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

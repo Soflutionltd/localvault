@@ -2307,6 +2307,7 @@
     compareFavoritesFirstAlphabetically,
     classifyField,
     classifyDetailedField,
+    asksForEmail,
     isPaymentFieldKind,
     isIdentityFieldKind,
     isPublicHandle,

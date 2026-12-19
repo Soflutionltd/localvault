@@ -151,7 +151,8 @@ before(async () => {
           return {ok:false,unlocked:false,error:'coffre verrouillé'};
         }
         if (command.cmd === "vaults") return {ok: true, accounts, vaults};
-        if (command.cmd === "matches") return {ok: true, matches: fixture.siteItems || items, locked_accounts: fixture.lockedAccounts || [], requested: command.vault_ids, scope: command.scope_account_id};
+        if (command.cmd === "matches") return {ok: true, matches: (fixture.siteItems || items).map(
+          row => ({...row, login_email:command.include_login_email ? row.login_email : undefined})), locked_accounts: fixture.lockedAccounts || [], requested: command.vault_ids, scope: command.scope_account_id};
         if (command.cmd === "list_items" && fixture.globalSearch) {
           await new Promise(resolve => setTimeout(resolve, 450));
         }
@@ -163,7 +164,8 @@ before(async () => {
         if (command.cmd === "autofill_fill") {
           if (fixture.fillDelay) await new Promise(resolve => setTimeout(resolve, fixture.fillDelay));
           const item = items.find(row => row.id === command.item_id);
-          return {ok:true, username:item.username, password:item.password, has_passkey:item.has_passkey, totp:'123456'};
+          return {ok:true, username:item.username, login_email:command.include_login_email ? item.login_email : undefined,
+            password:item.password, has_passkey:item.has_passkey, totp:'123456'};
         }
         if (command.cmd === "reveal" && fixture.preview) {
           if (fixture.trackScope) await chrome.storage.session.set({revealScope:command.scope_account_id || null});
@@ -1719,6 +1721,66 @@ test('admin hint beats a recent client, field menu owns the viewport and release
   }
 });
 
+test('a saved login suggests and fills its separate email only for email prompts', async () => {
+  const item = {id:'login', title:'Portal', kind:'login', username:'00123', login_email:'Demo+tag@example.org',
+    has_password:true, password:'fixture'};
+  const fixture = {accounts:[], vaults:[], items:[item]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  try {
+    for (const [label, expected] of [['Adresse e-mail', item.login_email], ['Identifiant ou e-mail', item.username],
+        ['Identifiant', item.username], ['Email', item.login_email]]) {
+      const page = await session.open('22-admin-icon.html');
+      const run = code => page.inExtension('LocalVault', code, 8000);
+      try {
+        await page.evaluate(`const form = document.querySelector('form');
+          form.onsubmit = event => event.preventDefault();
+          const input = form.querySelector('[name=email]');
+          input.type = '${label === 'Email' ? 'email' : 'text'}';
+          input.id = 'identifier';
+          input.insertAdjacentHTML('beforebegin', '<label for="identifier">${label}</label>');
+          if ('${label}' === 'Adresse e-mail') {
+            form.style.cssText = 'margin:100px auto;width:500px;font:18px system-ui;';
+            input.style.cssText = 'display:block;width:100%;margin-top:8px;padding:12px;font:inherit;';
+            form.querySelector('button').remove();
+            form.querySelector('[name=password]').remove();
+          }`);
+        await run('fieldMenu.startEmail()');
+        for (let i=0; i<60 && !(await run('return fieldMenu.text()')).includes(expected); i++) await wait(35);
+        assert.ok((await run('return fieldMenu.text()')).includes(expected), label);
+        if (label === 'Email') {
+          for (let i=0; i<60 && !await run('return fieldMenu.banner()'); i++) await wait(35);
+          assert.ok((await run('return fieldMenu.banner()')).includes(expected));
+        }
+        await run(label === 'Email' ? "fieldMenu.quickSelect('login')" : 'fieldMenu.clickFirstLogin()');
+        for (let i=0; i<60 && !await page.evaluate('document.querySelector("input").value'); i++) await wait(35);
+        assert.equal(await page.evaluate('document.querySelector("input").value'), expected, label);
+      } finally {
+        await page.close();
+      }
+    }
+  } finally {
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a handle alone cannot fill an email field and an email login can continue on a password step', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    const item = {id:'login',kind:'login',username:'demo-alias',password:'fixture'};
+    fixture.items = [item];
+    await set();
+    await page.evaluate(`document.body.innerHTML='<form><input type="email" name="email" id="address"></form>'`);
+    await run("fieldMenu.fillLogin('address')");
+    await wait(350);
+    assert.equal(await page.evaluate('document.getElementById("address").value'), '');
+    item.login_email = 'demo@example.org';
+    await set();
+    await page.evaluate(`document.body.innerHTML='<form><p>demo@example.org</p><input type="password" id="password"></form>'`);
+    await run('return fieldMenu.returnToPassword(false)');
+    for (let i=0; i<60 && !await page.evaluate('document.getElementById("password").value'); i++) await wait(35);
+    assert.equal(await page.evaluate('document.getElementById("password").value'), item.password);
+  });
+});
+
 test('selected login collapses immediately and stays closed when the site refocuses filled fields', async () => {
   const item = {id:'login', kind:'login', username:'demo@example.org', password:'fixture', has_password:true};
   const fixture = {accounts:[], vaults:[], items:[item], fillDelay:250};
@@ -2360,6 +2422,23 @@ test('save popup recognizes an existing password retyped on a reset without an e
     await expectPendingSave(false);
     assert.equal(await popup('true'), null);
     assert.equal(await run('return fieldMenu.hasInlineSave()'), false);
+  });
+});
+
+test('a separate login email identifies the existing entry for password saves', async () => {
+  await withSavePopup(async ({run, fixture, root, click, saved}) => {
+    const item = {username:'00123', login_email:'member@example.org', password:'Test-Entry'};
+    await setupLoginHistory(fixture, [item]);
+    await submitTestLogin(run);
+    await expectPendingSave(true);
+    await expectPendingSave(false);
+    assert.equal(await popup('true'), null);
+    await setupLoginHistory(fixture, [{...item, password:'Outdated'}]);
+    await submitTestLogin(run);
+    await until(root + '?.textContent.includes("Mettre à jour")');
+    await click('Mettre à jour');
+    assert.deepEqual(await saved(), {vault:'p',password:'Test-Entry'});
+    assert.equal(await control.evaluate("return chrome.storage.session.get('savedItem').then(entry => entry.savedItem)"), 'login-0');
   });
 });
 

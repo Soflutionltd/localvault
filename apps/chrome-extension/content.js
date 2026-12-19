@@ -1318,7 +1318,8 @@ function isForeignFrame(rulesText = "") {
       placePopup(target);
       paintPopup();
     }, 140);
-    askExtension({ cmd: "matches", url: lookupUrl }, (response) => {
+    const emailOnly = loginNeedsEmail(resolveLoginContext(target).login.username?.element);
+    askExtension({ cmd: "matches", url: lookupUrl, includeLoginEmail: emailOnly }, (response) => {
       window.clearTimeout(loading);
       if (!active()) return;
       if (isLockedResponse(response)) {
@@ -1349,8 +1350,8 @@ function isForeignFrame(rulesText = "") {
           ? `${lockedAccounts.length > 1 ? "Les comptes" : "Le compte"} ${lockedAccounts.map((name) => `« ${name} »`).join(", ")} ${lockedAccounts.length > 1 ? "sont verrouillés : déverrouillez-les dans LocalVault pour voir leurs identifiants." : "est verrouillé : déverrouillez-le dans LocalVault pour voir ses identifiants."}`
           : "";
       // LocalVault was unlocked after the page loaded: the quick sign-in bar shows up now.
-      if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck(response);
-      const loginSuggestions = list
+      if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck(response, emailOnly);
+      const loginSuggestions = loginsForField(list, emailOnly)
         .filter((item) => group !== "totp" || item.has_totp)
         .map((item) => ({ ...item, _type: "login" }));
 
@@ -1549,6 +1550,26 @@ function isForeignFrame(rulesText = "") {
       if (node !== field && !isElementVisible(node)) extract(node.value);
     }
     return result();
+  }
+
+  function loginNeedsEmail(element) {
+    if (!(element instanceof HTMLInputElement)) return false;
+    const field = describeElement(element);
+    return detect.classifyDetailedField(field) === "email" &&
+      (element.type === "email" || element.autocomplete.split(/\s+/).includes("email") || detect.asksForEmail(field));
+  }
+
+  // Keep the original handle in the vault and in non-email fields. A host
+  // without the email slot can still supply an email as the primary login.
+  function loginForField(item, emailOnly) {
+    if (!emailOnly) return item;
+    const address = (item.login_email || item.username || "").trim();
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(address)) return null;
+    return { ...item, username: address };
+  }
+
+  function loginsForField(items, emailOnly) {
+    return emailOnly ? items.map(item => loginForField(item, true)).filter(Boolean) : items;
   }
 
   function accountMatches(email, username) {
@@ -2687,10 +2708,20 @@ function isForeignFrame(rulesText = "") {
     if (!options.fromFlow) closePopup();
     const requestedAt = inputRevision;
     if (options.fromFlow && !totpStep) pendingPasswordFields.add(field);
-    sendRuntimeMessage({ cmd: "autofill_fill", itemId }, (item) => {
+    const emailStep = options.fromFlow && options.flowUsername?.includes("@");
+    const includeLoginEmail = emailStep || loginNeedsEmail(resolveLoginContext(field).login.username?.element);
+    sendRuntimeMessage({ cmd: "autofill_fill", itemId, includeLoginEmail }, (reply) => {
       if (options.fromFlow && !totpStep) pendingPasswordFields.delete(field);
       if (requestedAt !== inputRevision || !field?.isConnected) return;
       if (totpStep && !["totp", "totp-digit"].includes(detect.classifyDetailedField(describeElement(field)))) return;
+      const loginCtx = resolveLoginContext(field);
+      const emailOnly = loginNeedsEmail(loginCtx.login.username?.element);
+      const item = reply?.ok === false || !reply ? reply : loginForField(reply, emailOnly || emailStep);
+      if (reply && reply.ok !== false && (!item ||
+          (emailStep && !accountMatches(options.flowUsername.trim().toLowerCase(), item.username)))) {
+        sendRuntimeMessage({ cmd: "clear-login-flow" });
+        return;
+      }
       if (options.fromFlow && !totpStep && (field.type !== "password" || field.value ||
           !isFieldVisible(field) || !canContinuePasswordStep(field, item?.username))) {
         sendRuntimeMessage({ cmd: "clear-login-flow" });
@@ -2718,7 +2749,6 @@ function isForeignFrame(rulesText = "") {
         if (currentField === field) openSuggestionsForField(field, { forceOpen: true });
         return;
       }
-      const loginCtx = resolveLoginContext(field);
       const structured = { login: loginCtx.login };
       const isAutofillOnly = Boolean(item.autofill_only || hostStatus.browser_autofill_only);
       const shouldHideEye = Boolean(item.hide_page_eye || hostStatus.browser_hide_page_eye);
@@ -3512,6 +3542,7 @@ function isForeignFrame(rulesText = "") {
 
     sendRuntimeMessage({
       cmd: "matches", url: targetUrl, continuationId: candidate.redirected ? candidate.pendingId : undefined,
+      includeLoginEmail: Boolean(candidate.username?.includes("@")),
       saveCheckUsername: candidate.username, saveCheckPassword: candidate.password,
     }, (matchRes) => {
       if (candidate !== activeSaveCandidate) return;
@@ -3571,6 +3602,7 @@ function isForeignFrame(rulesText = "") {
         const exactMatch = username && writableMatches.find(
           m => m.username && m.username.trim().toLowerCase() === username,
         );
+        const emailMatches = username ? writableMatches.filter(m => m.login_email?.trim().toLowerCase() === username) : [];
 
         const recentFilled =
           !candidate.username &&
@@ -3582,13 +3614,14 @@ function isForeignFrame(rulesText = "") {
 
         const inferredMatch =
           exactMatch ||
+          (emailMatches.length === 1 ? emailMatches[0] : null) ||
           recentFilled ||
           (!candidate.username && !candidate.redirected ? matchProfileHeadingToEntry(writableMatches) : null) ||
           (!candidate.username && writableMatches.length === 1 ? writableMatches[0] : null);
 
         // A sign-up without password: new unless this site already has that identifier.
         if (candidate.passwordless) {
-          if (exactMatch) dismissSaveFloatingBanner(true);
+          if (exactMatch || emailMatches.length) dismissSaveFloatingBanner(true);
           // Never an update: it would write an empty password over the one of an existing entry.
           else showSaveFloatingBanner(candidate, null, vaults, [], lockedNote);
           return;
@@ -5787,7 +5820,7 @@ function isForeignFrame(rulesText = "") {
         if (!active() || request !== lookup) return;
         if (reply.locked) return closeQuickSignIn(false);
         searchNote = reply.ok ? "" : accountText.unavailable;
-        extraLogins = reply.ok ? reply.items || [] : [];
+        extraLogins = reply.ok ? loginsForField(reply.items || [], loginNeedsEmail(ctx.usernameField)) : [];
         renderListRows();
       }, 100);
     };
@@ -5837,7 +5870,7 @@ function isForeignFrame(rulesText = "") {
     requestAnimationFrame(() => searchInput.focus());
   }
 
-  function scheduleQuickSignInCheck(fieldResult = null) {
+  function scheduleQuickSignInCheck(fieldResult = null, emailRequested = false) {
     if (
       foreign ||
       window !== window.top ||
@@ -5861,12 +5894,15 @@ function isForeignFrame(rulesText = "") {
       if (quickExpanded && quickHost.isConnected) return;
       watchQuickTarget(ctx.primaryField);
       const lookupUrl = location.href;
+      const emailOnly = loginNeedsEmail(ctx.usernameField);
+      const reusable = fieldResult && (!emailOnly || emailRequested ||
+        fieldResult.matches?.every(item => loginForField(item, true)));
       const render = (response) => {
         if (request !== quickRequest || pageExcluded || !prefs.desktopIntegration || prefs.showQuickSignInBanner === false) return;
         if (quickDismissedKey === pageKey || (quickExpanded && quickHost.isConnected)) return;
         // A lookup can finish after the site has hidden its form without
         // replacing any nodes. Never attach a result to the next screen.
-        const live = fieldResult ? ctx : detectLoginPageContext();
+        const live = reusable ? ctx : detectLoginPageContext();
         if (lookupUrl !== location.href || live?.primaryField !== ctx.primaryField) {
           closeQuickSignIn(false, !live && ctx.primaryField.isConnected);
           if (live) scheduleQuickSignInCheck();
@@ -5884,7 +5920,8 @@ function isForeignFrame(rulesText = "") {
         const switchField = email && quickSwitchField(live);
         const fixedAccount = switchField ? detectDisplayedAccountEmail(live.passwordField, switchField) : email;
         const list = Array.isArray(response?.matches)
-          ? response.matches.filter((item) => accountMatches(fixedAccount, item.username))
+          ? loginsForField(response.matches, loginNeedsEmail(live.usernameField))
+              .filter((item) => accountMatches(fixedAccount, item.username))
           : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);
@@ -5912,8 +5949,8 @@ function isForeignFrame(rulesText = "") {
         quickPreferredUsername = nextPreferred;
         if (!same) paintQuickSignIn(live);
       };
-      if (fieldResult) render(fieldResult);
-      else sendRuntimeMessage({ cmd: "matches", url: lookupUrl }, render);
+      if (reusable) render(fieldResult);
+      else sendRuntimeMessage({ cmd: "matches", url: lookupUrl, includeLoginEmail: emailOnly }, render);
     };
     if (fieldResult) check();
     else quickCheckTimer = setTimeout(check, 260);
@@ -5998,6 +6035,7 @@ function isForeignFrame(rulesText = "") {
           revealAndFillLogin(flow.itemId, pwEl, false, {
             forceSubmit: Boolean(flow.autoSubmit),
             fromFlow: true,
+            flowUsername: flow.username,
           });
           return;
         }
@@ -6018,6 +6056,7 @@ function isForeignFrame(rulesText = "") {
             revealAndFillLogin(flow.itemId, totpEl, true, {
               forceSubmit: false,
               fromFlow: true,
+              flowUsername: flow.username,
               autoAdvanceTotp: Boolean(flow.autoSubmitTotp || flow.autoSubmit),
               respectAutosubmitOnTotp: true,
             });
