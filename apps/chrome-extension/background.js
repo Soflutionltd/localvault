@@ -721,8 +721,17 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
       }
     }
     const cmd = command.cmd === "passkey_vaults" ? "vaults" : command.cmd;
-    const answer = await queueNative({ ...command, cmd, vault_ids: ids, scope_account_id: accountId }, backgroundMatch);
+    const scoped = { ...command, cmd, vault_ids: ids, scope_account_id: accountId };
+    // Share one domain lookup across the toolbar badge, banner and field.
+    // Each caller gets its own reply; only email prompts and save checks need the address.
+    if (cmd === "matches") scoped.include_login_email = true;
+    const answer = await queueNative(scoped, backgroundMatch);
     if (stale()) return empty;
+    // Older desktop versions included security answers in autofill-only previews.
+    if (cmd === "reveal" && answer?.autofill_only && Array.isArray(answer.custom_fields)) {
+      answer.custom_fields = answer.custom_fields.filter(field =>
+        !["security", "password", "concealed", "recovery_codes"].includes(String(field.kind).toLowerCase()));
+    }
     if (usualPassword && command.cmd === "reveal" &&
         (answer?.account_id !== accountId || answer.vault_id !== command.vault_id ||
          answer.item_id !== command.item_id || answer.kind !== "identity")) return empty;
@@ -730,6 +739,9 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
       answer.usual_account_id = accountId;
     }
     if (command.cmd === "matches" && Array.isArray(answer?.matches)) {
+      if (!command.include_login_email) {
+        for (const row of answer.matches) delete row.login_email;
+      }
       const project = LocalVaultDetect.localProject(command.url);
       if (project) answer.matches = answer.matches.filter(item => LocalVaultDetect.matchesProject(item, project));
     }
@@ -1204,7 +1216,7 @@ async function compareSavedLogin(matches, username, password, current) {
     if (!current()) return {complete:false};
     if (match.autofill_only || match.has_password === false) continue;
     const savedUsername = String(match.username || "").trim().toLowerCase();
-    if (username && username !== savedUsername) continue;
+    if (username && username !== savedUsername && username !== match.login_email?.trim().toLowerCase()) continue;
     // Bound the number of reads even on sites with many matching logins.
     if (++reads > 12) return {complete:false};
     const item = await sendNative({cmd:"reveal", item_id:match.id});
@@ -1933,6 +1945,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const response = await sendNative({
         id: Date.now(),
         cmd: "autofill_fill",
+        include_login_email: message.includeLoginEmail === true,
         item_id: message.itemId,
         tab_url: tabUrl,
         vault_ids: prefs.enabledVaultIds,
@@ -2262,6 +2275,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const command = {
       id: Date.now(),
       cmd: message.cmd,
+      include_login_email: message.cmd === "matches" ? message.includeLoginEmail === true : undefined,
       biometric_only: touch && message.biometricOnly ? true : undefined,
       account_id: message.accountId || message.account_id,
       url: message.url,
