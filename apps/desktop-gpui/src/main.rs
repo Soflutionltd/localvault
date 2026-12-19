@@ -97,11 +97,16 @@ fn ns_window_ptr(window: &Window) -> Option<*mut std::ffi::c_void> {
 
 // AppKit can still be bringing the window forward after GPUI reports activation.
 #[cfg(target_os = "macos")]
-fn touch_window_ready(window: &Window) -> bool {
-    let Some(mtm) = objc2::MainThreadMarker::new() else { return false };
-    let Some(native) = native_window(window) else { return false };
-    let app = objc2_app_kit::NSApplication::sharedApplication(mtm);
-    app.isActive() && native.isKeyWindow() && native.isVisible() && !native.isMiniaturized()
+fn touch_window(window: &Window) -> Option<(
+    objc2::rc::Retained<objc2_app_kit::NSApplication>,
+    objc2::rc::Retained<objc2_app_kit::NSWindow>,
+)> {
+    let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);
+    let native = native_window(window)?;
+    if app.isHidden() || !native.isVisible() || native.isMiniaturized() || native.attachedSheet().is_some() {
+        return None;
+    }
+    Some((app, native))
 }
 
 enum Phase {
@@ -576,9 +581,10 @@ impl UnlockScreen {
                 if !this.touch_active || macos_embedded_touch::current_generation() != generation {
                     return;
                 }
-                // Losing focus during layout is not a request for password fallback.
-                if !touch_window_ready(window) {
+                // No evaluation has started. Resume waiting if AppKit changed focus during layout.
+                if !touch_window(window).is_some_and(|(app, native)| app.isActive() && native.isKeyWindow()) {
                     this.stop_touch();
+                    this.schedule_touch(window, cx);
                     cx.notify();
                     return;
                 }
@@ -872,7 +878,16 @@ impl UnlockScreen {
     // replaces the pending wait. Never retry an authentication or a user cancellation.
     #[cfg(target_os = "macos")]
     fn schedule_touch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.wait_for_touch(window, cx, touch_window_ready);
+        self.wait_for_touch(window, cx, |window| {
+            // An active app may still have no key window after launch. Do not disturb
+            // another app, a dialog, or a window that was deliberately hidden.
+            let Some((app, native)) = touch_window(window) else { return false };
+            if !app.isActive() { return false }
+            if app.keyWindow().is_none() {
+                native.makeKeyWindow();
+            }
+            native.isKeyWindow()
+        });
     }
 
     #[cfg(target_os = "macos")]
@@ -881,7 +896,10 @@ impl UnlockScreen {
             return;
         }
         self.pending_touch = Some(cx.spawn_in(window, async move |this, cx| {
-            for delay in [16, 32, 48, 80, 120, 160, 240, 320] {
+            // AppKit activation can outlast the first second without another GPUI event.
+            // Only wait for readiness. stop_touch cancels this task on blur or manual input.
+            let initial = [16, 32, 48, 80, 120, 160, 240, 320];
+            for delay in initial.into_iter().chain(std::iter::repeat(500)) {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
                 let waiting = this.update_in(cx, |this, window, cx| {
                     if !this.can_auto_touch(cx) {
@@ -1595,6 +1613,23 @@ fn main() {
             screen.update(cx, |screen, cx| {
                 screen.install_tray(hidden, window, cx);
                 screen.receive_external(requests, window, cx);
+                // The initial activation can arrive before AppKit has presented the window.
+                // Complete a visible launch once, after layout, just like reopening from the Dock.
+                #[cfg(target_os = "macos")]
+                if !hidden && screen.can_auto_touch(cx) {
+                    let owner = cx.weak_entity();
+                    window.on_next_frame(move |window, cx| {
+                        owner.update(cx, |screen, cx| {
+                            if !screen.can_auto_touch(cx) { return }
+                            let Some((app, native)) = touch_window(window) else { return };
+                            if !app.isActive() && (native.isKeyWindow() || app.keyWindow().is_none()) {
+                                screen.show_window(window, cx);
+                            } else {
+                                screen.schedule_touch(window, cx);
+                            }
+                        }).ok();
+                    });
+                }
             });
             cx.new(|cx| Root::new(screen, window, cx))
         })
@@ -1662,6 +1697,18 @@ mod tests {
             assert!(matches!(s.phase, Phase::Locked { error: None }));
             assert!(!s.touch_active);
         });
+        // Launch Services can activate a just-replaced app after the initial layout burst.
+        probes.set(0);
+        let late = probes.clone();
+        screen.update_in(cx, |screen, window, cx| {
+            screen.wait_for_touch(window, cx, move |_| {
+                late.set(late.get() + 1);
+                late.get() == 10
+            });
+        });
+        for _ in 0..40 { advance(cx); }
+        assert_eq!(probes.get(), 10, "a late key window must not need a click");
+
         probes.set(0);
         schedule(cx);
         cx.run_until_parked();
