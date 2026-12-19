@@ -1,6 +1,5 @@
 // Keep the drawer and save prompt visually identical, including vaults without custom metadata.
 globalThis.LocalVaultVaults = (() => {
-  const SVG_NS = "http://www.w3.org/2000/svg";
   const SVG_PATHS = {
     vault: [
       ["rect", { x: "3", y: "4", width: "18", height: "16", rx: "3" }],
@@ -34,25 +33,6 @@ globalThis.LocalVaultVaults = (() => {
       ["path", { d: "M6 10v9.5h12V10" }],
     ],
   };
-  function svgIcon(name, size = 16) {
-    const svg = document.createElementNS(SVG_NS, "svg");
-    svg.setAttribute("width", String(size));
-    svg.setAttribute("height", String(size));
-    svg.setAttribute("viewBox", "0 0 24 24");
-    svg.setAttribute("fill", "none");
-    svg.setAttribute("stroke", "currentColor");
-    svg.setAttribute("stroke-width", "1.9");
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
-    svg.setAttribute("aria-hidden", "true");
-    for (const [tag, attrs] of SVG_PATHS[name] || []) {
-      const child = document.createElementNS(SVG_NS, tag);
-      for (const [k, v] of Object.entries(attrs)) child.setAttribute(k, v);
-      svg.append(child);
-    }
-    return svg;
-  }
-
   const ACCOUNT_PALETTE = {
     blue: "#2563eb",
     indigo: "#4f46e5",
@@ -67,36 +47,47 @@ globalThis.LocalVaultVaults = (() => {
     slate: "#475569",
   };
 
-  const VAULT_SWATCHES = ["#64748b", "#c26d1f", "#3b82f6", "#0d9488", "#b45309", "#db2777", "#6366f1", "#16a34a"];
-  const VAULT_ICONS = ["users", "shield", "globe", "briefcase", "home", "vault"];
-
   function colorForAccount(colorName) {
     if (/^#[0-9a-f]{6}$/i.test(colorName)) return colorName;
     return ACCOUNT_PALETTE[String(colorName || "").toLowerCase()] || "#2563eb";
   }
 
-  function hashVaultKey(vault) {
-    const key = String(vault?.id || vault?.name || "");
-    let hash = 0;
-    for (let i = 0; i < key.length; i += 1) {
-      hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
-    }
-    return hash;
-  }
-
-  function colorForVault(vault) {
-    if (!vault) return "#64748b";
-    if (/^#[0-9a-f]{6}$/i.test(vault.color)) return vault.color;
-    if (vault.kind === "personal") return "#9ca3af";
-    return VAULT_SWATCHES[hashVaultKey(vault) % VAULT_SWATCHES.length];
-  }
-
   function iconForVault(vault) {
-    if (!vault) return "vault";
-    if (Object.hasOwn(SVG_PATHS, vault.icon)) return vault.icon;
-    if (vault.kind === "personal") return "user";
-    return VAULT_ICONS[hashVaultKey(vault) % VAULT_ICONS.length];
+    const { names, defaults } = LocalVaultArt;
+    const slug = typeof vault?.icon === "string" && vault.icon.startsWith("fluent:") && vault.icon.slice(7);
+    if (names.has(slug)) return slug;
+    if (vault?.kind === "personal") return "shield";
+    // Older desktop bridges send only the vault id. Match the desktop's FNV-1a fallback.
+    const key = String(vault?.id || "");
+    let hash = 2166136261;
+    for (let i = 0; i < key.length; i++) hash = Math.imul(hash ^ key.charCodeAt(i), 16777619);
+    return defaults[(hash >>> 0) % defaults.length];
   }
 
-  return { colorForAccount, colorForVault, iconForVault, svgIcon, paths: SVG_PATHS };
+  function vaultImage(vault, size = 20) {
+    const image = document.createElement("img");
+    image.alt = "";
+    image.width = image.height = size;
+    image.style.flex = "none";
+    image.src = chrome.runtime.getURL("icons/vaults/" + iconForVault(vault) + ".webp");
+    return image;
+  }
+
+  function withVaultImage(select, vaults) {
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;align-items:center;gap:8px";
+    select.style.minWidth = "0";
+    const badge = document.createElement("span");
+    badge.style.display = "flex";
+    row.append(badge, select);
+    const refresh = () => {
+      const current = vaults[select.selectedIndex];
+      badge.replaceChildren(...(current ? [vaultImage(current)] : []));
+    };
+    refresh();
+    select.addEventListener("change", refresh);
+    return row;
+  }
+
+  return { colorForAccount, vaultImage, withVaultImage, paths: SVG_PATHS };
 })();

@@ -164,7 +164,7 @@
         labelText = labelledBy
           .split(/\s+/)
           .map((id) => {
-            const node = el.getRootNode().getElementById(id);
+            const node = el.getRootNode().getElementById?.(id);
             return node ? labelCaption(node) : "";
           })
           .join(" ")

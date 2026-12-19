@@ -1,3 +1,5 @@
+importScripts("detect.js");
+
 const HOST = "com.localvault.host";
 const ACCENT_BLUE = "#1A6DFF";
 const LOCK_SYNC_ALARM = "lv-lock-sync";
@@ -52,7 +54,7 @@ function setActionLockIcon(state) {
   if (changed) {
     lastActionLockState = normalized;
     chrome.action
-      .setIcon({ path: normalized === "unlocked" ? ICON_UNLOCKED : ICON_LOCKED })
+      .setIcon({ path: normalized === "locked" || normalized === "browser_locked" ? ICON_LOCKED : ICON_UNLOCKED })
       .catch(() => {});
     const title =
       normalized === "unlocked"
@@ -67,10 +69,10 @@ function setActionLockIcon(state) {
   if (normalized !== "unlocked") {
     // A locked page can report its state once per field and frame.
     if (changed) clearAllTabBadges();
-    if (typeof tabPendingSaves !== "undefined") tabPendingSaves.clear();
+    queuePending(() => chrome.storage.session.remove("pendingSave"));
     if (typeof tabDraftUsernames !== "undefined") tabDraftUsernames.clear();
     if (typeof loginFlows !== "undefined") loginFlows.clear();
-    chrome.storage?.session?.remove?.(["lv_popup_snapshot", "pendingSave"])?.catch?.(() => {});
+    chrome.storage?.session?.remove?.(["lv_popup_snapshot"])?.catch?.(() => {});
   }
 }
 
@@ -366,15 +368,13 @@ const MAX_RECENT_DOMAINS = 200;
 const loginFlows = new Map();
 /** @type {Map<number, { username: string, host: string, expiresAt: number }>} */
 const tabDraftUsernames = new Map();
-/** @type {Map<number, { title: string, username: string, password: string, url: string, host: string, createdAt: number, expiresAt: number }>} */
-const tabPendingSaves = new Map();
 /** @type {Map<number, { itemId: string, host: string, at: number }>} */
 const tabRecentItems = new Map();
 
 chrome.tabs.onRemoved?.addListener((tabId) => {
   loginFlows.delete(tabId);
   tabDraftUsernames.delete(tabId);
-  tabPendingSaves.delete(tabId);
+  queuePending(() => forgetPending(tabId));
   tabRecentItems.delete(tabId);
 });
 
@@ -409,15 +409,6 @@ async function recordItemUsage(itemId, url, tabId) {
   } catch {
     // Non-fatal: recency tracking is best-effort
   }
-}
-
-// Older desktop hosts match by domain across all item types. Keep technical
-// records in the vault and the explicit search, never in login suggestions.
-function isLoginSuggestion(item) {
-  if (item?.kind !== "login") return false;
-  if (String(item.username || "").trim()) return true;
-  // Some imports stored API credentials as logins without an account name.
-  return !/\b(?:api|oauth2?|ssh|client[ _-]?secret|access[ _-]?token|private[ _-]?key)\b/i.test(item.title || "");
 }
 
 async function annotateAndSortMatches(matches, url, tabId) {
@@ -474,6 +465,8 @@ async function annotateAndSortMatches(matches, url, tabId) {
 }
 
 function baseHost(urlStr) {
+  const project = LocalVaultDetect.localProject(urlStr);
+  if (project) return project;
   try {
     const h = new URL(urlStr).hostname.toLowerCase().replace(/^www\./, "");
     const parts = h.split(".");
@@ -517,7 +510,7 @@ async function getPrefs() {
 
 let nativePort = null;
 let nextNativeReqId = 1;
-/** @type {Array<{ id: number, command: any, resolve: (val: any) => void, timeoutMs: number, timer: any }>} */
+/** @type {Array<{ id: number, command: any, followers: Array<(val: any) => void>, resolve: (val: any) => void, timeoutMs: number, timer: any }>} */
 const nativeQueue = [];
 let nativeInFlight = null;
 
@@ -654,7 +647,7 @@ function armNativeAnswerTimer(entry) {
 const SCOPE_KEY = "lv_suggestion_scope";
 const scopedCommands = new Set([
   "matches", "list_items", "search", "autofill_profiles", "autofill_fill", "reveal", "totp",
-  "passkey_list", "passkey_assert",
+  "passkey_list", "passkey_sign", "passkey_register", "passkey_vaults",
 ]);
 let scopeGeneration = 0;
 chrome.storage.onChanged?.addListener((changes, area) => {
@@ -670,9 +663,10 @@ chrome.storage.onChanged?.addListener((changes, area) => {
   }).catch(() => {});
 });
 
-async function sendNative(command) {
+async function sendNative(command, backgroundMatch = false) {
   if (!scopedCommands.has(command.cmd)) return queueNative(command);
   const generation = scopeGeneration;
+  const lock = lockGeneration;
   const empty = { ok: false, matches: [], items: [], identities: [], cards: [], error: "Coffre indisponible." };
   try {
     const stored = await chrome.storage.local.get([SCOPE_KEY, "lv_prefs"]);
@@ -688,10 +682,23 @@ async function sendNative(command) {
           (enabled.length && !enabled.includes(vaultId))) return empty;
       ids = [vaultId];
     }
-    if (generation !== scopeGeneration) return empty;
-    const answer = await queueNative({ ...command, vault_ids: ids, scope_account_id: selection?.accountId });
-    if (generation !== scopeGeneration) return empty;
+    const passkey = command.cmd.startsWith("passkey_");
+    if (passkey && selection && command.account_id && command.account_id !== selection.accountId) return empty;
+    if (command.cmd === "passkey_register" && ids.length && !ids.includes(command.vault_id)) return empty;
+    const stale = () => generation !== scopeGeneration || ((passkey || command.cmd === "matches") && lock !== lockGeneration);
+    if (stale()) return empty;
+    const cmd = command.cmd === "passkey_vaults" ? "vaults" : command.cmd;
+    const answer = await queueNative({ ...command, cmd, vault_ids: ids, scope_account_id: selection?.accountId }, backgroundMatch);
+    if (stale()) return empty;
+    if (command.cmd === "matches" && Array.isArray(answer?.matches)) {
+      const project = LocalVaultDetect.localProject(command.url);
+      if (project) answer.matches = answer.matches.filter(item => LocalVaultDetect.matchesProject(item, project));
+    }
     if (ids.length && answer) {
+      if (command.cmd === "passkey_vaults" && Array.isArray(answer.vaults)) {
+        answer.vaults = answer.vaults.filter(vault => ids.includes(vault.id) &&
+          (!selection || vault.account_id === selection.accountId));
+      }
       for (const key of ["matches", "items", "identities", "cards", "passkeys"]) {
         if (Array.isArray(answer[key])) {
           answer[key] = answer[key].filter((item) => ids.includes(item?.vault_id) &&
@@ -731,7 +738,44 @@ function requestTouch(command) {
   });
 }
 
-function queueNative(command) {
+function queueNative(command, backgroundMatch = false) {
+  // Only live, identical lookups may join across a pending read-only status.
+  // Never cross writes or locks, cache replies or share per-tab ranking mutations.
+  let matchKey;
+  let index = nativeQueue.length;
+  if (command.cmd === "matches") {
+    const fields = Object.keys(command).filter(key => key !== "id" && command[key] !== undefined).sort();
+    matchKey = JSON.stringify([scopeGeneration, lockGeneration, fields.map(key => [key, command[key]])]);
+    let first = index;
+    while (first && nativeQueue[first - 1].command.cmd === "matches") first--;
+    if (!backgroundMatch) {
+      while (index > first && nativeQueue[index - 1].backgroundMatch) index--;
+    }
+    const waiting = nativeQueue.find((entry, pos) => pos >= first && entry.matchKey === matchKey);
+    const canJoin = nativeInFlight?.matchKey === matchKey && nativeQueue.slice(0, first).every(({ command }) =>
+      command.cmd === "status" && !command.account_id && !command.scope_account_id);
+    const shared = waiting || (canJoin ? nativeInFlight : null);
+    if (shared) {
+      if (waiting?.backgroundMatch && !backgroundMatch) {
+        waiting.backgroundMatch = false;
+        nativeQueue.splice(nativeQueue.indexOf(waiting), 1);
+        nativeQueue.splice(index, 0, waiting);
+      }
+      return new Promise(resolve => shared.followers.push(answer => resolve(structuredClone(answer))));
+    }
+  }
+  // Many tabs can ask for the same status on startup. Only join requests which
+  // have not yet been sent, so a later check never reuses a stale lock state.
+  if (command.cmd === "status" && !command.account_id && !command.scope_account_id) {
+    for (let index = nativeQueue.length - 1; index >= 0; index--) {
+      const waiting = nativeQueue[index];
+      if (waiting.command.cmd === "matches") continue;
+      if (waiting.command.cmd === "status" && !waiting.command.account_id && !waiting.command.scope_account_id) {
+        return new Promise(resolve => waiting.followers.push(resolve));
+      }
+      break;
+    }
+  }
   const id = nextNativeReqId++;
   const payload = { ...command, id };
   if (command.cmd === "unlock_touch_id") return requestTouch(payload);
@@ -739,7 +783,13 @@ function queueNative(command) {
     const entry = {
       id,
       command: payload,
-      resolve,
+      matchKey,
+      backgroundMatch: Boolean(matchKey && backgroundMatch),
+      followers: [],
+      resolve(answer) {
+        resolve(answer);
+        for (const notify of entry.followers) notify(answer);
+      },
       timeoutMs: 7_000,
       timer: null,
     };
@@ -747,11 +797,14 @@ function queueNative(command) {
       const idx = nativeQueue.indexOf(entry);
       if (idx < 0) return;
       nativeQueue.splice(idx, 1);
-      resolve(nativeTimeoutAnswer());
+      entry.resolve(nativeTimeoutAnswer());
     }, NATIVE_QUEUE_WAIT_MS);
-    // The popup's status goes first: many pages asking at once never make it look offline.
-    if (command?.cmd === "status") nativeQueue.unshift(entry);
-    else nativeQueue.push(entry);
+    // A user waiting for a card should not wait for badge searches in other tabs.
+    // Keep the relative order of writes, locks and all other privileged requests.
+    if (["status", "autofill_profiles", "reveal", "autofill_fill", "totp"].includes(command.cmd)) {
+      while (index && nativeQueue[index - 1].command.cmd === "matches") index--;
+    }
+    nativeQueue.splice(index, 0, entry);
     pumpNativeQueue();
   });
 }
@@ -1025,8 +1078,123 @@ async function cacheTabFaviconLocally(tabId, url) {
   }
 }
 
+// Return matching summaries only. Passwords and codes stay with the native
+// domain-checked fill, including when a legacy host returns extra fields.
+async function searchQuickLogins(query, current) {
+  const terms = String(query || "").trim().toLowerCase().split(/\s+/);
+  if (!terms[0]) return {ok: true, items: []};
+  const catalog = await sendNative({cmd: "list_items", id: Date.now()});
+  if (!current() || !Array.isArray(catalog?.items) || catalog.ok === false ||
+      catalog.locked || catalog.offline) return {ok: false};
+  const items = [];
+  for (const row of catalog.items) {
+    if (!LocalVaultDetect.isLoginSuggestion(row) || !row.username?.trim() || row.autofill_only ||
+        row.archived || row.deleted || !row.id) continue;
+    const hosts = [];
+    for (const url of row.urls || []) {
+      try {
+        const site = new URL(url.includes("://") ? url : "https://" + url);
+        if (/^https?:$/.test(site.protocol)) hosts.push(site.host);
+      } catch { /* Ignore malformed imported URLs. */ }
+    }
+    const text = [row.title, row.username, ...hosts].join(" ").toLowerCase();
+    if (terms.every(term => text.includes(term))) {
+      items.push({id: row.id, username: row.username.trim(), title: row.title, host: hosts[0] || ""});
+    }
+  }
+  return {ok: true, items};
+}
+
+// Only send addresses to the field menu. Item titles, URLs, cards and secrets
+// must stay out of this cross-site picker, including when a legacy host replies.
+async function savedEmailAddresses(current) {
+  const [profiles, catalog] = await Promise.all([
+    sendNative({cmd: "autofill_profiles", id: Date.now()}),
+    sendNative({cmd: "list_items", id: Date.now() + 1}),
+  ]);
+  if (!current() || !Array.isArray(profiles?.identities) || !Array.isArray(catalog?.items) ||
+      [profiles, catalog].some(reply => reply.ok === false || reply.locked || reply.offline)) {
+    return {ok: false};
+  }
+  const unique = new Map();
+  function add(row, value) {
+    if (row.archived || row.deleted || row.autofill_only || typeof value !== "string") return;
+    const address = value.trim();
+    const key = address.toLowerCase();
+    if (address.length <= 254 && /^[^\s@<>·]+@[^\s@<>·]+\.[^\s@<>·]+$/u.test(address) && !unique.has(key)) {
+      unique.set(key, address);
+    }
+  }
+  for (const profile of profiles.identities) {
+    if (profile.kind !== "identity") continue;
+    // Desktop renders the contact as either "Name · address" or "address".
+    add(profile, profile.subtitle?.split(" · ").at(-1));
+  }
+  for (const item of catalog.items) {
+    if (item.kind === "identity" || LocalVaultDetect.isLoginSuggestion(item)) add(item, item.username);
+  }
+  return {ok: true, addresses: [...unique.values()]};
+}
+
+async function projectAllowsLogin(tabUrl, itemId, current) {
+  if (!itemId || !current()) return false;
+  const site = await sendNative({cmd: "matches", url: tabUrl, id: Date.now()});
+  return current() && site?.ok !== false && !site?.locked &&
+    site?.matches?.some(item => item.id === itemId && LocalVaultDetect.isLoginSuggestion(item));
+}
+
+// Keep the comparison aligned with the desktop's effective_login_password for
+// imported logins. A populated primary password always supersedes older fields.
+function savedLoginPassword(item) {
+  if (item.password) return item.password;
+  const fields = Array.isArray(item.custom_fields) ? item.custom_fields.filter(field =>
+    field?.kind === "password" && typeof field.value === "string" && field.value &&
+    !/cl[ée] api|api key|jeton|token/i.test(field.name)) : [];
+  const web = fields.find(field => /^formulaire web$/i.test(field.section));
+  const named = fields.find(field => /^pass$|password|mot de passe/i.test(field.name) &&
+    !/cvv|cvc|pin|secours|recovery|backup|wi-fi|wifi/i.test(field.name));
+  return web?.value || named?.value || "";
+}
+
+// Only return a comparison outcome to the tab, never other saved secrets.
+// A failed read is not evidence that the submitted password has changed.
+async function compareSavedLogin(matches, username, password, current) {
+  let complete = true;
+  let reads = 0;
+  for (const match of matches) {
+    if (!current()) return {complete:false};
+    if (match.autofill_only || match.has_password === false) continue;
+    const savedUsername = String(match.username || "").trim().toLowerCase();
+    if (username && username !== savedUsername) continue;
+    // Bound the number of reads even on sites with many matching logins.
+    if (++reads > 12) return {complete:false};
+    const item = await sendNative({cmd:"reveal", item_id:match.id});
+    if (!current() || item?.locked || item?.browser_locked) return {complete:false};
+    if (!item || item.ok === false || item.kind !== "login" || item.autofill_only ||
+        item.item_id !== match.id || item.vault_id !== match.vault_id ||
+        (match.account_id && item.account_id !== match.account_id) ||
+        String(item.username || "").trim().toLowerCase() !== savedUsername) {
+      complete = false;
+      continue;
+    }
+    const savedPassword = savedLoginPassword(item);
+    if (savedPassword === password) return {complete:true, matchedId:match.id};
+    if (!savedPassword && match.has_password) complete = false;
+  }
+  return {complete};
+}
+
+// The initial access decision must still apply after every asynchronous step.
+function watchMatchAccess() {
+  const lock = lockGeneration;
+  const scope = scopeGeneration;
+  return () => lock === lockGeneration && scope === scopeGeneration;
+}
+
 async function updateBadgeForTab(tabId, url) {
+  const current = watchMatchAccess();
   const browserLocked = await evaluateBrowserAutoLock();
+  if (!current()) return;
   if (browserLocked) {
     setActionLockIcon("browser_locked");
     return;
@@ -1037,6 +1205,7 @@ async function updateBadgeForTab(tabId, url) {
     return;
   }
   const prefs = await getPrefs();
+  if (!current()) return;
   if (!prefs.desktopIntegration) {
     setActionLockIcon("offline");
     return;
@@ -1056,7 +1225,8 @@ async function updateBadgeForTab(tabId, url) {
     cmd: "matches",
     url,
     vault_ids: prefs.enabledVaultIds,
-  });
+  }, true);
+  if (!current()) return;
   if (!response || response.offline || response.hostMissing) {
     setActionLockIcon("offline");
     return;
@@ -1065,8 +1235,10 @@ async function updateBadgeForTab(tabId, url) {
     setActionLockIcon("locked");
     return;
   }
-  setActionLockIcon("unlocked");
-  cacheTabFaviconLocally(tabId, url).catch(() => {});
+  if (response.ok !== false) {
+    setActionLockIcon("unlocked");
+    cacheTabFaviconLocally(tabId, url).catch(() => {});
+  }
   if (response && response.browser_show_badge === false) {
     clearAllTabBadges();
     return;
@@ -1080,7 +1252,7 @@ async function updateBadgeForTab(tabId, url) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
   }
-  const count = response.matches.filter(isLoginSuggestion).length;
+  const count = response.matches.filter(LocalVaultDetect.isLoginSuggestion).length;
   if (!count) {
     chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
     return;
@@ -1104,7 +1276,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId, windowId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-  if (changeInfo.status === "complete" && tab.url && !isExtensionPopupTab(tab)) {
+  if (tab.active && changeInfo.status === "complete" && tab.url && !isExtensionPopupTab(tab)) {
     updateBadgeForTab(tabId, tab.url).catch(() => {});
   }
 });
@@ -1136,50 +1308,271 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 let pendingQueue = Promise.resolve();
-async function pendingForTab(message, sender) {
-  const tabId = sender.tab?.id;
-  if (!tabId) return {pending:null};
-  if (message.cmd === "clear-pending-save") {
-    tabPendingSaves.delete(tabId);
-    tabDraftUsernames.delete(tabId);
-    const {pendingSave} = await chrome.storage.session.get("pendingSave");
-    if (pendingSave?.tabId === tabId) await chrome.storage.session.remove("pendingSave");
+function queuePending(operation) {
+  const request = pendingQueue.then(operation);
+  pendingQueue = request.catch(() => {});
+  return request;
+}
+
+// A submission survives a document replacement and a worker restart, never a tab close or lock.
+// Session storage is extension-only. Never relax the origin check to a whole registrable domain.
+async function pendingByTab() {
+  const {pendingSave} = await chrome.storage.session.get("pendingSave");
+  if (pendingSave?.tabId) return {[pendingSave.tabId]:pendingSave};
+  return pendingSave || {};
+}
+
+async function storePending(entries) {
+  if (Object.keys(entries).length) await chrome.storage.session.set({pendingSave:entries});
+  else await chrome.storage.session.remove("pendingSave");
+}
+
+async function forgetPending(tabId, pendingId) {
+  const entries = await pendingByTab();
+  if (!entries[tabId] || (pendingId && entries[tabId].pendingId !== pendingId)) return;
+  delete entries[tabId];
+  tabDraftUsernames.delete(tabId);
+  await storePending(entries);
+}
+
+function googlePasswordContinuation(source, destination) {
+  return source === "https://accounts.google.com" &&
+    ((destination.origin === "https://myaccount.google.com" &&
+      /^\/(?:u\/\d+\/)?(?:security-checkup|security)(?:\/|$)/.test(destination.pathname)) ||
+     (destination.origin === "https://mail.google.com" && destination.pathname.startsWith("/mail/")));
+}
+
+async function pendingForTab(message, sender, resolveInWorker = false) {
+  const popup = !sender.tab && sender.url === chrome.runtime.getURL("popup.html");
+  if (popup && message.cmd === "clear-pending-save" && message.pendingId) {
+    await forgetPending(message.tabId, message.pendingId);
     return {ok:true};
   }
+  const tabId = sender.tab?.id;
+  if (!tabId || sender.frameId !== 0 || !sender.origin || sender.origin === "null") return {pending:null};
+  const page = new URL(sender.url);
+  if (!/^https?:$/.test(page.protocol) || page.origin !== sender.origin) return {pending:null};
   if (await evaluateBrowserAutoLock()) return {locked:true, pending:null};
-  const origin = new URL(sender.tab.url).origin;
+  const entries = await pendingByTab();
+  const pending = entries[tabId];
   if (message.cmd === "save-candidate") {
-    const url = message.url || sender.tab.url;
-    if (new URL(url).origin !== origin) return {ok:false};
-    const host = baseHost(url);
+    const url = new URL(message.url || page.href);
+    if (url.origin !== page.origin || !message.password) return {ok:false};
+    const host = baseHost(url.href);
     const draft = tabDraftUsernames.get(tabId);
     const username = String(message.username || "").trim() ||
       (draft?.expiresAt > Date.now() && draft.host === host ? draft.username : "");
     const now = Date.now();
     const candidate = {
-      tabId, host, url, username, title:String(message.title || "").trim(),
-      password:String(message.password || ""), submitted:!!message.submitted,
-      vaultId:message.vaultId || "", createdAt:now, expiresAt:now + PENDING_SAVE_TTL_MS,
+      tabId, host, url:url.origin, username, title:String(message.title || "").trim(),
+      password:String(message.password), submitted:!!message.submitted,
+      pendingId:message.pendingId || crypto.randomUUID(),
+      vaultId:message.vaultId || "", createdAt:now,
+      // Only a confirmed submission in the Google account flow waits for an explicit decision.
+      expiresAt:message.submitted && !message.inferred && url.origin === "https://accounts.google.com"
+        ? null : now + PENDING_SAVE_TTL_MS,
     };
-    if (candidate.password) {
-      tabPendingSaves.set(tabId, candidate);
-      await chrome.storage.session.set({pendingSave:candidate});
-    }
+    entries[tabId] = candidate;
+    await storePending(entries);
     return {ok:true, candidate};
   }
-  const pending = tabPendingSaves.get(tabId) || (await chrome.storage.session.get("pendingSave")).pendingSave;
-  if (!pending || pending.tabId !== tabId || !(pending.expiresAt > Date.now()) ||
-      new URL(pending.url).origin !== origin) return {pending:null};
-  if (message.cmd === "choose-save-vault") {
-    pending.vaultId = message.vaultId;
-    tabPendingSaves.set(tabId, pending);
-    await chrome.storage.session.set({pendingSave:pending});
+  if (!pending || pending.tabId !== tabId || (message.pendingId && message.pendingId !== pending.pendingId)) {
+    return {pending:null};
+  }
+  if (pending.expiresAt !== null && !(pending.expiresAt > Date.now())) {
+    await forgetPending(tabId, pending.pendingId);
+    return {pending:null};
+  }
+  const origin = new URL(pending.url).origin;
+  const redirected = origin !== page.origin;
+  if (redirected && (!pending.submitted || !googlePasswordContinuation(origin, page))) return {pending:null};
+  if (message.cmd === "clear-pending-save") {
+    if (message.pendingId || !pending.pendingId) await forgetPending(tabId, message.pendingId);
     return {ok:true};
+  }
+  if (page.origin !== new URL(sender.tab.url).origin) return {pending:null};
+  if (message.cmd === "choose-save-vault") {
+    if (pending.pendingId !== message.pendingId) return {ok:false};
+    pending.vaultId = message.vaultId;
+    await storePending(entries);
+    return {ok:true};
+  }
+  if (redirected && !resolveInWorker) {
+    if (!message.forPrompt) return {pending:null};
+    const {pendingId, title, submitted, username, vaultId, expiresAt} = pending;
+    return {pending:{pendingId, title, submitted, username, vaultId, expiresAt, url:origin, redirected:true}};
   }
   return {pending};
 }
 
+// Card values never travel in a tab-wide message. Discover the visible fields first,
+// then address the exact document that reported each one, even across navigations.
+const paymentProbes = new Map();
+const paymentProviders = new Set([
+  "https://js.stripe.com", "https://checkout.stripe.com", "https://hooks.stripe.com",
+  "https://assets.braintreegateway.com", "https://checkoutshopper-live.adyen.com",
+  "https://checkoutshopper-test.adyen.com",
+]);
+
+function paymentOrigin(url) {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" ? parsed.origin : "";
+  } catch { return ""; }
+}
+
+function registerPaymentFrame(message, sender) {
+  const probe = paymentProbes.get(message.requestId);
+  if (!probe || !sender.documentId || sender.tab?.id !== probe.tabId ||
+      sender.tab.url !== probe.url || !Array.isArray(message.kinds)) return;
+  const same = sender.origin === probe.origin;
+  if (sender.frameId === 0 && same) probe.origins = new Set(message.origins);
+  if (sender.frameId !== 0 && !probe.allowFrames) return;
+  if (!same && !paymentProviders.has(sender.origin)) return;
+  const kinds = message.kinds.filter(kind => LocalVaultDetect.isPaymentFieldKind(kind));
+  const billing = same && !!message.billing;
+  if (kinds.length || billing) probe.frames.set(sender.documentId, { kinds, billing, origin: sender.origin, embedded: sender.frameId !== 0 });
+}
+
+// The editors store editable labels in the language used at creation time.
+const billingLabels = new Map();
+for (const [key, labels] of Object.entries({
+  "address": ["Street address","Adresse","Dirección","Indirizzo","Straße und Hausnummer","Endereço","address","address line 1","address1","street","rue","adresse de facturation","adresse postale","adresse 1"],
+  "address line 2": ["Address line 2","Complément d’adresse","Complemento de dirección","Indirizzo aggiuntivo","Adresszusatz","Complemento de endereço","address2","adresse 2","complément","complément d'adresse"],
+  "postal code": ["Postal code","Code postal","Código postal","Codice postale","Postleitzahl","zip","postcode","cp"],
+  "city": ["City","Ville","Ciudad","Città","Stadt","Cidade","commune","town"],
+  "state": ["State or province","Région ou province","Estado o provincia","Regione o provincia","Bundesland oder Provinz","Estado ou província","region","région","state","province"],
+  "country": ["Country","Pays","País","Paese","Land"],
+})) {
+  for (const label of labels) billingLabels.set(normalizeBillingLabel(label), key);
+}
+
+function normalizeBillingLabel(value) {
+  return String(value).normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase().replace(/^billing /, "");
+}
+
+function billingData(item) {
+  const fields = [];
+  for (const field of item.custom_fields || []) {
+    if (field.kind !== "text" || !field.value?.trim() || /shipping|livraison|delivery|versand|liefer|env[ií]o|spedizione|entrega/i.test(field.section)) continue;
+    const name = billingLabels.get(normalizeBillingLabel(field.name));
+    if (name) fields.push({ name, value: field.value, kind: "text" });
+  }
+  const identity = LocalVaultDetect.parseIdentityRecord({ custom_fields: fields });
+  const result = {};
+  for (const key of ["street-address", "address-line2", "postal-code", "city", "state", "country"]) {
+    if (identity[key]) result[key] = identity[key];
+  }
+  return result;
+}
+
+async function paymentBilling(item, card, active) {
+  const data = billingData(item);
+  const hasAddress = Object.keys(data).length > 0;
+  if (card.holder) {
+    const names = LocalVaultDetect.parseIdentityRecord({
+      custom_fields: [{ name: "Full name", value: card.holder, kind: "text" }],
+    });
+    for (const key of ["full-name", "given-name", "family-name"]) {
+      if (names[key]) data[key] = names[key];
+    }
+  }
+  // Never combine a partial card address with another address from the holder's identity.
+  if (hasAddress || !card.holder || !item.vault_id) return data;
+  const normalize = value => String(value || "").normalize("NFC").trim().toLowerCase().replace(/\s+/g, " ");
+  const holder = normalize(card.holder);
+  const profiles = await sendNative({ cmd: "autofill_profiles" });
+  const matches = (profiles?.identities || []).filter(candidate => candidate.vault_id === item.vault_id &&
+    [candidate.title, candidate.subtitle?.split(" · ")[0]].some(label => normalize(label) === holder));
+  if (matches.length !== 1 || !active()) return data;
+  const identity = await sendNative({ cmd: "reveal", item_id: matches[0].id });
+  if (identity?.kind !== "identity" || identity.ok === false || identity.vault_id !== item.vault_id ||
+      normalize(LocalVaultDetect.parseIdentityRecord({ custom_fields: (identity.custom_fields || []).filter(f => f.kind === "text") })["full-name"]) !== holder) return data;
+  return { ...billingData(identity), ...data };
+}
+
+function cardParts(card, kinds) {
+  const result = {};
+  if (kinds.includes("cc-number")) Object.assign(result, { digits: card.digits, formattedNumber: card.formattedNumber });
+  if (kinds.includes("cc-name")) result.holder = card.holder;
+  if (kinds.includes("cc-csc")) result.cvv = card.cvv;
+  if (kinds.includes("cc-exp") || kinds.includes("cc-exp-month")) result.expMonth = card.expMonth;
+  if (kinds.includes("cc-exp") || kinds.includes("cc-exp-year")) {
+    result.expYear4 = card.expYear4;
+    result.expYear2 = card.expYear2;
+  }
+  return result;
+}
+
+async function fillPayment(tab, itemId) {
+  const generation = scopeGeneration;
+  const lock = lockGeneration;
+  const prefs = await getPrefs();
+  const origin = paymentOrigin(tab.url);
+  const fail = { ok: false, error: "Aucun champ compatible détecté sur cette page." };
+  if (!origin || !prefs.desktopIntegration || prefs.excludedDomains.includes(new URL(tab.url).hostname.replace(/^www\./, ""))) return fail;
+  const requestId = crypto.randomUUID();
+  const frames = new Map();
+  // The frame bindings expire five seconds after probing. Never release a late
+  // response into a new form, or start a second lookup after a lock or timeout.
+  const deadline = Date.now() + 4800;
+  const active = () => generation === scopeGeneration && lock === lockGeneration && Date.now() < deadline;
+  const probe = { tabId: tab.id, url: tab.url, origin, allowFrames: prefs.allowPaymentIframes, frames };
+  paymentProbes.set(requestId, probe);
+  try {
+    chrome.tabs.sendMessage(tab.id, { cmd: "probe-payment", requestId }).catch(() => {});
+    await new Promise(resolve => setTimeout(resolve, 180));
+  } finally {
+    paymentProbes.delete(requestId);
+  }
+  if (!probe.origins) return fail;
+  const targets = [...frames.entries()].filter(([, frame]) => !frame.embedded || probe.origins.has(frame.origin));
+  const cardFrames = targets.filter(([, frame]) => frame.kinds.some(kind => kind !== "cc-name"));
+  const kinds = targets.flatMap(([, frame]) => frame.kinds);
+  // Two matching inputs in separate hosted frames can mean two unrelated checkout forms.
+  if (!cardFrames.length || new Set(cardFrames.map(([, frame]) => frame.origin)).size > 1 ||
+      new Set(kinds).size !== kinds.length ||
+      (kinds.includes("cc-exp") && (kinds.includes("cc-exp-month") || kinds.includes("cc-exp-year")))) return fail;
+  if (!active()) return fail;
+  const item = await sendNative({ id: Date.now(), cmd: "reveal", item_id: itemId });
+  if (!active()) return nativeTimeoutAnswer();
+  if (item?.kind !== "card" || item.ok === false) return {
+    ok: false, offline: !!(item?.offline || item?.hostMissing), locked: !!item?.locked,
+    error: item?.error || "Carte indisponible.",
+  };
+  const card = LocalVaultDetect.parseCardRecord(item);
+  // A protected custom field must not become a name or an identity lookup key.
+  card.holder = LocalVaultDetect.parseCardRecord({
+    custom_fields: (item.custom_fields || []).filter(field => field.kind === "text"),
+  }).holder;
+  const billing = targets.some(([, frame]) => frame.billing) ? await paymentBilling(item, card, active).catch(() => ({})) : {};
+  if ((await chrome.tabs.get(tab.id)).url !== tab.url || await evaluateBrowserAutoLock() ||
+      !active()) return fail;
+  const responses = await Promise.all(targets.map(([documentId, frame]) =>
+    chrome.tabs.sendMessage(tab.id, {
+      cmd: "apply-card-frame", requestId, card: cardParts(card, frame.kinds),
+      billing: frame.billing ? billing : {},
+    }, { documentId }).catch(() => null)));
+  return targets.every(([, frame], index) => !frame.kinds.length || responses[index]?.cardFilled)
+    ? { ok: true } : fail;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.cmd === "payment-frame") {
+    registerPaymentFrame(message, sender);
+    sendResponse({ ok: true });
+    return false;
+  }
+  if (message.cmd === "payment-menu" && sender.frameId > 0 && sender.tab?.id) {
+    const origin = paymentOrigin(sender.tab.url);
+    if (!origin || (sender.origin !== origin && !paymentProviders.has(sender.origin))) return false;
+    chrome.tabs.sendMessage(sender.tab.id, { ...message, source: sender.documentId }, { frameId: 0 }).catch(() => {});
+    return false;
+  }
+  if (message.cmd === "payment-menu-state" && sender.frameId === 0 && sender.tab?.id && message.source) {
+    chrome.tabs.sendMessage(sender.tab.id, message, { documentId: message.source }).catch(() => {});
+    return false;
+  }
   if (message.cmd === "get-prefs") {
     getPrefs().then(sendResponse);
     return true;
@@ -1270,7 +1663,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!tab?.active || sender.frameId !== 0 || !chrome.action.openPopup) return false;
       const window = await chrome.windows.get(tab.windowId);
       const [current] = await chrome.tabs.query({active:true, windowId:tab.windowId});
-      if (!window.focused || current?.id !== tab.id || await evaluateBrowserAutoLock()) return false;
+      if (!window.focused || current?.id !== tab.id || current.url !== sender.url ||
+          (current.pendingUrl && current.pendingUrl !== sender.url) || await evaluateBrowserAutoLock()) return false;
       // Do not focus another window or create a detached popup.
       await chrome.action.openPopup({windowId:tab.windowId});
       return true;
@@ -1280,7 +1674,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (["save-candidate", "get-pending-save", "clear-pending-save", "choose-save-vault"].includes(message.cmd)) {
     // Preserve click -> submit -> pagehide order even if the lock check is asynchronous.
-    pendingQueue = pendingQueue.then(() => pendingForTab(message, sender)).then(
+    queuePending(() => pendingForTab(message, sender)).then(
       sendResponse, () => sendResponse({ok:false}),
     ).catch(() => {});
     return true;
@@ -1325,23 +1719,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
       }
-      const revealed = await sendNative({ id: Date.now(), cmd: "reveal", item_id: message.itemId });
-      if (!revealed || revealed.ok === false || revealed.kind !== "card") {
-        sendResponse({ ok: false, error: revealed?.error || "Carte introuvable." });
-        return;
-      }
-      const payload = {
-        cmd: "apply-card-frame",
-        item: {
-          id: revealed.item_id || message.itemId,
-          title: revealed.title,
-          kind: revealed.kind,
-          custom_fields: revealed.custom_fields || [],
-        },
-      };
-      chrome.tabs.sendMessage(tabId, payload).catch(() => {});
-      sendResponse({ ok: true });
-    })();
+      sendResponse(await fillPayment(targetTab, message.itemId));
+    })().catch(() => sendResponse({ ok: false, error: "Carte indisponible." }));
     return true;
   }
 
@@ -1484,6 +1863,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "autofill_fill") {
+    const current = watchMatchAccess();
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
@@ -1502,6 +1882,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (!tabUrl) tabUrl = activeTab?.url || "";
         if (!tabId) tabId = activeTab?.id || null;
       }
+      // Recheck even for manual picks, cached suggestions and multi-step fills.
+      const project = LocalVaultDetect.localProject(tabUrl);
+      if (project) {
+        if ((sender.tab && sender.origin !== project) ||
+            !(await projectAllowsLogin(tabUrl, message.itemId, current))) {
+          sendResponse({ok: false});
+          return;
+        }
+      }
       const response = await sendNative({
         id: Date.now(),
         cmd: "autofill_fill",
@@ -1509,6 +1898,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         tab_url: tabUrl,
         vault_ids: prefs.enabledVaultIds,
       });
+      if (!current()) return sendResponse({ok: false});
       if (response && response.ok !== false && message.itemId) {
         recordItemUsage(message.itemId, tabUrl, tabId).catch(() => {});
       }
@@ -1518,6 +1908,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.cmd === "fill-totp-tab") {
+    const current = watchMatchAccess();
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
@@ -1529,16 +1920,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ ok: false, error: "Aucun onglet actif." });
         return;
       }
-      if (message.itemId && tab.url) {
-        recordItemUsage(message.itemId, tab.url, tab.id).catch(() => {});
+      const project = LocalVaultDetect.localProject(tab.url);
+      if (!current() || !tab.url || (project && !(await projectAllowsLogin(tab.url, message.itemId, current)))) {
+        sendResponse({ok: false, filled: false});
+        return;
       }
+      if (message.itemId) recordItemUsage(message.itemId, tab.url, tab.id).catch(() => {});
       chrome.tabs.sendMessage(
         tab.id,
-        { cmd: "fill-totp-code", code: message.code },
+        { cmd: "fill-totp-code", code: message.code, origin: new URL(tab.url).origin },
         { frameId: 0 },
         (reply) => {
           if (!chrome.runtime.lastError && reply && reply.filled) {
             sendResponse(reply);
+            return;
+          }
+          if (project || !current()) {
+            sendResponse({ok: false, filled: false});
             return;
           }
           chrome.tabs.sendMessage(
@@ -1570,24 +1968,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return;
       }
       if (message.kind === "card" && message.itemId) {
-        const revealed = await sendNative({ id: Date.now(), cmd: "reveal", item_id: message.itemId });
-        if (!revealed || revealed.ok === false) {
-          sendResponse({ ok: false, error: revealed?.error || "Carte indisponible." });
-          return;
-        }
-        chrome.tabs.sendMessage(
-          tab.id,
-          {
-            cmd: "apply-card-frame",
-            item: {
-              id: revealed.item_id || message.itemId,
-              title: revealed.title,
-              kind: revealed.kind,
-              custom_fields: revealed.custom_fields || [],
-            },
-          },
-          () => sendResponse({ ok: true }),
-        );
+        sendResponse(await fillPayment(tab, message.itemId).catch(() => ({ ok: false, error: "Carte indisponible." })));
         return;
       }
       if (message.itemId && tab.url) {
@@ -1628,6 +2009,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (
+    message.cmd === "passkey_verify" ||
+    message.cmd === "passkey_vaults" ||
     message.cmd === "passkey_list" ||
     message.cmd === "passkey_create" ||
     message.cmd === "passkey_assert"
@@ -1635,31 +2018,54 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     (async () => {
       if (await evaluateBrowserAutoLock()) {
         setActionLockIcon("browser_locked");
-        sendResponse({ ok: false, locked: true, browser_locked: true, fallback: true, error: "Extension verrouillée." });
+        sendResponse({ ok: false, locked: true, browser_locked: true, error: "Extension verrouillée." });
         return;
       }
       const prefs = await getPrefs();
       if (!prefs.desktopIntegration) {
-        sendResponse({ ok: false, fallback: true, error: "Intégration desktop désactivée." });
+        sendResponse({ ok: false, error: "Intégration desktop désactivée." });
         return;
       }
-      let trustedOrigin = "";
-      if (typeof sender.origin === "string" && sender.origin && sender.origin !== "null") {
-        trustedOrigin = sender.origin;
-      } else if (sender.tab?.url) {
-        try {
-          trustedOrigin = new URL(sender.tab.url).origin;
-        } catch {
-          trustedOrigin = "";
+      const trustedOrigin = sender.origin;
+      if (sender.frameId !== 0 || !sender.tab?.url || !trustedOrigin || trustedOrigin === "null" ||
+          trustedOrigin !== new URL(sender.tab.url).origin || trustedOrigin !== new URL(sender.url).origin) {
+        sendResponse({ok:false});
+        return;
+      }
+      const page = new URL(trustedOrigin);
+      const rp = String(message.rpId || "").toLowerCase();
+      if (!rp || (page.protocol !== "https:" && page.hostname !== "localhost") ||
+          prefs.excludedDomains?.includes(page.hostname.replace(/^www\./, "")) ||
+          (page.hostname !== rp && !page.hostname.endsWith("." + rp))) {
+        sendResponse({ok:false});
+        return;
+      }
+      if (page.hostname !== rp) {
+        const suffixes = await fetch(chrome.runtime.getURL("public_suffix_list.dat")).then(res => res.text());
+        if (!suffixes || LocalVaultDetect.registrableDomain(page.hostname, suffixes) !==
+            LocalVaultDetect.registrableDomain(rp, suffixes)) {
+          sendResponse({ok:false});
+          return;
         }
       }
-      if (!trustedOrigin) {
-        sendResponse({ ok: false, fallback: true, error: "Origine introuvable." });
+      if (message.cmd === "passkey_verify") {
+        if (!message.accountId) return sendResponse({ok:false});
+        const approval = await sendNative({cmd:"unlock_via_app", account_id:message.accountId});
+        sendResponse(approval);
+        return;
+      }
+      const create = message.cmd === "passkey_create";
+      if (create && (!message.vaultId || Boolean(message.newItem) === Boolean(message.itemId))) {
+        sendResponse({ok:false});
         return;
       }
       const command = {
         id: Date.now(),
-        cmd: message.cmd,
+        // An older host must reject registration instead of silently merging by username.
+        cmd: create ? "passkey_register" : message.cmd === "passkey_assert" ? "passkey_sign" : message.cmd,
+        verification_required: message.verificationRequired === true,
+        verification_id: message.verificationId,
+        new_item: create && message.newItem === true,
         vault_ids: prefs.enabledVaultIds,
         origin: trustedOrigin,
         rp_id: message.rpId || "",
@@ -1686,11 +2092,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
       }
       sendResponse(response);
-    })();
+    })().catch(() => sendResponse({ok:false}));
     return true;
   }
 
   (async () => {
+    const current = ["matches", "email-choices", "quick-logins", "search", "list_items"].includes(message.cmd)
+      ? watchMatchAccess() : null;
     const prefs = await getPrefs();
     if (message.cmd === "open-popup") {
       await openActionPopup(sender.tab || null).catch(() => {});
@@ -1722,7 +2130,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
+    const discardStaleMatches = () => {
+      if (!current || current()) return false;
+      sendResponse({ok: false, matches: []});
+      return true;
+    };
     const browserLocked = await evaluateBrowserAutoLock();
+    if (discardStaleMatches()) return;
 
     if (
       browserLocked &&
@@ -1750,6 +2164,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return;
     }
 
+    if (message.cmd === "quick-logins") {
+      if (sender.frameId !== 0 || !sender.tab?.active || !/^https?:\/\//i.test(sender.tab.url || "") ||
+          sender.origin !== new URL(sender.tab.url).origin || message.url !== sender.url ||
+          prefs.excludedDomains.includes(new URL(sender.tab.url).hostname.replace(/^www\./, ""))) {
+        sendResponse({ok: false});
+        return;
+      }
+      const result = await searchQuickLogins(message.query, current);
+      if (!discardStaleMatches()) sendResponse(result);
+      return;
+    }
+
+    if (message.cmd === "email-choices") {
+      if (!sender.tab?.active || !sender.origin || sender.origin === "null" ||
+          !/^https?:\/\//i.test(sender.tab.url || "") || sender.origin !== new URL(sender.tab.url).origin) {
+        sendResponse({ok: false});
+        return;
+      }
+      const choices = await savedEmailAddresses(current);
+      if (!discardStaleMatches()) sendResponse(choices);
+      return;
+    }
+
     const popup = sender.url === chrome.runtime.getURL("popup.html") && !sender.tab;
     const touch = message.cmd === "unlock_touch_id";
     if (touch && !popup) {
@@ -1769,6 +2206,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       Date.now() < resumePasswordUntil;
     if (resumePassword) resumePasswordUntil = 0;
 
+    // A redirected page only receives a reference. Resolve its secret here, even for
+    // duplicate detection. No password is sent to the security check or inbox document.
+    let continuation;
+    if (message.continuationId && ["matches", "save"].includes(message.cmd)) {
+      const resolved = await queuePending(() => pendingForTab({
+        cmd:"get-pending-save", pendingId:message.continuationId,
+      }, sender, true));
+      continuation = resolved.pending;
+      if (!continuation?.submitted || new URL(continuation.url).origin !== message.url ||
+          !googlePasswordContinuation(message.url, new URL(sender.url))) {
+        sendResponse({ok:false});
+        return;
+      }
+    }
     const command = {
       id: Date.now(),
       cmd: message.cmd,
@@ -1782,7 +2233,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       kind: message.kind,
       title: message.title,
       username: message.username,
-      password: message.password,
+      password: message.cmd === "save" && continuation ? continuation.password : message.password,
       totp_uri: message.totpUri,
       clear_totp: message.clearTotp,
       recovery_codes: message.recoveryCodes,
@@ -1794,8 +2245,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       force_verify: message.cmd === "unlock_password" && browserLocked ? true : undefined,
       request_id: message.requestId,
     };
-    if (message.cmd === "browser_unlock_cancel") {
-      await chrome.storage.session.remove(APP_UNLOCK_KEY).catch(() => {});
+    if (message.cmd === "browser_unlock_cancel" && message.requestId) {
+      const stored = await chrome.storage.session.get(APP_UNLOCK_KEY);
+      if (stored[APP_UNLOCK_KEY]?.requestId === message.requestId) {
+        await chrome.storage.session.remove(APP_UNLOCK_KEY);
+      }
     }
     if (touch) {
       const generation = lockGeneration;
@@ -1816,7 +2270,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       return;
     }
-    const response = await sendNative(command);
+    const backgroundMatch = message.cmd === "matches" && !popup && sender.tab?.active === false;
+    const response = await sendNative(command, backgroundMatch);
+    if (discardStaleMatches()) return;
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});
     }
@@ -1869,8 +2325,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       let merged = response.matches;
       const frameUrl = message.url || "";
       const tabUrl = sender.tab?.url || "";
-      if (tabUrl && frameUrl && baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
-        const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl });
+      if (!continuation && tabUrl && frameUrl && !LocalVaultDetect.localProject(tabUrl) && !LocalVaultDetect.localProject(frameUrl) &&
+          baseHost(tabUrl) && baseHost(frameUrl) && baseHost(tabUrl) !== baseHost(frameUrl)) {
+        const tabRes = await sendNative({ ...command, id: Date.now() + 1, url: tabUrl }, backgroundMatch);
+        if (discardStaleMatches()) return;
         if (tabRes && Array.isArray(tabRes.matches) && tabRes.matches.length > 0) {
           const seenIds = new Set(merged.map((m) => m && m.id).filter(Boolean));
           merged = [
@@ -1884,11 +2342,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         const activeTab = await resolveTargetTab();
         tabId = activeTab?.id || null;
       }
-      response.matches = await annotateAndSortMatches(
-        merged.filter(isLoginSuggestion),
+      const matches = await annotateAndSortMatches(
+        merged.filter(LocalVaultDetect.isLoginSuggestion),
         tabUrl || frameUrl,
         tabId,
       );
+      // Do not offer to save an existing service login or expose it as an update target.
+      const candidate = String(message.saveCheckUsername || "").trim().toLowerCase();
+      const excludedLoginExists = Boolean(candidate) && merged.some(item =>
+        item?.kind === "login" && String(item.username || "").trim().toLowerCase() === candidate &&
+        !LocalVaultDetect.isLoginSuggestion(item));
+      let saveCheck;
+      const checkPassword = continuation?.password || message.saveCheckPassword;
+      if (checkPassword && !excludedLoginExists && !response.accounts_opening &&
+          !response.locked && !response.browser_locked && response.ok !== false &&
+          /^https?:\/\//i.test(frameUrl) && sender.tab?.url && sender.origin && sender.origin !== "null" &&
+          sender.origin === new URL(sender.tab.url).origin && (continuation || sender.origin === new URL(frameUrl).origin)) {
+        saveCheck = await compareSavedLogin(matches, candidate, checkPassword, current);
+      }
+      if (!discardStaleMatches()) sendResponse({ ...response, matches, excludedLoginExists, saveCheck });
+      return;
     }
     if (
       message.cmd === "save" &&
@@ -1896,6 +2369,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       response.ok !== false &&
       (response.item_id || message.itemId)
     ) {
+      if (sender.tab?.id && message.savePendingId) {
+        await queuePending(() => forgetPending(sender.tab.id, message.savePendingId));
+      }
       const savedId = response.item_id || message.itemId;
       const savedUrl = message.url || (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.url : "") || "";
       const savedTabId = (sender.tab && !isExtensionPopupTab(sender.tab) ? sender.tab.id : null) || message.tabId || null;
@@ -1913,7 +2389,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (tab?.id && tab?.url) updateBadgeForTab(tab.id, tab.url).catch(() => {});
       }
     }
-    sendResponse(response);
+    if (!discardStaleMatches()) sendResponse(response);
   })();
   return true;
 });

@@ -7,7 +7,6 @@ let statusState = {
   ok: false,
   unlocked: false,
   loading: true,
-  pendingApproval: false,
   hostMissing: false,
   offline: false,
   exists: true,
@@ -76,6 +75,71 @@ let draftEnabledVaultIds = new Set();
 
 let searchQuery = "";
 let searchSeq = 0;
+let searchTimer;
+let searchPending = false;
+
+function clearSearch() {
+  clearTimeout(searchTimer);
+  searchSeq++;
+  searchPending = false;
+  searchQuery = "";
+  searchResults = [];
+}
+
+// Render authorized summaries immediately. The desktop can also match tags and
+// rank partial matches, so merge its answer after typing pauses.
+function catalogMatches(query) {
+  const terms = query.toLowerCase().split(/\s+/);
+  return allItems.filter(item => {
+    if (!matchesVaultScope(item) || item.archived || item.deleted) return false;
+    const text = [item.title, item.username, ...(item.urls || []), ...(item.tags || [])].join(" ").toLowerCase();
+    return terms.every(term => text.includes(term));
+  });
+}
+
+function updateGlobalSearch(value) {
+  clearTimeout(searchTimer);
+  const seq = ++searchSeq;
+  searchQuery = value;
+  const query = value.trim();
+  listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
+  showFilterMenu = false;
+  searchPending = Boolean(query);
+  searchResults = query ? catalogMatches(query) : [];
+  if (!query) {
+    syncSelectionAfterSearch(seq);
+    return;
+  }
+  // Do not request details for every intermediate keystroke.
+  if (!isUserEditingRightPane() && rightMode === "detail" &&
+      !searchResults.some(item => item.id === selectedId)) {
+    selectSeq++;
+    selectedId = null;
+    selectedDetail = null;
+  }
+  if (isUserEditingRightPane()) refreshLeftPaneOnly();
+  else renderPanesOnly();
+  searchTimer = setTimeout(async () => {
+    if (seq !== searchSeq || !statusState.unlocked || statusState.browserAutofillOnly) return;
+    const response = await send({cmd: "search", query});
+    if (seq !== searchSeq || !statusState.unlocked || statusState.browserAutofillOnly) return;
+    searchPending = false;
+    if (response?.locked || response?.browser_locked) {
+      clearSearch();
+      await loadState();
+      return;
+    }
+    if (response?.ok === false || !Array.isArray(response?.items)) {
+      searchResults = [];
+      await syncSelectionAfterSearch(seq);
+      return;
+    }
+    const ranked = response.items.filter(item => matchesVaultScope(item) && !item.archived && !item.deleted);
+    const ids = new Set(ranked.map(item => item.id));
+    searchResults = [...ranked, ...catalogMatches(query).filter(item => !ids.has(item.id))];
+    await syncSelectionAfterSearch(seq);
+  }, 140);
+}
 let activeTabId = null;
 let userManuallySelected = false;
 let listFilter = "favorites"; // favorites | suggestions | all | identities | cards
@@ -543,7 +607,7 @@ function svgIcon(name, size = 16) {
   return svg;
 }
 
-const { colorForAccount, colorForVault, iconForVault } = LocalVaultVaults;
+const { colorForAccount, vaultImage } = LocalVaultVaults;
 
 function isVaultEnabled(vaultId) {
   if (!enabledVaultIds || enabledVaultIds.length === 0) return true;
@@ -644,7 +708,7 @@ async function resolveActiveTabInfo() {
     const parsed = new URL(tab.url);
     pageInfo = {
       url: tab.url,
-      domain: parsed.hostname.replace(/^www\./, ""),
+      domain: detect.localProject(parsed.href) || parsed.hostname.replace(/^www\./, ""),
       title: tab.title || parsed.hostname,
       iconUrl: tab.favIconUrl || "",
       incognito: Boolean(tab.incognito),
@@ -688,7 +752,10 @@ async function hydratePopupSnapshot(preloadedSession = null) {
         ? { ...snap.siteMatchesByDomain }
         : {};
     if (pageInfo.domain && Array.isArray(siteMatchesByDomain[pageInfo.domain])) {
-      siteMatches = siteMatchesByDomain[pageInfo.domain];
+      // Re-rank the domain snapshot for this page, without storing browsing paths.
+      const urlsById = new Map(allItems.map(item => [item.id, item.urls]));
+      const cached = siteMatchesByDomain[pageInfo.domain].filter(detect.isLoginSuggestion).map(item => ({ ...item, urls: urlsById.get(item.id) }));
+      siteMatches = detect.rankLoginMatchesForQuery(cached, "", "", pageInfo.url);
     }
     if (siteMatches.some(matchesVaultScope)) {
       listFilter = "suggestions";
@@ -731,6 +798,7 @@ function persistPopupSnapshot() {
       has_totp: Boolean(m.has_totp),
       brandIcon: brandIcon.forLogin({ ...m, sitePage: pageInfo.url }),
       _recentScore: Number(m._recentScore) || 0,
+      _recentAt: Number(m._recentAt) || 0,
     }));
     const domainKeys = Object.keys(siteMatchesByDomain);
     if (domainKeys.length > POPUP_SNAPSHOT_MAX_DOMAINS) {
@@ -860,6 +928,9 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
       ? itemsRes.items.slice().sort(compareExtensionItemsAlpha)
       : [];
   deriveProfilesFromAllItems(allItems);
+  if (searchQuery.trim() && !statusState.browserAutofillOnly) {
+    updateGlobalSearch(searchQuery);
+  }
   snapshotRevision = typeof targetRevision === "number" ? targetRevision : snapshotRevision;
   snapshotAllItemsComplete = !statusState.browserAutofillOnly;
   snapshotVaultFilterKey = vaultFilterKey;
@@ -894,7 +965,7 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
   draw();
 }
 
-async function loadState(preloadedSession = null, openingStatus = null) {
+async function loadState(preloadedSession = null, openingStatus = null, polledStatus = null) {
   const currentLoadSeq = ++loadSeq;
   let session = preloadedSession;
   if (!session) {
@@ -906,8 +977,8 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     ]);
     session = fetchedSession || {};
   }
-  const pending = session.pendingSave;
-  pendingSave = pending?.tabId === activeTabId && pending.expiresAt > Date.now() &&
+  const pending = session.pendingSave?.[activeTabId] || session.pendingSave;
+  pendingSave = pending?.tabId === activeTabId && (pending.expiresAt === null || pending.expiresAt > Date.now()) &&
     pageInfo.url && new URL(pending.url).origin === new URL(pageInfo.url).origin ? pending : null;
   if (session.openCreateKind) {
     createKind = session.openCreateKind;
@@ -920,17 +991,11 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     rightMode = "create";
   }
 
+  const wasAutofillOnly = statusState.browserAutofillOnly;
   const wasHydrated = hydratedFromSnapshot && statusState.unlocked;
   if (!wasHydrated) {
     statusState.loading = true;
   }
-  statusState.pendingApproval = false;
-  const approvalHintTimer = setTimeout(() => {
-    if (statusState.loading) {
-      statusState.pendingApproval = true;
-      draw();
-    }
-  }, 900);
 
   let status = null;
   let scopeRes = null;
@@ -939,7 +1004,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   try {
     // The unlock screen needs only a fresh status. Preferences and the
     // browser's password-manager settings belong to the unlocked view.
-    status = await (openingStatus || send({ cmd: "status" }));
+    status = polledStatus || await (openingStatus || send({ cmd: "status" }));
     if (status?.unlocked) {
       [scopeRes, prefsRes, overrideRes] = await Promise.all([
         ext.storage.local.get("lv_suggestion_scope"),
@@ -949,8 +1014,6 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     }
   } catch (err) {
     status = { ok: false, offline: true, error: String(err && err.message ? err.message : err) };
-  } finally {
-    clearTimeout(approvalHintTimer);
   }
   if (currentLoadSeq !== loadSeq) return;
   if (scopeRes) {
@@ -988,7 +1051,6 @@ async function loadState(preloadedSession = null, openingStatus = null) {
     ok: unlocked,
     unlocked,
     loading: false,
-    pendingApproval: false,
     hostMissing: Boolean(status && status.hostMissing),
     offline: Boolean(status && status.offline),
     connectionError: status?.connection_error || "",
@@ -1026,6 +1088,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   }
 
   if (statusState.browserAutofillOnly) {
+    if (!wasAutofillOnly) clearSearch();
     listFilter = "suggestions";
     if (rightMode === "create" || rightMode === "generator") {
       rightMode = "detail";
@@ -1036,6 +1099,8 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   if (!generatedPassword) regenPassword();
 
   if (!statusState.unlocked) {
+    clearSearch();
+    selectSeq++;
     allVaults = [];
     allAccounts = [];
     activeAccountScopeId = null;
@@ -1085,7 +1150,7 @@ async function loadState(preloadedSession = null, openingStatus = null) {
 
   siteMatches =
     matchRes && Array.isArray(matchRes.matches)
-      ? detect.rankLoginMatchesForQuery(matchRes.matches, "")
+      ? detect.rankLoginMatchesForQuery(matchRes.matches, "", "", pageInfo.url)
       : [];
 
   if (!statusState.browserAutofillOnly && !listFilterManuallyChosen) {
@@ -1105,13 +1170,9 @@ async function loadState(preloadedSession = null, openingStatus = null) {
   let revealedOnFastPath = false;
   if (rightMode === "detail" && !editMode) {
     const visible = getVisibleList();
-    const topIsRecent =
-      listFilter === "suggestions" &&
-      !searchQuery.trim() &&
-      !userManuallySelected &&
-      visible[0] &&
-      siteMatches.some((m) => m.id === visible[0].id && (Number(m._recentScore) || 0) > 0);
-    const keepSelected = !topIsRecent && selectedId && visible.some((item) => item.id === selectedId);
+    const useTopSuggestion = listFilter === "suggestions" && !searchQuery.trim() &&
+      !userManuallySelected && siteMatches.some(item => item.id === visible[0]?.id);
+    const keepSelected = !useTopSuggestion && selectedId && visible.some((item) => item.id === selectedId);
     const first = keepSelected ? { id: selectedId } : visible[0];
     if (first) {
       selectedId = first.id;
@@ -1198,8 +1259,9 @@ function scopeFilterKey() {
 }
 
 function matchesVaultScope(item) {
+  if (!isVaultEnabled(item.vault_id)) return false;
   if (!activeVaultScopeId) return true;
-  return item.vault_id === activeVaultScopeId && isVaultEnabled(item.vault_id) &&
+  return item.vault_id === activeVaultScopeId &&
     (!item.account_id || item.account_id === activeAccountScopeId);
 }
 
@@ -1287,7 +1349,8 @@ function getVisibleList() {
   }
   if (out.length) return out;
   for (const fav of allItems.filter((item) => item.favorite && matchesVaultScope(item))) {
-    if (seen.has(fav.id)) continue;
+    if (fav.kind === "login" && !detect.matchesProject(fav, detect.localProject(pageInfo.url))) continue;
+    if (seen.has(fav.id) || !(fav.kind === "identity" || fav.kind === "card" || detect.isLoginSuggestion(fav))) continue;
     seen.add(fav.id);
     out.push({
       id: fav.id,
@@ -1347,6 +1410,11 @@ function renderLockButtonWithMenu() {
   return lockBtn;
 }
 
+function showLockIcon() {
+  return !statusState.loading && !statusState.unlocked && !statusState.hostMissing &&
+    !statusState.offline && statusState.exists;
+}
+
 function renderTopbar() {
   const bar = el("header", "", "topbar");
 
@@ -1355,7 +1423,7 @@ function renderTopbar() {
   brandBtn.title = statusState.unlocked ? "Comptes et coffres" : "Paramètres LocalVault";
   brandBtn.setAttribute("aria-label", brandBtn.title);
   const img = document.createElement("img");
-  img.src = statusState.unlocked ? "icons/icon-32.png" : "icons/icon-locked-32.png";
+  img.src = showLockIcon() ? "icons/icon-locked-32.png" : "icons/icon-32.png";
   img.alt = "LocalVault";
   brandBtn.append(img);
   const chev = el("span", "", "brand-chevrons");
@@ -1427,19 +1495,7 @@ function renderTopbar() {
   input.placeholder = "Rechercher dans LocalVault";
   input.value = searchQuery;
   input.disabled = !statusState.unlocked;
-  input.addEventListener("input", async () => {
-    const seq = ++searchSeq;
-    searchQuery = input.value;
-    const trimmed = searchQuery.trim();
-    if (trimmed) {
-      const res = await send({ cmd: "search", query: trimmed });
-      if (seq !== searchSeq) return;
-      searchResults = res && Array.isArray(res.items) ? res.items : [];
-    } else {
-      searchResults = [];
-    }
-    await syncSelectionAfterSearch(seq);
-  });
+  input.addEventListener("input", () => updateGlobalSearch(input.value));
   searchBox.append(input);
 
   const genBtn = el("button", "", `icon-btn${rightMode === "generator" ? " active" : ""}`);
@@ -1487,7 +1543,7 @@ function renderLeftPane(left) {
       const k = entry.kind || "login";
       countsByKind.set(k, (countsByKind.get(k) || 0) + 1);
     }
-    const activeMeta = popupFilterMeta(listFilter);
+    const activeMeta = popupFilterMeta(searchQuery.trim() ? "all" : listFilter);
     const triggerWrap = el("div", "", "filter-menu-wrap");
     const trigger = el("button", "", `filter-trigger${showFilterMenu ? " open" : ""}`);
     trigger.type = "button";
@@ -1515,7 +1571,7 @@ function renderLeftPane(left) {
       popover.addEventListener("click", (event) => event.stopPropagation());
 
       const addFilterOption = (opt) => {
-        const isCurrent =
+        const isCurrent = searchQuery.trim() ? opt.id === "all" :
           listFilter === opt.id ||
           (listFilter === "identities" && opt.id === "identity") ||
           (listFilter === "cards" && opt.id === "card");
@@ -1534,19 +1590,22 @@ function renderLeftPane(left) {
           btn.append(chk);
         }
         btn.addEventListener("click", () => {
+          if (opt.id !== "all" && searchQuery) {
+            clearSearch();
+            document.querySelector(".search-input").value = "";
+          }
           listFilter = opt.id;
           listFilterManuallyChosen = true;
           listRenderLimit = LIST_INITIAL_RENDER_LIMIT;
           showFilterMenu = false;
-          searchQuery = "";
           rightMode = "detail";
+          selectSeq++;
+          selectedId = null;
+          selectedDetail = null;
+          renderPanesOnly();
           const nextList = getVisibleList();
           if (nextList[0]) {
             selectItem(nextList[0].id, true).catch(() => {});
-          } else {
-            selectedId = null;
-            selectedDetail = null;
-            renderPanesOnly();
           }
         });
         popover.append(btn);
@@ -1575,7 +1634,7 @@ function renderLeftPane(left) {
     const account = allAccounts.find((a) => a.id === activeAccountScopeId);
     const chipBar = el("div", "", "vault-scope-bar");
     const dot = el("span", "", "vault-scope-dot");
-    dot.style.background = colorForVault(vault);
+    if (vault) dot.append(vaultImage(vault, 18));
     const label = vault ? [account?.name, vault.name].filter(Boolean).join(" › ") : "Coffre indisponible";
     const name = el("span", label, "vault-scope-name");
     name.title = label;
@@ -1591,9 +1650,13 @@ function renderLeftPane(left) {
   const scroll = el("div", "", "list-scroll");
 
   const items = getVisibleList();
-  if (!items.length) {
+  if (!items.length && searchPending) {
+    const progress = document.createElement("progress");
+    progress.setAttribute("aria-label", document.querySelector(".search-input").placeholder);
+    scroll.append(progress);
+  } else if (!items.length) {
     const emptyMsg =
-      listFilter === "favorites"
+      listFilter === "favorites" && !searchQuery.trim()
         ? "Aucun favori pour le moment."
         : "Aucun élément correspondant.";
     scroll.append(el("p", emptyMsg, "note"));
@@ -1794,8 +1857,9 @@ function renderDetailPane(right) {
     const saveBtn = el("button", "Enregistrer", "btn btn-sm");
     saveBtn.type = "button";
     saveBtn.addEventListener("click", async () => {
-      await send({ cmd: "save", kind: "login", ...pendingSave });
-      await ext.storage.session.remove("pendingSave");
+      const saved = await send({ cmd: "save", kind: "login", ...pendingSave });
+      if (!saved || saved.ok === false) return showToast(saved?.error || "Impossible d'enregistrer dans LocalVault.");
+      await send({cmd:"clear-pending-save", tabId:activeTabId, pendingId:pendingSave.pendingId});
       pendingSave = null;
       showToast("Enregistré dans LocalVault");
       await loadState();
@@ -1804,7 +1868,7 @@ function renderDetailPane(right) {
     const skipBtn = el("button", "Ignorer", "btn btn-secondary btn-sm");
     skipBtn.type = "button";
     skipBtn.addEventListener("click", async () => {
-      await ext.storage.session.remove("pendingSave");
+      await send({cmd:"clear-pending-save", tabId:activeTabId, pendingId:pendingSave.pendingId});
       pendingSave = null;
       renderPanesOnly();
     });
@@ -1874,8 +1938,7 @@ function renderDetailPane(right) {
   if (itemVault) {
     crumb.append(el("span", "", "crumb-sep"));
     const vBadge = el("span", "", "crumb-vault-dot");
-    vBadge.style.background = colorForVault(itemVault);
-    vBadge.append(svgIcon("vault", 11));
+    vBadge.append(vaultImage(itemVault));
     crumb.append(vBadge, el("span", itemVault.name, "crumb-vault-name"));
   } else if (item.account_name) {
     crumb.append(el("span", item.account_name, "crumb-vault-name"));
@@ -2151,6 +2214,14 @@ function appendPasskeyRow(card, pk) {
         const res = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: item.totp, itemId: item.id });
         if (res && res.filled) {
           window.close();
+        } else if (!res || res.ok === false) {
+          const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+          const failed = {
+            en: "Cannot fill on this page.", fr: "Remplissage impossible sur cette page.",
+            es: "No se puede rellenar en esta página.", it: "Compilazione non disponibile su questa pagina.",
+            de: "Ausfüllen auf dieser Seite nicht möglich.", pt: "Não é possível preencher nesta página.",
+          };
+          showToast(res?.error || failed[language] || failed.en);
         } else {
           await navigator.clipboard.writeText(item.totp);
           showToast("Aucun champ 2FA trouvé · Code copié");
@@ -2290,7 +2361,7 @@ async function saveTotpForItem(item, rawValue) {
   updateTotpBadge(item.id, true);
   let filled = false;
   if (res.totp && pageInfo.url) {
-    const fillRes = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp });
+    const fillRes = await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp, itemId: item.id });
     filled = Boolean(fillRes && fillRes.filled);
   }
   showTotpSetup = false;
@@ -3046,7 +3117,7 @@ function renderCreatePane(right) {
     if (res && res.ok !== false) {
       clearCreateDraft();
       if (res.totp && pageInfo.url) {
-        await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp });
+        await send({ cmd: "fill-totp-tab", tabId: activeTabId, code: res.totp, itemId: res.item_id });
       }
       showToast("Enregistré dans LocalVault");
       rightMode = "detail";
@@ -3133,12 +3204,9 @@ function startUnlockWatch() {
           statusState.connectionError = reason;
           draw();
         }
-      } else if (next.unlocked) {
-        stopUnlockWatch();
-        await loadState();
-        draw();
-      } else if (statusState.offline) {
-        await loadState();
+      } else if (next.unlocked || statusState.offline || statusState.hostMissing) {
+        // Use the live reply once. Polling must never launch a new Touch ID prompt.
+        await loadState(null, null, next);
         draw();
       }
     } catch {
@@ -3264,23 +3332,19 @@ function renderOffline(container) {
   const card = el("div", "", "offline-card");
 
   const brandIcon = document.createElement("img");
-  const isLockedScreen = !statusState.loading && !statusState.hostMissing && !statusState.offline;
-  brandIcon.src = isLockedScreen ? "icons/icon-locked-128.png" : "icons/icon-128.png";
+  brandIcon.src = showLockIcon() ? "icons/icon-locked-128.png" : "icons/icon-128.png";
   brandIcon.alt = "LocalVault";
   brandIcon.className = "unlock-logo";
   card.append(brandIcon);
 
   if (statusState.loading) {
-    card.append(
-      el("h2", "Connexion à LocalVault…"),
-      el(
-        "p",
-        statusState.pendingApproval
-          ? "Si LocalVault demande une autorisation en haut de la fenêtre sur votre ordinateur, cliquez sur « Autoriser ». La connexion se fera automatiquement."
-          : "Liaison avec LocalVault sur votre ordinateur…",
-        "note",
-      ),
-    );
+    const checking = {
+      en: "Checking vault status…", fr: "Vérification de l’état du coffre…",
+      es: "Comprobando el estado de la bóveda…", it: "Verifica dello stato della cassaforte…",
+      de: "Tresorstatus wird geprüft…", pt: "A verificar o estado do cofre…",
+    };
+    const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+    card.append(el("h2", checking[language] || checking.en));
   } else if (statusState.hostMissing) {
     const desktopReleasesUrl = "https://github.com/Soflutionltd/localvault/releases/latest";
     card.append(
@@ -3485,12 +3549,14 @@ function renderOffline(container) {
 
 async function syncSelectionAfterSearch(seq) {
   if (seq !== searchSeq) return;
+  if (isUserEditingRightPane()) return refreshLeftPaneOnly();
   if (rightMode !== "detail" || !statusState.unlocked) {
     renderPanesOnly();
     return;
   }
   const visible = getVisibleList();
   if (!visible.length) {
+    selectSeq++;
     selectedId = null;
     selectedDetail = null;
     renderPanesOnly();
@@ -3501,10 +3567,7 @@ async function syncSelectionAfterSearch(seq) {
     selectedId = firstId;
     selectedDetail = null;
     renderPanesOnly();
-    await selectItem(firstId, false);
-    if (seq === searchSeq && selectedId === firstId) {
-      renderPanesOnly();
-    }
+    await selectItem(firstId, true, { allowInterruptEdit: false });
     return;
   }
   renderPanesOnly();
@@ -3541,9 +3604,15 @@ async function saveVaultFilterSelection() {
   }
   const normalized =
     draftEnabledVaultIds.size === allVaults.length ? [] : [...draftEnabledVaultIds];
+  const saved = await send({ cmd: "set-prefs", prefs: { enabledVaultIds: normalized } });
+  if (!saved?.ok) {
+    showToast("Impossible de mémoriser le coffre.");
+    return;
+  }
   enabledVaultIds = normalized;
-  await send({ cmd: "set-prefs", prefs: { enabledVaultIds: normalized } });
   editingVaultFilter = false;
+  resetVaultSelection();
+  draw();
   await loadState();
   draw();
   showToast("Filtre des coffres enregistré");
@@ -3557,12 +3626,21 @@ async function applyDrawerScopeSelection(accountId, vaultId = null) {
     showToast("Impossible de mémoriser le coffre.");
     return;
   }
+  activeAccountScopeId = accountId;
+  activeVaultScopeId = vaultId;
+  resetVaultSelection();
+  showAccountsDrawer = false;
+  rightMode = "detail";
+  draw();
+  await loadState();
+  draw();
+}
+
+function resetVaultSelection() {
   // Old requests and cached site suggestions belong to the previous selection.
   loadSeq++;
   selectSeq++;
-  searchSeq++;
-  activeAccountScopeId = accountId;
-  activeVaultScopeId = vaultId;
+  clearSearch();
   selectedId = null;
   selectedDetail = null;
   siteMatches = [];
@@ -3570,17 +3648,10 @@ async function applyDrawerScopeSelection(accountId, vaultId = null) {
   allItems = [];
   identities = [];
   cards = [];
-  searchResults = [];
-  searchQuery = "";
   snapshotRevision = null;
   snapshotAllItemsComplete = false;
   hydratedFromSnapshot = false;
   clearPopupSnapshot();
-  showAccountsDrawer = false;
-  rightMode = "detail";
-  draw();
-  await loadState();
-  draw();
 }
 
 function renderAccountsDrawer() {
@@ -3671,12 +3742,10 @@ function renderAccountsDrawer() {
     group.append(accRow);
 
     for (const v of visibleVaults) {
-      const badgeClass = `drawer-vault-badge${v.kind === "personal" ? " personal" : ""}`;
+      const badge = el("span", "", "drawer-vault-badge");
+      badge.append(vaultImage(v, 22));
       if (editingVaultFilter) {
         const row = el("label", "", "drawer-vault-row editing");
-        const badge = el("span", "", badgeClass);
-        if (v.kind !== "personal") badge.style.background = colorForVault(v);
-        badge.append(svgIcon(iconForVault(v), 13));
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.className = "drawer-checkbox";
@@ -3691,9 +3760,6 @@ function renderAccountsDrawer() {
         const isScoped = activeVaultScopeId === v.id && activeAccountScopeId === acc.id;
         const row = el("button", "", `drawer-vault-row${isScoped ? " selected" : ""}`);
         row.type = "button";
-        const badge = el("span", "", badgeClass);
-        if (v.kind !== "personal") badge.style.background = colorForVault(v);
-        badge.append(svgIcon(iconForVault(v), 13));
         row.append(badge, el("span", v.name, "drawer-row-label"));
         row.setAttribute("aria-pressed", String(isScoped));
         row.addEventListener("click", () => applyDrawerScopeSelection(acc.id, v.id));
@@ -3904,8 +3970,14 @@ function draw() {
     iconController = new AbortController();
     iconDownloads.clear();
   }
+  const focusedSearch = root.querySelector(".search-input:focus");
   root.replaceChildren();
   root.append(renderTopbar());
+  if (focusedSearch && statusState.unlocked) {
+    const next = root.querySelector(".search-input");
+    next.focus({preventScroll: true});
+    next.setSelectionRange(focusedSearch.selectionStart, focusedSearch.selectionEnd);
+  }
 
   if (!statusState.unlocked) {
     showAccountsDrawer = false;
@@ -3935,7 +4007,20 @@ function draw() {
 
 // Render before any browser IPC, even on a cold service-worker start.
 draw();
-const openingStatus = send({ cmd: "status", opening: true });
+const openingStatus = readOpeningStatus();
+
+async function readOpeningStatus() {
+  // A stale native port may disconnect on first use after a desktop restart.
+  // Retry only that quick status read, never a refusal or an unlock request.
+  const started = performance.now();
+  const first = await send({ cmd: "status", opening: true });
+  if (!first?.offline || first.connection_error !== "unreachable" || first.hostMissing ||
+      performance.now() - started > 1000) return first;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const next = await send({ cmd: "status" });
+  return first.resume_password && next ? { ...next, resume_password: true } : next;
+}
+
 Promise.all([
   resolveActiveTabInfo(),
   ext.storage?.session

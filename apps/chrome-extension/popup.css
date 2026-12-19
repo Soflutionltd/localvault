@@ -472,9 +472,7 @@ body {
 }
 
 .vault-scope-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
+  display: flex;
   flex-shrink: 0;
 }
 
@@ -1585,11 +1583,6 @@ body {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-}
-
-.drawer-vault-badge.personal {
-  background: var(--surface-hover);
-  color: var(--fg);
 }
 
 .drawer-vault-badge.all-badge {

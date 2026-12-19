@@ -152,6 +152,26 @@
     );
   }
 
+  function isPublicHandle(handle) {
+    if (!handle) return false;
+    const hints = [handle.placeholder, handle.label, handle.ariaLabel].join(" ");
+    return /visible (?:par tous|to (?:all|everyone))|public (?:user ?name|handle)|pseudo public/i.test(hints);
+  }
+
+  // An email-only login can use autocomplete="username". Mixed identifiers
+  // and public handles must keep their original meaning.
+  function asksForEmail(field) {
+    if (isPublicHandle(field)) return false;
+    const prompt = norm([field.label, field.ariaLabel, field.placeholder].join(" "));
+    if (/\b(?:pseudo|nickname|user ?name|handle|identifiant|nom d.utilisateur|phone|telephone|mobile|code|otp|token)\b/.test(prompt)) {
+      return false;
+    }
+    if (/\b(?:e[-‐‑ ]?mail|courriel|adresse mail)\b/.test(prompt)) return true;
+    if (norm(field.inputMode || field.inputmode) === "email") return true;
+    return [field.name, field.id].some(hint =>
+      /^(?:(?:user|login|account|business|contact)[_-]?)?e[_-]?mail(?:[_-]?address)?$/.test(norm(hint)));
+  }
+
   function parseAutocompleteTokens(autocomplete) {
     return norm(autocomplete)
       .split(/\s+/)
@@ -170,11 +190,22 @@
     return kind;
   }
 
+  // Masked service credentials are not account passwords. Only inspect the
+  // field's own hints, never its value or a key mentioned elsewhere on the page.
+  function isApiCredentialField(field) {
+    if (!field || !["password", "text", ""].includes(norm(field.type || ""))) return false;
+    if (/^sk-(?:(?:ant|proj|or-v1|live|test)-)?(?:…|\.{3}|$)/i.test(String(field.placeholder || "").trim())) return true;
+    return [field.name, field.id, field.label, field.ariaLabel, field.placeholder, field.dataTestId].some(hint =>
+      hint && /\b(?:api\s*(?:key|token|secret)|cle\s*api|(?:access|refresh|bearer)\s*token|client\s*secret|jeton d['’]acces)\b/.test(
+        norm(hint).replace(/[_-]+/g, " "),
+      ));
+  }
+
   function classifyDetailedFieldIgnoringDelivery(field) {
     if (!field) return "ignore";
     const tag = norm(field.tagName || "input");
     const type = norm(field.type || (tag === "select" ? "select" : "text"));
-    if (tag !== "select" && IGNORED_TYPES.has(type)) return "ignore";
+    if (tag !== "select" && (IGNORED_TYPES.has(type) || isApiCredentialField(field))) return "ignore";
 
     const tokens = parseAutocompleteTokens(field.autocomplete);
     const autoToken = tokens[tokens.length - 1] || "";
@@ -201,7 +232,8 @@
       case "otp":
         return field.maxLength === 1 ? "totp-digit" : "totp";
       case "username":
-        return "username";
+        // An email can be the login identifier, but a profile nickname is not an email.
+        return type === "email" || (type === "text" && asksForEmail(field)) ? "email" : "username";
       case "email":
         return "email";
       case "cc-name":
@@ -332,7 +364,15 @@
       return "cc-name";
     }
 
+    // A signature title can mention both "nom" and "email". Match a single
+    // field hint so the editor's presence cannot suppress a contact form.
+    if (type === "text" && blob.includes("signature") &&
+      [field.label, field.ariaLabel, field.placeholder, field.name, field.id, field.dataTestId].some(hint =>
+        hint && /\b(?:nom (?:de (?:la |votre |ma )?)?signature|signature ?name)\b/.test(norm(hint).replace(/[\s_-]+/g, " "))
+      )) return "ignore";
+
     // 5. Email & Username
+    if (type === "text" && isPublicHandle(field)) return "username";
     if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
       return "email";
     }
@@ -341,6 +381,13 @@
     }
 
     // 6. Identity & address fields (careful ordering so "prenom" never matches "nom")
+    // Match within a single hint, so an id of "nom" and a label of "Prénom"
+    // cannot combine into a full-name request across attribute boundaries.
+    if (/prenom/.test(blob) && [field.label, field.ariaLabel, field.placeholder, field.name, field.id].some(hint =>
+      hint && /\b(?:nom (?:et )?prenom|prenom (?:et )?nom)\b/.test(norm(hint).replace(/[\s&,+/_-]+/g, " "))
+    )) {
+      return "full-name";
+    }
     if (
       /(^|\b)(first.?name|firstname|fname|given.?name|prenom|vorname|nombre)(\b|$)/.test(blob)
     ) {
@@ -794,8 +841,14 @@
       ["e-mail", "email", "mail", "client", "api", "fiscale", "siret", "siren"],
     );
     const rawItemUsername = String(item?.username || "").trim();
-    const emailFromFields = findCustomField(fields, ["e-mail", "email", "courriel", "mail"], []);
-    const email = emailFromFields || (rawItemUsername.includes("@") ? rawItemUsername : "");
+    // Never use a display name, an alias or a protected field as a contact address.
+    const contactAddress = (value) => {
+      const address = String(value || "").replace(/^[\s\u200B]+|[\s\u200B]+$/g, "");
+      return /^[^\s@\u200B]+@[^\s@\u200B]+$/.test(address) ? address : "";
+    };
+    const contactFields = fields.filter(f => f && (!f.kind || f.kind === "text" || f.kind === "email") && contactAddress(f.value));
+    const emailFromFields = findCustomField(contactFields, ["e-mail", "email", "courriel", "mail"], []);
+    const email = contactAddress(emailFromFields) || contactAddress(rawItemUsername);
     const username =
       explicitUsername || (!rawItemUsername.includes("@") ? rawItemUsername : "");
     const tel = findCustomField(fields, ["telephone", "phone", "mobile", "portable", "tel"], []);
@@ -945,23 +998,25 @@
         return card.cvv || "";
       case "cc-exp-month":
         return card.expMonth || "";
-      case "cc-exp-year":
-        if (field && field.maxLength === 2) return card.expYear2 || "";
-        return card.expYear4 || card.expYear2 || "";
+      case "cc-exp-year": {
+        const hint = norm([field?.placeholder, field?.ariaLabel, field?.label].join(" "));
+        const short = field?.maxLength === 2 || /\b(?:yy|aa|jj)\b/.test(hint);
+        return short ? card.expYear2 || "" : card.expYear4 || card.expYear2 || "";
+      }
       case "cc-exp": {
         if (!card.expMonth || !card.expYear2) return "";
-        const ph = norm(field?.placeholder || "");
-        const maxLen = field?.maxLength;
-        if (ph.includes("yyyy") || ph.includes("aaaa") || maxLen === 7 || maxLen === 9) {
-          return `${card.expMonth}/${card.expYear4}`;
+        if (field?.type === "month") return card.expYear4 + "-" + card.expMonth;
+        const hint = norm([field?.placeholder, field?.ariaLabel, field?.label].join(" "));
+        const mask = hint.match(/\bmm(\s*[/.-]?\s*)(y{4}|a{4}|j{4}|yy|aa|jj)\b/);
+        const limit = field?.maxLength;
+        // A seven-character mask can also mean "MM / YY". Respect explicit masks first.
+        const long = mask ? mask[2].length === 4 : [6, 7, 9].includes(limit);
+        const year = long && (!limit || limit >= 6) ? card.expYear4 : card.expYear2;
+        let separator = mask ? mask[1] : "/";
+        if (limit && 2 + year.length + separator.length > limit) {
+          separator = limit > 2 + year.length ? separator.trim() : "";
         }
-        if (ph.includes(" / ")) {
-          return `${card.expMonth} / ${card.expYear2}`;
-        }
-        if (maxLen === 4) {
-          return `${card.expMonth}${card.expYear2}`;
-        }
-        return `${card.expMonth}/${card.expYear2}`;
+        return card.expMonth + separator + year;
       }
       default:
         return "";
@@ -1093,7 +1148,10 @@
     const lower = "abcdefghijkmnopqrstuvwxyz";
     const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
     const digits = "23456789";
-    const symbols = "!@#$%&*+-=?_";
+    const defaultSymbols = "!@#$%&*+-=?_";
+    const symbols = options.allowedSymbols
+      ? [...defaultSymbols].filter(char => options.allowedSymbols.includes(char)).join("") || defaultSymbols
+      : defaultSymbols;
     const useDigits = options.digits !== false;
     const useSymbols = options.symbols !== false;
 
@@ -1213,7 +1271,7 @@
    * of an authenticator app (which the vault can stand in for).
    */
   function hasDeliveredCodeContext(text) {
-    const cleaned = norm(text);
+    const cleaned = norm(text).replace(/[\u2010-\u2015]/g, "-").replace(/\s+/g, " ");
     if (!cleaned) return false;
     if (
       /(authenticator|application d.?authentification|appli d.?authentification|authentication app|authenticator app|code de l.?application|code from (your|the) app|totp)/.test(
@@ -1222,6 +1280,12 @@
     ) {
       return false;
     }
+    // A recovery screen can ask the user to check their inbox without
+    // saying that a code has been sent. A bare e-mail label isn't enough.
+    if (/\b(?:consultez|verifiez|regardez|ouvrez) (?:vos|votre|les?) (?:e-?mails?|courriels?|boite (?:de reception|mail))\b/.test(cleaned) ||
+        /\b(?:check|open|look in) (?:your |the )?(?:e-?mails?|inbox)\b/.test(cleaned) ||
+        /\b(?:saisissez|entrez|tapez) (?:un|le|votre) code de (?:recuperation|secours)\b/.test(cleaned) ||
+        /\b(?:enter|type) (?:a |the |your )?(?:recovery|backup) code\b/.test(cleaned)) return true;
     return /(^|\b)(sms|texto|text message|appel vocal|voice call|m.?appeler|call me|par e-?mail|by e-?mail|via e-?mail|nous venons de vous envoyer|nous vous avons envoye|we (just )?sent|we.?ve sent|has been sent|a ete envoye)(\b|$)/.test(
       cleaned,
     );
@@ -1764,12 +1828,94 @@
     return compareItemsAlphabetically(a, b);
   }
 
-  function compareRecentThenFavAlpha(a, b, preferredLower = "") {
+  // The desktop matches by hostname. Local development servers on the same
+  // machine must also agree on the scheme and effective port.
+  function localProject(url) {
+    if (!url) return "";
+    try {
+      const raw = String(url).trim();
+      const page = new URL(raw.includes("://") ? raw : "http://" + raw);
+      return /^https?:$/.test(page.protocol) && /(?:^|\.)localhost\.?$/.test(page.hostname)
+        ? page.origin : "";
+    } catch {
+      return "";
+    }
+  }
+
+  function matchesProject(item, project) {
+    return !project || (Array.isArray(item?.urls) && item.urls.some(url => localProject(url) === project));
+  }
+
+  // Older desktop hosts match by domain across all item types. Keep technical
+  // records in the vault and the explicit search, never in login suggestions.
+  function isLoginSuggestion(item) {
+    if (item?.kind !== "login") return false;
+    // Imported service credentials can carry a real email as the username.
+    const title = String(item.title || "").normalize("NFD").replace(/\p{M}/gu, "").replace(/[_-]+/g, " ");
+    if (/\b(?:mcp|api\s*(?:key|token|secret)|cle\s*api|(?:access|refresh|bearer)\s*token|client\s*secret|(?:private|secret|ssh)\s*key|service account)\b/i.test(title)) return false;
+    if (String(item.username || "").trim()) return true;
+    // Some imports stored API credentials as logins without an account name.
+    return !/\b(?:api|oauth2?|ssh|client[ _-]?secret|access[ _-]?token|private[ _-]?key)\b/i.test(item.title || "");
+  }
+
+  // Only rank logins already matched by the host. A path is never a grant to fill.
+  function loginPageScores(matches, pageUrl, loginHint) {
+    const scores = new Map();
+    if (!pageUrl || matches.length < 2) return scores;
+    let page;
+    try {
+      page = new URL(pageUrl);
+    } catch {
+      return scores;
+    }
+    if (!/^https?:$/.test(page.protocol)) return scores;
+    const path = page.pathname.replace(/\/+$/, "");
+    const adminArea = /(?:^|\/)(?:admin|administrator|wp-admin)(?=\/|$)/i.exec(path);
+    if (!path) return scores;
+    // A placeholder can influence ordering on an admin page, never select an account or start a fill.
+    const hint = adminArea && String(loginHint || "").trim().toLowerCase();
+    for (const item of matches) {
+      const role = String(item?.username || "").trim().split("@")[0];
+      const administrator = adminArea && (/^(?:admin|administrator|administrateur)(?:\+[^@]+)?$/i.test(role) ||
+        /\b(?:admin|administrator|administrateur)\b/i.test(item?.title || ""));
+      let score = 0;
+      for (const value of Array.isArray(item?.urls) ? item.urls : []) {
+        let saved;
+        try {
+          saved = new URL(value);
+        } catch {
+          continue;
+        }
+        if (saved.origin !== page.origin) continue;
+        const savedPath = saved.pathname.replace(/\/+$/, "");
+        if (!savedPath) continue;
+        if (savedPath === path) {
+          score = 3;
+          break;
+        }
+        if (adminArea) {
+          const area = path.slice(0, adminArea.index + adminArea[0].length);
+          if (savedPath === area || savedPath.startsWith(area + "/")) score = 2;
+        }
+      }
+      // Many vaults save the same sign-in URL for every role. A matching admin
+      // address and role together outweigh even a recent client saved on this path.
+      const roleScore = administrator ? 1 : 0;
+      const matchesHint = hint && hint === String(item?.username || "").trim().toLowerCase();
+      const hintScore = matchesHint ? (administrator ? 13 : 2) : 0;
+      scores.set(item, score * 4 + roleScore + hintScore);
+    }
+    return scores;
+  }
+
+  function compareRecentThenFavAlpha(a, b, preferredLower, pageScores) {
     if (preferredLower) {
       const aExact = String(a?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
       const bExact = String(b?.username || "").trim().toLowerCase() === preferredLower ? 1 : 0;
       if (aExact !== bExact) return bExact - aExact;
     }
+    const pageDiff = (pageScores.get(b) || 0) - (pageScores.get(a) || 0);
+    if (pageDiff !== 0) return pageDiff;
     const scoreDiff = (Number(b && b._recentScore) || 0) - (Number(a && a._recentScore) || 0);
     if (scoreDiff !== 0) return scoreDiff;
     const atDiff = (Number(b && b._recentAt) || 0) - (Number(a && a._recentAt) || 0);
@@ -1925,12 +2071,13 @@
     return null;
   }
 
-  function rankLoginMatchesForQuery(matches, query, preferredUsername = "") {
+  function rankLoginMatchesForQuery(matches, query, preferredUsername = "", pageUrl = "", loginHint = "") {
     if (!Array.isArray(matches)) return [];
     const needle = String(query || "").trim().toLowerCase();
     const preferredLower = String(preferredUsername || "").trim().toLowerCase();
+    const pageScores = loginPageScores(matches, pageUrl, loginHint);
     if (!needle) {
-      return matches.slice().sort((a, b) => compareRecentThenFavAlpha(a, b, preferredLower));
+      return matches.slice().sort((a, b) => compareRecentThenFavAlpha(a, b, preferredLower, pageScores));
     }
 
     const scored = [];
@@ -1948,7 +2095,7 @@
       if (rank >= 0) scored.push({ item, rank, index });
     }
     scored.sort(
-      (a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item, preferredLower),
+      (a, b) => a.rank - b.rank || compareRecentThenFavAlpha(a.item, b.item, preferredLower, pageScores),
     );
     return scored.map((entry) => entry.item);
   }
@@ -2162,6 +2309,7 @@
     classifyDetailedField,
     isPaymentFieldKind,
     isIdentityFieldKind,
+    isPublicHandle,
     detectFieldGroup,
     pickFields,
     pickStructuredFields,
@@ -2185,6 +2333,10 @@
     extractRecoveryCodesFromCandidates,
     evaluatePasswordStrength,
     formatTotpDisplay,
+    isApiCredentialField,
+    localProject,
+    matchesProject,
+    isLoginSuggestion,
     rankLoginMatchesForQuery,
     matchDisplayedIdentityToEntry,
     registrableDomain,
