@@ -239,6 +239,7 @@ pub struct SharingPage {
     proof: Option<(Entity<ProofDialog>, Subscription)>,
     pending: Option<Pending>,
     composing: bool,
+    saving_invitation: bool,
     focus: FocusHandle,
 }
 
@@ -278,6 +279,7 @@ impl SharingPage {
             proof: None,
             pending: None,
             composing: false,
+            saving_invitation: false,
             focus: cx.focus_handle(),
         };
         page.reload(window, cx);
@@ -570,17 +572,20 @@ impl SharingPage {
             return self.present_prepared(true, window, cx);
         };
         let scope = match (all_vaults, self.role.as_str()) {
-            (true, "manager" | "coowner") => "tous vos coffres partagés actuels et futurs".to_string(),
-            (true, _) => "vos coffres partagés actuels".to_string(),
-            _ => format!("le coffre « {} »", vault.name),
+            (true, "manager" | "coowner") => tr("Current and future shared vaults").to_owned(),
+            (true, _) => tr("Existing shared vaults only").to_owned(),
+            _ => format!("{} « {} »", tr("Vault"), vault.name),
         };
-        let detail = format!(
-            "Après votre accord, {address} aura le droit « {} » sur {scope}. L’invitation sera valable 7 jours. Un brouillon s’ouvrira dans votre messagerie. Vous déciderez de l’envoyer.",
-            role_label(&self.role),
+        let mut detail = format!(
+            "{address} · {scope} · {}. {} {}",
+            tr(role_label(&self.role)),
+            tr("The invitation expires seven days after creation."),
+            tr("You can send the invitation using a draft or attach it yourself."),
         );
-        let detail = if self.role == "coowner" {
-            format!("{detail} Chaque propriétaire utilise son propre 2FA. Une fois l’accès accordé, vous ne pourrez plus retirer cette personne ni réduire ses droits.")
-        } else { detail };
+        if self.role == "coowner" {
+            detail.push(' ');
+            detail.push_str(tr("Each owner uses their own 2FA. Once approved, this owner cannot be removed or have their access reduced."));
+        }
         let text = inviter.localized_email(crate::language::code(), Some((&vault.name, all_vaults, &self.role)));
         let (vault_id, role) = (vault.id.clone(), self.role.clone());
         let pending = Pending {
@@ -599,11 +604,11 @@ impl SharingPage {
             completion: Completion::NewInvitation,
             needs_totp: true,
         };
-        self.ask("Préparer l’invitation".into(), detail, &vault.account_id, pending, window, cx);
+        self.ask(tr("Prepare invitation").into(), detail, &vault.account_id, pending, window, cx);
     }
 
     pub(crate) fn reopen_mail(&mut self, invite: &SentInvitation, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composing || self.proof.is_some() { return; }
+        if self.composing || self.saving_invitation || self.proof.is_some() { return; }
         let Some(data) = self.data.as_ref() else { return };
         let Some(vault) = data.vaults.iter().find(|v| v.id == invite.vault_id) else { return };
         let account = vault.account_id.clone();
@@ -612,7 +617,7 @@ impl SharingPage {
             return;
         };
         let text = inviter.localized_email(crate::language::code(), Some((&vault.name, invite.full_access, &invite.role)));
-        let detail = format!("Un brouillon s’ouvrira pour {}. La date d’expiration de l’invitation reste inchangée.", invite.email);
+        let detail = format!("{} · {} {}", invite.email, tr("The invitation expiry date stays the same."), tr("You can send the invitation using a draft or attach it yourself."));
         let invite = invite.clone();
         self.invite_error = None;
         let pending = Pending {
@@ -631,7 +636,7 @@ impl SharingPage {
             completion: Completion::ReopenedInvitation,
             needs_totp: true,
         };
-        self.ask("Rouvrir l’invitation".into(), detail, &account, pending, window, cx);
+        self.ask(tr("Reopen invitation").into(), detail, &account, pending, window, cx);
     }
 
     /// "Préparer l'invitation": for someone who already has LocalVault and sent their card.
@@ -920,7 +925,7 @@ impl SharingPage {
     }
 
     pub(crate) fn present_prepared(&mut self, mail: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composing || self.proof.is_some() { return; }
+        if self.composing || self.saving_invitation || self.proof.is_some() { return; }
         let Some(command) = self.prepared.as_ref().and_then(|invite| invite.action(mail)) else { return };
         let app_only = matches!(&command, Command::ComposeAppInvitation { .. });
         self.composing = true;
@@ -929,10 +934,17 @@ impl SharingPage {
         cx.notify();
         in_background(self.backend.clone(), window, cx, move |backend| backend(command), move |this, result, _, _| {
             this.composing = false;
-            if this.prepared.is_none() { return; }
+            let Some(prepared) = this.prepared.as_mut() else { return };
+            // A slow mail client must not replace the outcome of a manual save.
+            if this.saving_invitation || this.delivery_note.is_some() || this.invite_error.is_some() { return; }
             match result {
                 Err(message) => this.invite_error = Some(message.into()),
-                Ok(_) if !mail => this.delivery_note = Some("Fichier affiché. Transmettez-le en privé à la personne invitée.".into()),
+                Ok(answer) if !mail => {
+                    if let Some(file) = &mut prepared.file && let Some(name) = answer["file_name"].as_str() {
+                        file.name = name.to_owned();
+                    }
+                    this.delivery_note = Some(tr("File shown. Send it privately to the invited person.").into());
+                }
                 Ok(_) if app_only => this.delivery_note = Some("Vérifiez le brouillon dans votre messagerie avant de l’envoyer.".into()),
                 Ok(answer) if answer["composed"] == true => this.delivery_note = Some(invitation_sent_toast(&answer).into()),
                 Ok(answer) => this.invite_error = Some(invitation_sent_toast(&answer).into()),
@@ -949,6 +961,39 @@ impl SharingPage {
         self.copy(body, "Message copié.", window, cx);
     }
 
+    pub(crate) fn save_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_invitation || self.proof.is_some() { return; }
+        let Some(file) = self.prepared.as_ref().and_then(|invite| invite.file.as_ref()) else { return };
+        let token = file.token.clone();
+        let command = Command::SavePreparedInvitation {
+            contents: file.contents.clone(),
+            title: tr("Save invitation…").into(),
+        };
+        self.saving_invitation = true;
+        cx.notify();
+        in_background(self.backend.clone(), window, cx, move |backend| backend(command), move |this, outcome, _, _| {
+            this.saving_invitation = false;
+            let Some(file) = this.prepared.as_mut().and_then(|invite| invite.file.as_mut()) else { return };
+            if file.token != token { return; }
+            if matches!(&outcome, Ok(answer) if answer["cancelled"] == true) { return; }
+            this.delivery_note = None;
+            match outcome {
+                Ok(answer) if answer["exists"] == true => {
+                    this.invite_error = Some(tr("This file already exists. Choose a different name.").into());
+                }
+                response => {
+                    if let Ok(answer) = response && let Some(name) = answer["file_name"].as_str() {
+                        file.name = name.to_owned();
+                        this.invite_error = None;
+                        this.delivery_note = Some(tr("Invitation saved. Attach the file to your email and send it to the address above.").into());
+                    } else {
+                        this.invite_error = Some(tr("Could not save the invitation. Check the pending invitation and choose a writable folder.").into());
+                    }
+                }
+            }
+        });
+    }
+
     fn reset_invitation(&mut self) {
         self.prepared = None;
         self.invite_error = None;
@@ -958,7 +1003,7 @@ impl SharingPage {
     }
 
     pub(crate) fn invite_another(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.composing { return; }
+        if self.composing || self.saving_invitation { return; }
         self.reset_invitation();
         self.email.update(cx, |state, cx| {
             state.set_value(String::new(), window, cx);
@@ -977,6 +1022,10 @@ impl SharingPage {
                 .child(card_title(tr("Invitation ready")))
                 .child(div().text_size(px(14.)).child(prepared.email.clone())));
         let actions = actions_row()
+            .when(has_file && !self.saving_invitation, |row| row.child(
+                button("invite-save-file", tr("Save invitation…"), ButtonTone::Primary, true)
+                    .on_click(cx.listener(|this, _, window, cx| this.save_invitation(window, cx))),
+            ))
             .child(button("invite-copy-email", tr("Copy address"), ButtonTone::Secondary, true)
                 .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(invite) = &this.prepared { this.copy(invite.email.clone(), "Adresse copiée.", window, cx); }
@@ -987,7 +1036,7 @@ impl SharingPage {
                 })))
             .child(button("invite-copy-body", tr("Copy message"), ButtonTone::Secondary, true)
                 .on_click(cx.listener(|this, _, window, cx| this.copy_message(window, cx))))
-            .when(has_file && !self.composing, |row| row.child(
+            .when(has_file && !self.composing && !self.saving_invitation, |row| row.child(
                 button("invite-show-file", tr("Show file"), ButtonTone::Secondary, true)
                     .on_click(cx.listener(|this, _, window, cx| this.present_prepared(false, window, cx))),
             ));
@@ -998,12 +1047,12 @@ impl SharingPage {
             .when_some(self.delivery_note.clone(), |card, message| card.child(note(message)))
             .when_some(self.invite_error.clone(), |card, message| card.child(problem(message)))
             .child(note(if has_file {
-                tr("If no draft opens, copy these details into a new email and attach the invitation file.")
+                tr("If no draft opens, save the invitation and attach it to a new email. You can copy the address, subject and message below.")
             } else {
                 tr("If no draft opens, copy these details into a new email.")
             }))
             .child(actions)
-            .when(!self.composing, |card| card.child(actions_row()
+            .when(!self.composing && !self.saving_invitation, |card| card.child(actions_row()
                 .when(self.invite_error.is_some(), |row| row.child(
                     button("invite-retry", tr("Try opening draft again"), ButtonTone::Secondary, true)
                         .on_click(cx.listener(|this, _, window, cx| this.present_prepared(true, window, cx))),
@@ -1020,9 +1069,9 @@ impl SharingPage {
         let mut card = section_card()
             .child(card_title(if embedded { "Inviter une personne" } else { "2. Inviter une personne sur un coffre" }))
             .child(description(if embedded {
-                "Indiquez l’adresse et le niveau d’accès. Après confirmation, un brouillon s’ouvrira dans votre messagerie."
+                tr("Enter the email address and choose the access level.")
             } else {
-                "Choisissez le coffre, l’adresse et les droits. Après confirmation, un brouillon s’ouvrira dans votre messagerie."
+                tr("Choose a vault, an email address and an access level.")
             }));
         let shareable: Vec<&VaultInfo> = data.vaults.iter().filter(|vault| !vault.personal).collect();
         if shareable.is_empty() {

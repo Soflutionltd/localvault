@@ -863,6 +863,11 @@ mod tests {
                     json!({ "email": email, "role": role, "all_vaults": all_vaults, "vault_name": "Famille", "token": "test-invitation",
                         "expires_unix": 1900000000, "contents": "signed-file", "subject": "Invitation", "body": "Hello, open {file}", "file_name": "Invitation Famille.localvault" })
                 }
+                Command::SavePreparedInvitation { contents, .. } => {
+                    assert_eq!(contents, "signed-file");
+                    note("save".into());
+                    json!({ "file_name": "Shared.localvault" })
+                }
                 Command::PresentPreparedInvitation { contents, draft } => {
                     assert_eq!(contents, "signed-file");
                     if let Some((subject, body)) = draft {
@@ -874,6 +879,7 @@ mod tests {
                         }
                     } else {
                         note("file".into());
+                        return Ok(json!({ "revealed": true, "file_name": "Invitation Famille.localvault" }));
                     }
                     json!({ "composed": true, "attached": true })
                 }
@@ -1124,6 +1130,43 @@ mod tests {
             assert!(page.prepared_summary().is_none());
         });
         assert!(page.read_with(cx, |page, _| page.proof_dialog()).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn manual_delivery_reuses_the_signed_file_even_when_the_mail_app_reports_success(cx: &mut gpui_kit::TestAppContext) {
+        for email in ["offline@example.org", "available@example.org"] {
+            let Bench { center, asked, cx, _watch, .. } = bench(cx, true, Value::Null);
+            let family = Uuid::parse_str(FAMILY).unwrap();
+            center.update_in(cx, |center, window, cx| center.open_vault_page(family, Tab::People, window, cx));
+            cx.run_until_parked();
+            let page = center.read_with(cx, |center, _| center.sharing_page()).unwrap();
+            page.update_in(cx, |page, window, cx| {
+                page.type_email(email, window, cx);
+                page.invite_by_email(window, cx);
+            });
+            let proof = page.read_with(cx, |page, _| page.proof_dialog()).unwrap();
+            proof.update_in(cx, |proof, window, cx| {
+                proof.type_in("123456", "correct horse", window, cx);
+                proof.confirm(cx);
+            });
+            cx.run_until_parked();
+            page.update_in(cx, |page, window, cx| {
+                page.save_invitation(window, cx);
+                page.save_invitation(window, cx);
+            });
+            cx.run_until_parked();
+            page.update_in(cx, |page, window, cx| {
+                assert!(page.shown_invite_error().is_none());
+                page.copy_message(window, cx);
+            });
+            cx.run_until_parked();
+            assert_eq!(&asked.lock().unwrap()[1..], ["draft", "save", "copy Hello, open Shared.localvault"]);
+            page.update_in(cx, |page, window, cx| page.present_prepared(false, window, cx));
+            cx.run_until_parked();
+            page.update_in(cx, |page, window, cx| page.copy_message(window, cx));
+            cx.run_until_parked();
+            assert_eq!(&asked.lock().unwrap()[4..], ["file", "copy Hello, open Invitation Famille.localvault"]);
+        }
     }
 
     #[gpui_kit::test]

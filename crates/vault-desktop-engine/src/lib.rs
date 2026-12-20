@@ -940,6 +940,11 @@ pub enum Command {
         contents: String,
         draft: Option<(String, String)>,
     },
+    #[serde(skip)]
+    SavePreparedInvitation {
+        contents: String,
+        title: String,
+    },
     CreateEmailInvitation {
         #[serde(skip)]
         prepare_only: bool,
@@ -3743,19 +3748,35 @@ pub async fn dispatch(
             Ok(json!({ "ok": true }))
         }
         Command::PresentPreparedInvitation { contents, draft } => {
-            let file = vault_sync::parse_invitation(&contents).map_err(|err| err.to_string())?;
-            let vid = parse_uuid(&file.vault_id)?;
-            let pending = node_for_vault(state, vid)?.sent_invitations().map_err(|err| err.to_string())?;
-            if !pending.iter().any(|row| row.token == file.token && row.vault_id == vid
-                && row.email == file.email && row.role.as_str() == file.role && row.requested.is_none()) {
-                return Err("Cette invitation n’est plus en attente.".into());
-            }
+            let file = pending_invitation_file(state, &contents)?;
             if let Some((subject, body)) = draft {
                 compose_vault_invitation(state, &file, &contents, subject, body)
             } else {
                 let path = invitation_file::write_outgoing(&file.vault_name, &file.token, &contents)?;
                 open_path_in_os(&path, true)?;
-                Ok(json!({ "revealed": true }))
+                Ok(json!({ "revealed": true, "file_name": path.file_name().and_then(|name| name.to_str()) }))
+            }
+        }
+        Command::SavePreparedInvitation { contents, title } => {
+            let file = pending_invitation_file(state, &contents)?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            host.save_file(
+                FileDialog::titled(title)
+                    .file_name(invitation_file::file_name_for(&file.vault_name))
+                    .filter("LocalVault", &[invitation_file::INVITATION_EXTENSION]),
+                Box::new(move |picked| { let _ = tx.send(picked); }),
+            );
+            let Some(path) = rx.await.map_err(|err| err.to_string())? else {
+                return Ok(json!({ "cancelled": true }));
+            };
+            // The invitation may have expired or been withdrawn while the panel was open.
+            pending_invitation_file(state, &contents)?;
+            match invitation_file::save_copy(path, &contents) {
+                Ok(name) => Ok(json!({ "file_name": name })),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Ok(json!({ "exists": true }))
+                }
+                Err(err) => Err(err.to_string()),
             }
         }
         Command::CreateEmailInvitation {
@@ -7045,6 +7066,17 @@ fn with_account_store_mut<T>(
         session.node.notify_local_change();
     }
     outcome
+}
+
+fn pending_invitation_file(state: &AppState, contents: &str) -> Result<vault_sync::InvitationFile, String> {
+    let file = vault_sync::parse_invitation(contents).map_err(|err| err.to_string())?;
+    let vid = parse_uuid(&file.vault_id)?;
+    let pending = node_for_vault(state, vid)?.sent_invitations().map_err(|err| err.to_string())?;
+    if !pending.iter().any(|row| row.token == file.token && row.vault_id == vid
+        && row.email == file.email && row.role.as_str() == file.role && row.requested.is_none()) {
+        return Err("Cette invitation n’est plus en attente.".into());
+    }
+    Ok(file)
 }
 
 /// Open a draft only on an explicit mail action or for the legacy desktop client.

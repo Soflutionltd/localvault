@@ -106,6 +106,29 @@ pub(crate) fn file_name_for(vault_name: &str) -> String {
     format!("Invitation {clean}.{INVITATION_EXTENSION}")
 }
 
+/// Keep the file association when the user edits the proposed name. Never
+/// overwrite an earlier invitation or follow an existing destination symlink.
+pub(crate) fn save_copy(mut path: PathBuf, contents: &str) -> std::io::Result<String> {
+    use std::io::Write;
+    if !is_invitation_path(&path) {
+        path.add_extension(INVITATION_EXTENSION);
+    }
+    let name = path.file_name().and_then(|name| name.to_str())
+        .filter(|name| !name.chars().any(char::is_control))
+        .ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&path)?;
+    if let Err(error) = file.write_all(contents.as_bytes()).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok(name.to_owned())
+}
+
 /// Writes the invitation file where the mail app can attach it, in a folder of its own.
 pub fn write_outgoing(vault_name: &str, token_hint: &str, contents: &str) -> Result<PathBuf, String> {
     let short: String = token_hint
@@ -241,6 +264,27 @@ mod tests {
         assert!(!name.contains('/') && !name.contains(':'), "{name}");
         assert!(name.ends_with(".localvault"));
         assert_eq!(file_name_for("..."), "Invitation LocalVault.localvault");
+    }
+
+    #[test]
+    fn manual_copy_preserves_contents_and_never_replaces_an_existing_file() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let name = save_copy(dir.join("Invite"), "signed invitation").unwrap();
+        assert_eq!(name, "Invite.localvault");
+        let path = dir.join(name);
+        assert_eq!(save_copy(path.clone(), "other").unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "signed invitation");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+            let link = dir.join("Link.localvault");
+            symlink(&path, &link).unwrap();
+            assert!(save_copy(link, "other").is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "signed invitation");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
