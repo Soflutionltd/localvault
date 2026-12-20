@@ -5332,7 +5332,9 @@ function isForeignFrame(rulesText = "") {
       target.matches("input, fieldset") && credentialForm(target) === credentialForm(quickAccountField));
     if (changedAccess || !quickAccountField?.isConnected || quickAccountEmail !== detectDisplayedAccountEmail(quickAccountField)) {
       closeQuickSignIn(false);
-      scheduleQuickSignInCheck();
+      // A changed identity needs its own lookup immediately. Further DOM
+      // mutations must not keep postponing it behind the normal debounce.
+      scheduleQuickSignInCheck(null, false, true);
     }
   });
 
@@ -5870,7 +5872,7 @@ function isForeignFrame(rulesText = "") {
     requestAnimationFrame(() => searchInput.focus());
   }
 
-  function scheduleQuickSignInCheck(fieldResult = null, emailRequested = false) {
+  function scheduleQuickSignInCheck(fieldResult = null, emailRequested = false, immediate = false) {
     if (
       foreign ||
       window !== window.top ||
@@ -5952,7 +5954,7 @@ function isForeignFrame(rulesText = "") {
       if (reusable) render(fieldResult);
       else sendRuntimeMessage({ cmd: "matches", url: lookupUrl, includeLoginEmail: emailOnly }, render);
     };
-    if (fieldResult) check();
+    if (fieldResult || immediate) check();
     else quickCheckTimer = setTimeout(check, 260);
   }
 
