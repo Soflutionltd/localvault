@@ -1380,7 +1380,9 @@ function isForeignFrame(rulesText = "") {
         loginSuggestions.length === 0 &&
         (detailedKind === "email" || detailedKind === "username");
       if (hasIdentitySiblings || signupIdentities) {
-        const showLoginsFirst = loginSuggestions.length > 0 && !quickFillIfSingle && !inSignupForm;
+        // An empty preview would close the request and discard a matching identity.
+        const showLoginsFirst = loginSuggestions.length > 0 && !quickFillIfSingle && !inSignupForm &&
+          !fieldTypedQuery && !popupSearchQuery;
         if (showLoginsFirst) finalizeLoginPopup(loginSuggestions, false);
         askExtension({ cmd: "autofill_profiles" }, (profileResponse) => {
           if (!active()) return;

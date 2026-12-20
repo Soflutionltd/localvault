@@ -1176,7 +1176,8 @@ test('a timed out login search uses the localized message in the field menu', as
 });
 
 test('a mixed login form shows accounts before a slow profile lookup finishes', async (t) => {
-  const fixture = {slowProfiles:true, accounts:[], vaults:[], items:[
+  const fixture = {slowProfiles:true, accounts:[], vaults:[],
+    profiles:[{id:'profile',kind:'identity',title:'Visitor',subtitle:'visitor@example.org'}], items:[
     {id:'sample', kind:'login', title:'Example', username:'member@example.org', has_password:true},
   ]};
   await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
@@ -1200,6 +1201,10 @@ test('a mixed login form shows accounts before a slow profile lookup finishes', 
     await wait(1000);
     assert.equal(await phase(), 'done');
     assert.ok(await run('return fieldMenu.text().includes("member@example.org")'));
+    await page.evaluate("document.querySelector('[name=email]').value = 'visitor@example.org'");
+    await page.focus('[name=email]');
+    await wait(1200);
+    assert.ok(await run('return fieldMenu.text().includes("Visitor")'));
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
