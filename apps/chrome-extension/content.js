@@ -155,6 +155,9 @@ function isForeignFrame(rulesText = "") {
   let lastTypedSaveCandidate = null;
   let samePagePromptTimer = null;
   let otpQrBannerActive = false;
+  let recoveryCard = null;
+  let recoveryBatch = null;
+  let recoveryBusy = false;
 
   // Quick Sign-In floating pill & "Autres identifiants" panel (top frame only)
   const quickHost = document.createElement("div");
@@ -266,13 +269,20 @@ function isForeignFrame(rulesText = "") {
           JSON.stringify(changes.lv_prefs?.newValue?.enabledVaultIds)) {
         if (activePasskeyReqId) replyPasskey(activePasskeyReqId, {action:"cancel"});
         suggestionGeneration++;
+        lastLinkedItemId = null;
+        pendingOtpConfirmation = null;
+        closeRecoveryOffer();
+        recoveryBatch = null;
         pendingPayment = null;
         paymentGeneration++;
         suggestions = [];
         quickMatches = [];
         closePopup();
         closeQuickSignIn(false);
-        if (!changes.lv_browser_locked?.newValue) scheduleQuickSignInCheck();
+        if (!changes.lv_browser_locked?.newValue) {
+          scheduleQuickSignInCheck();
+          scheduleRecoveryScan();
+        }
       }
       if (!changes.lv_prefs?.newValue) return;
       const next = changes.lv_prefs.newValue;
@@ -294,6 +304,8 @@ function isForeignFrame(rulesText = "") {
         }
       }
       if (pageExcluded || !prefs.showSaveBanner || !prefs.desktopIntegration) {
+        closeRecoveryOffer();
+        recoveryBatch = null;
         if (saveOffer || activeSaveCandidate) dismissSaveFloatingBanner();
       }
       // The quick sign-in bar follows its setting at once.
@@ -3458,7 +3470,7 @@ function isForeignFrame(rulesText = "") {
       destination = null;
       lastTypedSaveCandidate = null;
     }
-    if (!otpQrBannerActive) {
+    if (!otpQrBannerActive && !recoveryCard) {
       bannerShadow.replaceChildren();
       if (bannerHost.isConnected) bannerHost.remove();
     }
@@ -3519,7 +3531,7 @@ function isForeignFrame(rulesText = "") {
   function maybePromptSaveOrUpdate(candidate, attempt = 0) {
     if (foreign || !candidate || hostStatus.browser_autofill_only) return;
     if (!candidate.password && !candidate.redirected && !(candidate.passwordless && candidate.username)) return;
-    if (otpQrBannerActive) return;
+    if (setupInProgress()) return;
     const targetUrl = candidate.url || location.href;
     if (pageExcluded || !prefs.showSaveBanner || !prefs.desktopIntegration) return;
     if (saveOffer?.saving) return;
@@ -3667,7 +3679,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function postOffer() {
-    if (!savePort || !saveOffer || saveOffer.saving) return false;
+    if (!savePort || !saveOffer || saveOffer.saving || setupInProgress()) return false;
     try {
       saveOffer.model.candidate.password = draftPassword(saveOffer);
       savePort.postMessage({type:"offer", id:saveOffer.id, model:saveOffer.model});
@@ -3692,7 +3704,7 @@ function isForeignFrame(rulesText = "") {
     port.onMessage.addListener((event) => {
       if (port === savePort && saveOffer && event.id === saveOffer.id) handleSaveEvent(saveOffer, event);
     });
-    if (!postOffer()) port.postMessage({type:"ready"});
+    if (!postOffer()) port.postMessage({type:"ready", suppressDraft: setupInProgress()});
   });
 
   function handleSaveEvent(offer, event) {
@@ -3730,7 +3742,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function showInlineSave(offer) {
-    if (offer !== saveOffer || offer.saving || otpQrBannerActive || savePort || pageExcluded) return;
+    if (offer !== saveOffer || offer.saving || setupInProgress() || savePort || pageExcluded) return;
     const card = LocalVaultSavePrompt(offer.model, event => handleSaveEvent(offer, event));
     offer.inline = card;
     bannerShadow.replaceChildren(card);
@@ -3742,7 +3754,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = [], note = "") {
-    if (otpQrBannerActive) return;
+    if (setupInProgress()) return;
     const vaultId = selectedDestination(candidate) || candidate.vaultId;
     if (vaultId && !vaults.some(v => v.id === vaultId)) {
       // A locked or removed destination must never turn into a save to a different vault.
@@ -3778,9 +3790,9 @@ function isForeignFrame(rulesText = "") {
   // --- 2FA QR Code automatic detection & linking (top frame only) ---
   const scannedQrNodes = new WeakMap();
   const handledOtpSecrets = new Set();
-  const handledRecoveryKeys = new Set();
   let lastLinkedItemId = null;
   let lastLinkedAt = 0;
+  let linkedDestination = null;
   /** @type {{ itemId: string, at: number, inFlight: boolean, fallbackCode: string } | null} */
   let pendingOtpConfirmation = null;
   let otpConfirmTimer = null;
@@ -4116,6 +4128,7 @@ function isForeignFrame(rulesText = "") {
       }
     }
 
+    if (recoveryCard) return;
     handledOtpSecrets.add(otp.secret);
     showOtpQrBanner(otp, accounts, {
       vaults: writableVaults,
@@ -4132,6 +4145,7 @@ function isForeignFrame(rulesText = "") {
       clearTimeout(samePagePromptTimer);
       samePagePromptTimer = null;
     }
+    if (saveOffer || activeSaveCandidate) dismissSaveFloatingBanner(false);
     otpQrBannerActive = true;
 
     const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -4721,6 +4735,7 @@ function isForeignFrame(rulesText = "") {
         const savedItemId = res.item_id || payload.itemId || null;
         lastLinkedItemId = savedItemId;
         lastLinkedAt = Date.now();
+        linkedDestination = {accountId:res.account_id, vaultId:res.vault_id};
         if (savedItemId) {
           remembered = detect.remember(savedItemId, Date.now());
         }
@@ -4758,8 +4773,10 @@ function isForeignFrame(rulesText = "") {
           statusLine.textContent = `${verb} au compte LocalVault.`;
         }
         actions.remove();
+        otpQrBannerActive = false;
+        scheduleRecoveryScan();
         setTimeout(() => {
-          otpQrBannerActive = false;
+          if (card.parentNode !== bannerShadow) return;
           bannerShadow.replaceChildren();
           if (bannerHost.isConnected) bannerHost.remove();
         }, 2400);
@@ -4802,7 +4819,7 @@ function isForeignFrame(rulesText = "") {
   }
 
   function collectRecoveryCodesOnPage({ requireContext = true } = {}) {
-    if (foreign || !document.body) return [];
+    if (foreign || window !== window.top || !document.body) return [];
     const pageText = document.body.innerText || "";
     if (requireContext && !detect.hasRecoveryContext(pageText)) return [];
 
@@ -4833,7 +4850,8 @@ function isForeignFrame(rulesText = "") {
       if (text.length < 6 || text.length > 600) continue;
       if (node.tagName !== "PRE" && text.length > 60) continue;
       const rect = node.getBoundingClientRect();
-      if (rect.width < 20 || rect.height < 10) continue;
+      if (rect.width < 20 || rect.height < 10 ||
+          (node.checkVisibility && !node.checkVisibility({opacityProperty:true, visibilityProperty:true}))) continue;
 
       if (node.tagName === "PRE" && /[\r\n]/.test(text)) {
         addCandidate(node, text);
@@ -4862,28 +4880,92 @@ function isForeignFrame(rulesText = "") {
     return best;
   }
 
-  function scheduleRecoveryScan() {
-    if (foreign || pageExcluded || !prefs.desktopIntegration || prefs.showSaveBanner === false) return;
-    if (recoveryScanTimer) clearTimeout(recoveryScanTimer);
-    recoveryScanTimer = setTimeout(async () => {
-      recoveryScanTimer = null;
-      const codes = collectRecoveryCodesOnPage({ requireContext: true });
-      if (!codes.length) return;
-      const signature = codes.map((c) => c.code).join("|");
-      if (handledRecoveryKeys.has(signature)) return;
-
-      const matchRes = await new Promise((resolve) => {
-        sendRuntimeMessage({ cmd: "matches", url: location.href }, (res) => resolve(res));
-      });
-      if (!matchRes || matchRes.ok === false || matchRes.offline || matchRes.locked) return;
-
-      handledRecoveryKeys.add(signature);
-      const accounts = Array.isArray(matchRes.matches) ? matchRes.matches : [];
-      showRecoveryCodesBanner(codes, accounts);
-    }, 600);
+  function setupInProgress() {
+    return otpQrBannerActive || recoveryBusy || !!recoveryCard || detect.isRecoveryCodesPage(location.href);
   }
 
-  function showRecoveryCodesBanner(codes, accounts) {
+  function closeRecoveryOffer() {
+    if (recoveryCard?.parentNode === bannerShadow) {
+      bannerShadow.replaceChildren();
+      bannerHost.remove();
+    }
+    recoveryCard = null;
+  }
+
+  function canOfferRecovery() {
+    return window === window.top && !pageExcluded && prefs.desktopIntegration &&
+      prefs.showSaveBanner !== false && !hostStatus.browser_autofill_only && !otpQrBannerActive;
+  }
+
+  async function recoveryTargets(url) {
+    const [site, scope] = await Promise.all([
+      sendRuntimeMessageAsync({cmd:"matches", url}),
+      sendRuntimeMessageAsync({cmd:"recovery_vaults"}),
+    ]);
+    if (!site?.ok || site.locked || !Array.isArray(site.matches) ||
+        !scope?.ok || !Array.isArray(scope.vaults)) return null;
+    // Older hosts resolve a shared vault to the first open account. Only a
+    // personal vault with a single open account is unambiguous on those hosts.
+    const open = scope.accounts?.filter(account => account.unlocked);
+    const vaults = scope.vaults.filter(v => v.id && v.account_id && !v.autofill_only &&
+      (scope.scoped_recovery_save === true ||
+        (v.kind === "personal" && open?.length === 1 && open[0].id === v.account_id)) &&
+      ["owner", "editor", "admin", "manager", "coowner"].includes(v.role));
+    const accounts = site.matches.filter(item => item.id && !item.autofill_only &&
+      vaults.some(v => v.id === item.vault_id && v.account_id === item.account_id));
+    return {accounts, vaults};
+  }
+
+  function scheduleRecoveryScan() {
+    // A continuously changing dashboard must not postpone detection indefinitely.
+    if (!canOfferRecovery() || recoveryScanTimer || recoveryBusy) return;
+    recoveryScanTimer = setTimeout(async () => {
+      recoveryScanTimer = null;
+      if (!canOfferRecovery()) return;
+      const codes = collectRecoveryCodesOnPage();
+      if (!codes.length) {
+        closeRecoveryOffer();
+        recoveryBatch = null;
+        return;
+      }
+      const url = location.href;
+      const generation = suggestionGeneration;
+      const stillCurrent = () => generation === suggestionGeneration && url === location.href &&
+        canOfferRecovery() && sameBatch(collectRecoveryCodesOnPage());
+      const sameBatch = entries => entries.length === codes.length &&
+        entries.every((entry, index) => entry.code === codes[index].code);
+      // Keep only a digest after the offer is closed, never a copy of the codes.
+      const bytes = new TextEncoder().encode(codes.map(entry => entry.code).join("\n"));
+      const fingerprint = crypto.subtle
+        ? new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).join(",")
+        : null;
+      if (generation !== suggestionGeneration || url !== location.href || !canOfferRecovery()) return;
+      if (fingerprint ? recoveryBatch === fingerprint : recoveryCard?.isCurrent()) return;
+      closeRecoveryOffer();
+      if (saveOffer?.saving) return;
+      if (saveOffer || activeSaveCandidate) dismissSaveFloatingBanner(false);
+      recoveryBusy = true;
+      const targets = await recoveryTargets(url);
+      recoveryBusy = false;
+      if (!stillCurrent()) return scheduleRecoveryScan();
+      if (!targets || !targets.vaults.length) return;
+      recoveryBatch = fingerprint;
+      showRecoveryCodesBanner(codes, targets, stillCurrent);
+    }, 350);
+  }
+
+  function showRecoveryCodesBanner(codes, {accounts, vaults}, stillCurrent) {
+    const recoveryText = {
+      choose: ["Choose a login", "Choisir un identifiant", "Elegir una cuenta", "Scegli un account", "Zugang wählen", "Escolher uma conta"],
+      create: ["+ New login", "+ Nouvel identifiant", "+ Nueva cuenta", "+ Nuovo account", "+ Neuer Zugang", "+ Nova conta"],
+      title: ["2FA recovery codes detected", "Codes de secours 2FA détectés", "Códigos de recuperación 2FA detectados", "Codici di recupero 2FA rilevati", "2FA-Wiederherstellungscodes erkannt", "Códigos de recuperação 2FA detetados"],
+      link: ["Save to", "Enregistrer dans", "Guardar en", "Salva in", "Speichern in", "Guardar em"],
+      save: ["Save codes", "Enregistrer les codes", "Guardar códigos", "Salva codici", "Codes speichern", "Guardar códigos"],
+      cancel: ["Dismiss", "Ignorer", "Descartar", "Ignora", "Schließen", "Ignorar"],
+      error: ["Could not save codes.", "Impossible d’enregistrer les codes.", "No se pudieron guardar los códigos.", "Impossibile salvare i codici.", "Codes konnten nicht gespeichert werden.", "Não foi possível guardar os códigos."],
+      saved: ["Codes saved in LocalVault.", "Codes enregistrés dans LocalVault.", "Códigos guardados en LocalVault.", "Codici salvati in LocalVault.", "Codes in LocalVault gespeichert.", "Códigos guardados no LocalVault."],
+    };
+    const label = key => recoveryText[key][Math.max(0, cardLocale)];
     const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
     const bg = dark ? "#1c1c1e" : "#ffffff";
     const surface = dark ? "#2c2c2e" : "#f4f6fa";
@@ -4898,7 +4980,7 @@ function isForeignFrame(rulesText = "") {
       `border:1px solid ${border}`,
       "border-radius:14px",
       "padding:14px 16px",
-      "width:356px",
+      "width:min(356px, calc(100vw - 28px))", "box-sizing:border-box", "max-height:calc(100dvh - 28px)", "overflow:auto",
       "box-shadow:0 16px 42px rgba(0,0,0,0.24)",
       'font:13px/1.4 -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif',
       "display:flex",
@@ -4912,7 +4994,7 @@ function isForeignFrame(rulesText = "") {
     const titleWrap = document.createElement("div");
     titleWrap.style.cssText = "min-width:0;flex:1;";
     const heading = document.createElement("div");
-    heading.textContent = `${codes.length} codes de secours 2FA détectés`;
+    heading.textContent = `${label("title")} (${codes.length})`;
     heading.style.cssText = "font-weight:700;font-size:13.5px;";
     const subline = document.createElement("div");
     subline.textContent = location.hostname.replace(/^www\./, "");
@@ -4922,38 +5004,43 @@ function isForeignFrame(rulesText = "") {
 
     const preview = document.createElement("div");
     preview.style.cssText = "display:grid;grid-template-columns:1fr 1fr;gap:5px;";
-    for (const entry of codes.slice(0, 6)) {
+    for (const entry of codes) {
       const pill = document.createElement("div");
-      pill.textContent = `${entry.code.slice(0, 2)}••••${entry.code.slice(-2)}`;
+      pill.textContent = "•".repeat(Math.min(10, entry.code.length));
       pill.style.cssText = `background:${surface};border:1px solid ${border};border-radius:7px;padding:4px 7px;text-align:center;font:600 11.5px ui-monospace,Menlo,monospace;color:${fg};`;
       preview.append(pill);
     }
-    if (codes.length > 6) {
-      const more = document.createElement("div");
-      more.textContent = `+ ${codes.length - 6} autres codes`;
-      more.style.cssText = `grid-column:1 / -1;text-align:center;font-size:11.5px;color:${sub};`;
-      preview.append(more);
-    }
-
     const selectLabel = document.createElement("label");
-    selectLabel.textContent = "Associer à l'identifiant LocalVault";
+    selectLabel.textContent = label("link");
     selectLabel.style.cssText = `font-size:11.5px;font-weight:600;color:${sub};display:flex;flex-direction:column;gap:4px;`;
     const select = document.createElement("select");
     select.style.cssText = `background:${surface};color:${fg};border:1px solid ${border};border-radius:9px;padding:7px 9px;font-size:12.5px;width:100%;`;
 
-    const preferredId = lastLinkedItemId || detect.readRemembered(remembered, Date.now());
+    const preferredId = Date.now() - lastLinkedAt < 5 * 60_000 ? lastLinkedItemId : null;
+    const choose = document.createElement("option");
+    choose.value = "";
+    choose.textContent = label("choose");
+    select.append(choose);
+    const destinations = new Map();
+    const linked = accounts.filter(item => item.id === preferredId &&
+      item.account_id === linkedDestination?.accountId && item.vault_id === linkedDestination?.vaultId);
     for (const acc of accounts) {
       const opt = document.createElement("option");
-      opt.value = acc.id;
+      opt.value = JSON.stringify([acc.account_id, acc.vault_id, acc.id]);
       opt.textContent = acc.username ? `${acc.title} (${acc.username})` : acc.title;
-      if (preferredId && acc.id === preferredId) opt.selected = true;
+      const vault = vaults.find(v => v.id === acc.vault_id && v.account_id === acc.account_id);
+      destinations.set(opt.value, {vault, target:acc});
+      opt.textContent = [opt.textContent, acc.account_name, vault?.name].filter(Boolean).join(" · ");
+      if (linked.length === 1 && acc === linked[0] && acc.has_totp) opt.selected = true;
       select.append(opt);
     }
-    const newOpt = document.createElement("option");
-    newOpt.value = "__new__";
-    newOpt.textContent = "+ Créer un nouvel identifiant pour ce site";
-    if (!accounts.length) newOpt.selected = true;
-    select.append(newOpt);
+    for (const vault of vaults) {
+      const newOpt = document.createElement("option");
+      newOpt.value = JSON.stringify([vault.account_id, vault.id]);
+      destinations.set(newOpt.value, {vault});
+      newOpt.textContent = [label("create"), vault.account_name, vault.name].filter(Boolean).join(" · ");
+      select.append(newOpt);
+    }
     selectLabel.append(select);
 
     const statusLine = document.createElement("div");
@@ -4963,57 +5050,62 @@ function isForeignFrame(rulesText = "") {
     actions.style.cssText = "display:flex;gap:8px;";
     const saveBtn = document.createElement("button");
     saveBtn.type = "button";
-    saveBtn.textContent = `Enregistrer les ${codes.length} codes`;
+    saveBtn.textContent = label("save");
     saveBtn.style.cssText = `flex:1;border:0;border-radius:9px;padding:8px 12px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
 
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
-    closeBtn.textContent = "Ignorer";
+    closeBtn.textContent = label("cancel");
     closeBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:8px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
 
-    closeBtn.addEventListener("click", () => {
-      bannerShadow.replaceChildren();
-      if (bannerHost.isConnected) bannerHost.remove();
-    });
-
-    saveBtn.addEventListener("click", () => {
-      saveBtn.disabled = true;
-      const isNew = select.value === "__new__";
-      const payload = isNew
-        ? {
-            cmd: "save",
-            kind: "login",
-            title: document.title || location.hostname.replace(/^www\./, ""),
-            url: location.href,
-            recoveryCodes: codes,
-          }
-        : {
-            cmd: "save",
-            itemId: select.value,
-            recoveryCodes: codes,
-          };
-
+    closeBtn.addEventListener("click", closeRecoveryOffer);
+    saveBtn.disabled = !select.value;
+    select.addEventListener("change", () => { saveBtn.disabled = !select.value; });
+    saveBtn.addEventListener("click", async () => {
+      if (!select.value || saveBtn.disabled || recoveryCard !== card) return;
+      saveBtn.disabled = select.disabled = true;
+      const {vault, target} = destinations.get(select.value);
+      const live = await recoveryTargets(location.href);
+      if (recoveryCard !== card) return;
+      if (!stillCurrent() || !live?.vaults.some(v => v.id === vault.id && v.account_id === vault.account_id) ||
+          (target && !live.accounts.some(item => item.id === target.id && item.vault_id === vault.id &&
+            item.account_id === vault.account_id && item.username === target.username))) {
+        closeRecoveryOffer();
+        recoveryBatch = null;
+        scheduleRecoveryScan();
+        return;
+      }
+      const payload = {
+        cmd:"save", accountId:vault.account_id, vaultId:vault.id, recoveryCodes:codes,
+        ...(target ? {itemId:target.id} : {
+          kind:"login", title:document.title || location.hostname, url:location.origin,
+        }),
+      };
       sendRuntimeMessage(payload, (res) => {
-        if (!res || res.ok === false) {
+        if (recoveryCard !== card) return;
+        select.disabled = false;
+        if (res?.ok !== true) {
           saveBtn.disabled = false;
           statusLine.style.display = "block";
           statusLine.style.color = "#ef4444";
-          statusLine.textContent = res?.error || "Impossible d'enregistrer les codes de secours.";
+          statusLine.textContent = label("error");
           return;
         }
         statusLine.style.display = "block";
         statusLine.style.color = "#16a34a";
-        statusLine.textContent = `${codes.length} codes de secours enregistrés dans LocalVault.`;
+        statusLine.textContent = label("saved");
         actions.remove();
+        select.disabled = true;
         setTimeout(() => {
-          bannerShadow.replaceChildren();
-          if (bannerHost.isConnected) bannerHost.remove();
+          if (recoveryCard === card) closeRecoveryOffer();
         }, 2200);
       });
     });
 
     actions.append(saveBtn, closeBtn);
     card.append(head, preview, selectLabel, statusLine, actions);
+    card.isCurrent = stillCurrent;
+    recoveryCard = card;
     bannerShadow.replaceChildren(card);
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }
@@ -6106,6 +6198,7 @@ function isForeignFrame(rulesText = "") {
         autofilledLoginFields.delete(target);
         if (!password && ["username", "email"].includes(kind)) {
           remembered = null;
+          lastLinkedItemId = null;
           lastFilledLogin = null;
           sendRuntimeMessage({ cmd: "clear-login-flow" });
         }
@@ -6878,6 +6971,12 @@ function isForeignFrame(rulesText = "") {
   window.navigation?.addEventListener("currententrychange", (event) => {
     if (!isRuntimeAlive() || event.from?.url === location.href) return;
     closeQuickSignIn(false, quickTarget?.isConnected);
+    closeRecoveryOffer();
+    recoveryBatch = null;
+    if (detect.isRecoveryCodesPage(location.href) && (saveOffer || activeSaveCandidate)) {
+      dismissSaveFloatingBanner(false);
+    }
+    scheduleRecoveryScan();
     scheduleQuickSignInCheck();
   });
 
@@ -6885,6 +6984,7 @@ function isForeignFrame(rulesText = "") {
   window.addEventListener("focus", () => {
     if (!isRuntimeAlive()) return;
     checkQuickTarget();
+    scheduleRecoveryScan();
     if (quickHost.isConnected) return;
     quickOpeningRetries = 0;
     scheduleQuickSignInCheck();

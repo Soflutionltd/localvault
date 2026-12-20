@@ -5440,7 +5440,9 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                     })
                 })
                 .collect();
-            Ok(json!({ "vaults": all, "accounts": accounts_out }))
+            Ok(json!({
+                "vaults": all, "accounts": accounts_out, "scoped_recovery_save": !is_mcp,
+            }))
         }
         "cache_favicon" => {
             if is_mcp {
@@ -5774,7 +5776,15 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             {
                 return Err("coffre non autorisé pour ce navigateur".into());
             }
-            let target_acc_id = if let Some(item_uuid) = existing_item_id {
+            // Shared vault IDs are not account IDs. A recovery offer names the
+            // exact writable account and vault that the user just confirmed.
+            let recovery_scope = scope.filter(|_| !is_mcp && request["recovery_codes"].is_array());
+            let target_acc_id = if let Some(account) = recovery_scope {
+                if requested_vault_id.is_none() {
+                    return Err("Missing recovery vault".into());
+                }
+                account.to_owned()
+            } else if let Some(item_uuid) = existing_item_id {
                 find_account_for_item(state, item_uuid)?
             } else if let Some(vid) = requested_vault_id {
                 find_account_for_vault(state, vid)?
@@ -5785,6 +5795,12 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 let existing = match existing_item_id {
                     Some(item_uuid) => {
                         let found = ui(store.get_item(item_uuid))?;
+                        if recovery_scope.is_some()
+                            && (Some(found.vault_id) != requested_vault_id
+                                || found.archived || found.purged || found.kind != ItemKind::Login)
+                        {
+                            return Err("Recovery destination changed".into());
+                        }
                         if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
                             return Err("coffre non autorisé pour ce navigateur".into());
                         }
@@ -5990,6 +6006,8 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 let saved = ui(store.with_origin(writer, |store| store.put_item(vault_id, draft)))?;
                 let totp = saved.totp_uri.as_deref().and_then(|uri| totp_now(uri).ok());
                 Ok(json!({
+                    "account_id": target_acc_id,
+                    "vault_id": saved.vault_id,
                     "item_id": saved.id,
                     "updated": existing.is_some(),
                     "totp": totp.as_ref().map(|c| c.code.clone()),
@@ -9954,6 +9972,27 @@ mod tests {
         assert_eq!(revealed["item_id"].as_str().unwrap(), item_id);
         assert_eq!(revealed["totp"].as_str().unwrap().len(), 6);
 
+        let wrong_account = handle_ipc(
+            &state,
+            json!({
+                "cmd": "save", "scope_account_id": "unavailable",
+                "vault_id": vault_id, "item_id": item_id, "recovery_codes": [],
+            }),
+        )
+        .unwrap();
+        assert_eq!(wrong_account["ok"], false);
+        let scoped = handle_ipc(
+            &state,
+            json!({
+                "cmd": "save", "scope_account_id": PRIMARY_ACCOUNT_ID,
+                "vault_id": vault_id, "item_id": item_id, "recovery_codes": [],
+            }),
+        )
+        .unwrap();
+        assert_eq!(scoped["ok"], true);
+        assert_eq!(scoped["account_id"], PRIMARY_ACCOUNT_ID);
+        assert_eq!(scoped["vault_id"], vault_id.to_string());
+
         // Save recovery codes without clobbering existing fields
         let with_codes = handle_ipc(
             &state,
@@ -10580,6 +10619,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(vaults["vaults"].as_array().unwrap().len(), 1);
+        assert_eq!(vaults["scoped_recovery_save"], true);
         assert_eq!(vaults["vaults"][0]["id"], team_vault.to_string());
 
         // list_items returns empty in autofill_only mode

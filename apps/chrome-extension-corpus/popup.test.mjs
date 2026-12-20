@@ -146,6 +146,15 @@ before(async () => {
         if (command.cmd === "passkey_sign") return {ok:true, credential_id_b64:command.credential_id,
           client_data_json_b64:'Ag', authenticator_data_b64:'BA', signature_b64:'BQ', user_handle_b64:'Bg'};
         if (command.cmd === "save") {
+          if (fixture.recovery) {
+            if (command.totp_uri) return {ok:true, item_id:command.item_id, account_id:'one', vault_id:'v'};
+            const {writes = 0} = await chrome.storage.session.get("writes");
+            await chrome.storage.session.set({writes:writes + 1, recoverySave:{
+              id:command.item_id, count:command.recovery_codes.length, account:command.scope_account_id, vault:command.vault_id,
+              onlyCodes:!command.password && !command.totp_uri && !command.username,
+            }});
+            return {ok:true};
+          }
           if (fixture.editFields) {
             const item = items.find(row => row.id === command.item_id);
             if (!item) return {ok:false};
@@ -159,7 +168,7 @@ before(async () => {
         if (command.cmd === "vaults" && fixture.desktopLocked) {
           return {ok:false,unlocked:false,error:'coffre verrouillé'};
         }
-        if (command.cmd === "vaults") return {ok: true, accounts, vaults};
+        if (command.cmd === "vaults") return {ok: true, accounts, vaults, scoped_recovery_save:fixture.recovery};
         if (command.cmd === "matches") return {ok: true, matches: (fixture.siteItems || items).map(
           row => ({...row, login_email:command.include_login_email ? row.login_email : undefined})), locked_accounts: fixture.lockedAccounts || [], requested: command.vault_ids, scope: command.scope_account_id};
         if (command.cmd === "list_items" && fixture.globalSearch) {
@@ -262,6 +271,27 @@ before(async () => {
         return !!(await sendRuntimeMessageAsync({cmd:'get-login-flow',url:location.href})).flow;
       },
       notice() { return bannerShadow.textContent + noticeShadow.textContent; },
+      linkSetup() {
+        saveOffer = {id:123, model:{candidate:{username:"old@example.org"}}};
+        showOtpQrBanner({issuer:"Example",account:"new@example.org",uri:"test-only"}, [
+          {id:"new", title:"Example", username:"new@example.org", _fromDomainMatch:true},
+        ], {hasDomainMatch:true});
+        bannerShadow.lastElementChild.lastElementChild.firstElementChild.click();
+      },
+      linked() { return lastLinkedItemId === "new"; },
+      async legacyTargets() { return (await recoveryTargets(location.href))?.vaults.length; },
+      expireSetup() {
+        lastLinkedAt = 0;
+        remembered = detect.remember("old", Date.now());
+      },
+      recovery() {
+        if (!recoveryCard?.isConnected) return null;
+        const select = recoveryCard.querySelector("select");
+        return {id:select.value ? JSON.parse(select.value)[2] : "", disabled:recoveryCard.querySelector("button")?.disabled,
+          masked:!/[0-9]{9}/.test(recoveryCard.textContent),
+          offered:!!saveOffer, choices:Array.from(select.options, option => option.value ? JSON.parse(option.value) : [])};
+      },
+      saveRecovery() { recoveryCard.querySelector("button").click(); },
       showStatus() {
         showSaveToast('Example');
         const status = noticeShadow.querySelector('[role=status]');
@@ -1209,6 +1239,71 @@ test('a mixed login form shows accounts before a slow profile lookup finishes', 
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
     await control.evaluate("return chrome.storage.session.remove('profileRead')");
+  }
+});
+
+test('a French two-factor grid replaces the QR prompt and requires a confirmed destination', async () => {
+  const fixture = {recovery:true, accounts:[], vaults:[
+    {id:'v',account_id:'one',name:'Personal',role:'owner'},
+    {id:'v',account_id:'two',name:'Shared',role:'editor'},
+    {id:'read',account_id:'one',name:'Shared',role:'readonly'},
+  ], items:['old','new','other'].map(id => ({
+    id, account_id:'one', vault_id:id === 'other' ? 'read' : 'v', title:'Example', kind:'login',
+    username:id + '@example.org', has_password:true, has_totp:true,
+  }))};
+  await control.evaluate("return chrome.storage.session.remove(['writes','recoverySave'])");
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html?quick-fr');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await run('fieldMenu.linkSetup()');
+    for (let i = 0; i < 50 && !await run('return fieldMenu.linked()'); i++) await wait(25);
+    assert.ok(await run('return fieldMenu.linked()'));
+    await page.evaluate(`history.pushState(null, '', '/settings/authentication/recovery-codes');
+      document.body.innerHTML = '<main><h1>Vérifiez votre compte</h1><p>Codes à usage unique</p><div id="grid"></div></main>';
+      for (let i = 0; i < 8; i++) {
+        const cell = document.createElement('div');
+        cell.textContent = String(100000000 + i * 10472951);
+        document.getElementById('grid').append(cell);
+      }`);
+    await wait(500);
+    assert.equal(await run('return fieldMenu.recovery()'), null);
+    await page.evaluate(`document.querySelector('h1').textContent =
+      'Passez en revue et enregistrez vos codes d’authentification à 2 facteurs';
+      document.body.append(document.createElement('aside'));
+      window.churn = setInterval(() => document.querySelector('aside').textContent = 'Updated', 50);`);
+    await wait(950);
+    const card = await run('return fieldMenu.recovery()');
+    assert.equal(card?.id, 'new');
+    assert.equal(card.disabled, false);
+    assert.equal(card.masked, true);
+    assert.equal(card.offered, false);
+    assert.ok(!card.choices.some(([, vault]) => vault === 'read'));
+    assert.deepEqual(card.choices.slice(-2), [['one','v'],['two','v']]);
+    await page.evaluate('clearInterval(window.churn)');
+    await wait(1350);
+    assert.equal((await run('return fieldMenu.recovery()'))?.id, 'new', 'QR expiry must not close recovery');
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get('writes')"), {});
+    await run('fieldMenu.saveRecovery(); fieldMenu.saveRecovery()');
+    await wait(400);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get(['writes','recoverySave'])"),
+      {writes:1,recoverySave:{id:'new',count:8,onlyCodes:true,account:'one',vault:'v'}});
+    await run('fieldMenu.expireSetup()');
+    await page.evaluate("document.getElementById('grid').firstChild.textContent = String(500000000 + 23)");
+    await wait(650);
+    const ambiguous = await run('return fieldMenu.recovery()');
+    assert.equal(ambiguous?.id, '');
+    assert.equal(ambiguous.disabled, true);
+    await control.evaluate("return chrome.storage.local.get('fixture').then(({fixture}) => chrome.storage.local.set({fixture:{...fixture, recovery:false}}))");
+    assert.equal(await run('return fieldMenu.legacyTargets()'), 0);
+    await control.evaluate("return chrome.storage.local.set({lv_browser_locked:true})");
+    await wait(150);
+    assert.equal(await run('return fieldMenu.recovery()'), null);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate("return chrome.storage.session.remove(['writes','recoverySave'])");
   }
 });
 

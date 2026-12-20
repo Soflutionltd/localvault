@@ -979,7 +979,8 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     session = fetchedSession || {};
   }
   const pending = session.pendingSave?.[activeTabId] || session.pendingSave;
-  pendingSave = pending?.tabId === activeTabId && (pending.expiresAt === null || pending.expiresAt > Date.now()) &&
+  pendingSave = globalThis.localVaultSetupTab !== activeTabId && !detect.isRecoveryCodesPage(pageInfo.url) &&
+    pending?.tabId === activeTabId && (pending.expiresAt === null || pending.expiresAt > Date.now()) &&
     pageInfo.url && new URL(pending.url).origin === new URL(pageInfo.url).origin ? pending : null;
   if (session.openCreateKind) {
     createKind = session.openCreateKind;
