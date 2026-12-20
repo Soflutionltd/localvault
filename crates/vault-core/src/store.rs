@@ -4682,8 +4682,15 @@ impl Store {
         let mut passkeys_vault_deferred = 0u64;
         let total_items = parsed.items.len() as u64;
 
+        let mut review = Vec::new();
         for mut entry in parsed.items {
+            let record = |draft: &ItemDraft, reason| {
+                let label = draft.urls.iter().find_map(|url| crate::model::normalize_host(url))
+                    .unwrap_or_else(|| draft.title.chars().filter(|ch| !ch.is_control()).take(100).collect());
+                (label, entry.collection_name.clone().unwrap_or_default(), draft.passkeys.len() as u64, reason)
+            };
             if entry.draft.totp_uri.as_ref().is_some_and(|uri| crate::totp::totp_now(uri).is_err()) {
+                review.push(record(&entry.draft, "invalid_totp"));
                 deferrals.invalid_totp += 1;
                 continue;
             }
@@ -4707,6 +4714,7 @@ impl Store {
             } else if transfer {
                 use AppleVaultTarget::*;
                 if entry.draft.kind != ItemKind::Login {
+                    review.push(record(&entry.draft, "unsupported"));
                     deferrals.unsupported += 1;
                     continue;
                 }
@@ -4725,6 +4733,7 @@ impl Store {
                         // An existing login in another vault must not leave an empty vault behind.
                         if !matches!(cxf_match(&all_existing, &entry.draft, None, true, reviewed.then_some(&writable_vaults)), CxfMatch::New) {
                             passkeys_unmatched += key_count;
+                            review.push(record(&entry.draft, "unmatched_login"));
                             deferrals.unmatched_login += 1;
                             continue;
                         }
@@ -4736,10 +4745,30 @@ impl Store {
                         }
                         id
                     }
-                    Unassigned => { passkeys_vault_deferred += key_count; deferrals.unassigned += 1; continue; }
-                    Missing => { passkeys_vault_deferred += key_count; deferrals.missing_vault += 1; continue; }
-                    Ambiguous => { passkeys_vault_deferred += key_count; deferrals.ambiguous_vault += 1; continue; }
-                    ReadOnly => { passkeys_vault_deferred += key_count; deferrals.read_only += 1; continue; }
+                    Unassigned => {
+                        passkeys_vault_deferred += key_count;
+                        review.push(record(&entry.draft, "unassigned"));
+                        deferrals.unassigned += 1;
+                        continue;
+                    }
+                    Missing => {
+                        passkeys_vault_deferred += key_count;
+                        review.push(record(&entry.draft, "missing_vault"));
+                        deferrals.missing_vault += 1;
+                        continue;
+                    }
+                    Ambiguous => {
+                        passkeys_vault_deferred += key_count;
+                        review.push(record(&entry.draft, "ambiguous_vault"));
+                        deferrals.ambiguous_vault += 1;
+                        continue;
+                    }
+                    ReadOnly => {
+                        passkeys_vault_deferred += key_count;
+                        review.push(record(&entry.draft, "read_only"));
+                        deferrals.read_only += 1;
+                        continue;
+                    }
                 }
             } else if !name.is_empty() {
                 self.resolve_1pux_target_vault(name, "", &mut vaults_created)?
@@ -4747,6 +4776,7 @@ impl Store {
                 default_vault.ok_or(Error::AmbiguousImport)?
             } else {
                 passkeys_vault_deferred += key_count;
+                review.push(record(&entry.draft, "ambiguous_vault"));
                 deferrals.ambiguous_vault += 1;
                 continue;
             };
@@ -4756,8 +4786,13 @@ impl Store {
                     CxfMatch::Existing(index) => Some(index),
                     CxfMatch::New if target_vault_id.is_none() => None,
                     // Selecting one key must never create a second login, even on a stale device.
-                    CxfMatch::New | CxfMatch::Deferred => {
+                    outcome => {
+                        let reason = match outcome {
+                            CxfMatch::Deferred(reason) => reason,
+                            _ => "no_login",
+                        };
                         passkeys_unmatched += key_count;
+                        review.push(record(&draft, reason));
                         deferrals.unmatched_login += 1;
                         continue;
                     }
@@ -4790,6 +4825,7 @@ impl Store {
                     || draft.passkeys.is_empty() || !draft.password.is_empty() || draft.totp_uri.is_some()))
                 {
                     passkeys_unmatched += key_count;
+                    review.push(record(&draft, "protected"));
                     deferrals.unmatched_login += 1;
                     continue;
                 }
@@ -4869,6 +4905,7 @@ impl Store {
         let passkeys_deferred = parsed.passkeys_count
             - passkeys_imported - passkeys_skipped - passkey_dates_repaired;
         Ok(CxfImportReport {
+            review,
             passkeys_count: parsed.passkeys_count,
             passkey_dates_repaired,
             passkeys_repeated,
@@ -7487,7 +7524,7 @@ fn transfer_destination(
 enum CxfMatch {
     New,
     Existing(usize),
-    Deferred,
+    Deferred(&'static str),
 }
 
 // Keep loopback ports local to import matching. Changing domain normalization
@@ -7517,6 +7554,7 @@ fn cxf_match(
     let user = draft.username.trim();
     let mut matched = None;
     let mut elsewhere = false;
+    let mut related = false;
     let local = if transfer && draft.passkeys.is_empty() { loopback_service(&draft.urls) } else { None };
     let hosts: HashSet<_> = draft.urls.iter().filter_map(|url| crate::model::normalize_host(url))
         .chain(draft.passkeys.iter().map(|pk| pk.rp_id.to_lowercase())).collect();
@@ -7544,11 +7582,15 @@ fn cxf_match(
                     && host.ends_with(&format!(".{}", pk.rp_id.to_lowercase()))
                     && hosts_match(&host, &pk.rp_id)))
             || item.passkeys.iter().any(|pk| hosts.contains(&pk.rp_id.to_lowercase()));
-        if !same_key && !same_host && !same_title {
+        if !same_key && !same_host {
             if transfer && same_user && item.urls.iter().any(|url| hosts.iter().any(|host| hosts_match(url, host))) {
-                return CxfMatch::Deferred;
+                if Some(item.vault_id) != vault_id || item.archived || item.link_id.is_some() {
+                    return CxfMatch::Deferred("related");
+                }
+                related = true;
+                continue;
             }
-            continue;
+            if !same_title { continue; }
         }
         if Some(item.vault_id) != vault_id {
             // The order of a bulk import must not matter. A password-only
@@ -7568,7 +7610,7 @@ fn cxf_match(
                 continue;
             }
             if transfer && same_key {
-                return CxfMatch::Deferred;
+                return CxfMatch::Deferred("other_vault");
             }
             elsewhere = true;
             continue;
@@ -7585,13 +7627,32 @@ fn cxf_match(
             || (!same_key && !same_host && !hosts.is_empty() && !item.urls.is_empty())
             || (transfer && !same_key && !unchanged_password && (user.is_empty() || !same_host))
         {
-            return CxfMatch::Deferred;
+            return CxfMatch::Deferred(if item.archived || item.link_id.is_some() {
+                "protected"
+            } else if matched.is_some() {
+                "multiple"
+            } else {
+                "identity"
+            });
         }
         matched = Some(index);
     }
+    // A sibling host alone proves nothing. Only accept an independently
+    // confirmed, unique replay on the exact site in the reviewed vault.
+    if related {
+        let proven = matched.is_some_and(|index| {
+            let item = &existing[index];
+            !elsewhere && reviewed_vaults.is_some_and(|ids| ids.contains(&item.vault_id))
+                && !user.is_empty() && user == item.username.trim()
+                && !draft.password.is_empty() && draft.password == item.password
+                && hosts.len() == 1 && item.urls.iter().filter_map(|url| crate::model::normalize_host(url))
+                    .any(|host| hosts.contains(&host))
+        });
+        if !proven { return CxfMatch::Deferred("related"); }
+    }
     match matched {
         Some(index) => CxfMatch::Existing(index),
-        None if transfer && elsewhere => CxfMatch::Deferred,
+        None if transfer && elsewhere => CxfMatch::Deferred("other_vault"),
         None => CxfMatch::New,
     }
 }

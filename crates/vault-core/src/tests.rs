@@ -1711,6 +1711,52 @@ fn device_transfer_preserves_password_bytes_and_avoids_linked_copies() {
 }
 
 #[test]
+fn apple_import_requires_proof_before_ignoring_a_related_host() {
+    let (key, _) = crate::generate_passkey(&crate::PasskeyCreateRequest {
+        user_verified: false,
+        rp_id: "sample.example".into(),
+        rp_name: "Sample".into(),
+        user_name: "Sample@example".into(),
+        user_display_name: "Sample".into(),
+        user_handle_b64: crate::encode_b64url(b"local-user"),
+        challenge_b64: crate::encode_b64url(b"registration-challenge"),
+        origin: "https://sample.example".into(),
+        client_data_hash_b64: None,
+        exclude_credential_ids: Vec::new(),
+    }).unwrap();
+    for reverse in [false, true] {
+        let (_dir, mut store) = fresh("related-replay.db");
+        let primary = store.ensure_personal_vault().unwrap();
+        let mut entries = [login("Sample", "https://sample.example", "incoming"),
+            login("Sibling", "https://login.sample.example", "different")];
+        if reverse { entries.reverse(); }
+        for mut entry in entries {
+            entry.username = "Sample@example".into();
+            store.put_item(primary, entry).unwrap();
+        }
+        let mut payload = device_transfer("Personal");
+        payload["accounts"][0]["items"][0]["credentials"][2] = serde_json::json!({
+            "type":"passkey", "rpId":key.rp_id, "userName":key.user_name,
+            "credentialId":key.credential_id, "userHandle":key.user_handle_b64,
+            "key":key.private_key_pkcs8_b64.as_str()
+        });
+        let report = store.import_apple_exchange(&payload.to_string(), None).unwrap();
+        assert_eq!((report.passkeys_imported, report.totps_added), (1, 1));
+        assert_eq!((report.items_created, report.items_updated, report.items_deferred), (0, 1, 0));
+        assert_eq!(store.import_apple_exchange(&payload.to_string(), None).unwrap().items_updated, 0);
+        payload["accounts"][0]["items"][0]["credentials"][0]["password"]["value"] = serde_json::json!("different");
+        let uncertain = store.import_apple_exchange(&payload.to_string(), None).unwrap();
+        assert_eq!(uncertain.review, vec![("sample.example".into(), "Personal".into(), 1, "related")]);
+        assert!(serde_json::to_value(&uncertain).unwrap().get("review").is_none());
+        let items = store.list_items(primary).unwrap();
+        assert_eq!(items.len(), 2);
+        for item in items {
+            assert_eq!(item.passkeys.len(), usize::from(item.title == "Sample"));
+        }
+    }
+}
+
+#[test]
 fn device_transfer_defers_a_related_host_without_proof_of_identity() {
     let (_dir, mut store) = fresh("transfer-related.db");
     let primary = store.ensure_personal_vault().unwrap();

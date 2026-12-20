@@ -94,6 +94,9 @@ impl CxfDeferrals {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfImportReport {
+    /// Session-only review labels (site, source vault, key count, reason).
+    #[serde(skip)]
+    pub review: Vec<(String, String, u64, &'static str)>,
     #[serde(default)]
     pub passkeys_count: u64,
     #[serde(default)]
