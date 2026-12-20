@@ -1275,6 +1275,31 @@ fn hosts_match_handles_sibling_subdomains_equivalent_domains_and_multi_tenant_is
 }
 
 #[test]
+fn repeated_site_lookups_follow_local_and_external_changes_and_lock() {
+    let (dir, mut store) = fresh("lookup.db");
+    let vault = store.ensure_personal_vault().unwrap();
+    let site = "https://service.example";
+    assert!(store.search_by_domain(site).unwrap().is_empty());
+    let first = store.put_item(vault, login("First", site, "")).unwrap();
+    let lookup = || store.search_by_domain("https://www.service.example/login").unwrap();
+    assert_eq!(lookup()[0].id, first.id);
+    assert_eq!(lookup()[0].id, first.id);
+    store.archive_item(first.id, true).unwrap();
+    assert!(store.search_by_domain(site).unwrap().is_empty());
+
+    let mut other = Store::open(&dir.path().join("lookup.db"), "correct-horse").unwrap();
+    let second = other.put_item(vault, login("Second", site, "")).unwrap();
+    assert_eq!(store.search_by_domain(site).unwrap()[0].id, second.id);
+    let mut moved = login("Second", "https://different.test", "");
+    moved.id = Some(second.id);
+    other.put_item(vault, moved).unwrap();
+    assert!(store.search_by_domain(site).unwrap().is_empty());
+    assert_eq!(store.search_by_domain("different.test").unwrap().len(), 1);
+    store.lock();
+    assert!(matches!(store.search_by_domain("different.test"), Err(Error::Locked)));
+}
+
+#[test]
 fn strict_host_match_limits_domain_lookup_to_exact_subdomain() {
     let (_d, mut store) = fresh("strict-host.db");
     let v = store.ensure_personal_vault().unwrap();

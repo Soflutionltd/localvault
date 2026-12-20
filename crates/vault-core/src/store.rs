@@ -138,7 +138,17 @@ CREATE INDEX idx_ops_vault_actor ON ops_log(vault_id, actor_ed25519, hlc_ts, hlc
 CREATE INDEX idx_items_vault ON items(vault_id);
 ";
 
+// Only identifiers for recent sites live with the unlocked session. Never cache
+// a URL, a decrypted item or a permission decision.
+#[derive(Default)]
+struct DomainLookups {
+    revision: (u64, i64),
+    vaults: Vec<uuid::Uuid>,
+    sites: HashMap<[u8; 32], Vec<uuid::Uuid>>,
+}
+
 struct Unlocked {
+    domains: std::cell::RefCell<DomainLookups>,
     signing_seed: Zeroizing<[u8; 32]>,
     exchange_seed: Zeroizing<[u8; 32]>,
     actor: [u8; 32],
@@ -241,6 +251,7 @@ impl Store {
             app: None,
             origin: None,
             unlocked: Some(Unlocked {
+                domains: Default::default(),
                 signing_seed,
                 exchange_seed,
                 actor,
@@ -345,6 +356,7 @@ impl Store {
             app: None,
             origin: None,
             unlocked: Some(Unlocked {
+                domains: Default::default(),
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
                 actor,
@@ -1327,6 +1339,7 @@ impl Store {
             app: None,
             origin: None,
             unlocked: Some(Unlocked {
+                domains: Default::default(),
                 signing_seed: Zeroizing::new(signing_seed),
                 exchange_seed: Zeroizing::new(exchange.to_bytes()),
                 actor,
@@ -4062,20 +4075,56 @@ impl Store {
     }
 
     pub fn search_by_domain(&self, query: &str) -> Result<Vec<Item>> {
-        let mut found = Vec::new();
-        for vault in self.list_vaults()? {
-            for item in self.list_items(vault.id)? {
-                let strict = item.uses_strict_host_match();
-                if item.urls.iter().any(|url| {
-                    if strict {
-                        hosts_match_strict(url, query)
-                    } else {
-                        hosts_match(url, query)
-                    }
-                }) {
+        let session = self.unlocked()?;
+        let Some(host) = crate::model::normalize_host(query) else {
+            return Ok(Vec::new());
+        };
+        let key: [u8; 32] = Sha256::digest(host.as_bytes()).into();
+        // total_changes tracks local writes, data_version commits from other
+        // connections. Never reuse or populate an index inside a transaction.
+        let revision = || -> Result<(u64, i64)> {
+            let external = self.conn.pragma_query_value(None, "data_version", |row| row.get(0))?;
+            Ok((self.conn.total_changes(), external))
+        };
+        let before = revision()?;
+        let vaults: Vec<_> = self.list_vaults()?.into_iter().map(|vault| vault.id).collect();
+        let mut domains = session.domains.borrow_mut();
+        if domains.revision != before || domains.vaults != vaults || !self.conn.is_autocommit() {
+            domains.sites.clear();
+            domains.revision = before;
+            domains.vaults.clone_from(&vaults);
+        }
+        let matches = |item: &Item| {
+            let strict = item.uses_strict_host_match();
+            item.urls.iter().any(|url| {
+                if strict {
+                    hosts_match_strict(url, query)
+                } else {
+                    hosts_match(url, query)
+                }
+            })
+        };
+        if let Some(ids) = domains.sites.get(&key) {
+            let mut found = Vec::with_capacity(ids.len());
+            for id in ids {
+                let item = self.get_item(*id)?;
+                if !item.archived && !item.purged && vaults.contains(&item.vault_id) && matches(&item) {
                     found.push(item);
                 }
             }
+            if revision()? == before {
+                return Ok(found);
+            }
+        }
+        let mut found = Vec::new();
+        for vault in vaults {
+            found.extend(self.list_items(vault)?.into_iter().filter(&matches));
+        }
+        if self.conn.is_autocommit() && revision()? == before {
+            if domains.sites.len() >= 16 {
+                domains.sites.clear();
+            }
+            domains.sites.insert(key, found.iter().map(|item| item.id).collect());
         }
         Ok(found)
     }
