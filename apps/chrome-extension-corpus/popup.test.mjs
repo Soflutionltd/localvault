@@ -299,6 +299,17 @@ before(async () => {
         return [status.textContent, Math.abs(bounds.left + bounds.width/2 - innerWidth/2) < 1,
           bounds.bottom < innerHeight, getComputedStyle(status).backgroundColor, bannerHost.isConnected];
       },
+      dialogHitTargets() {
+        const row = [...popupShadow.querySelectorAll('button')].find(btn => btn.textContent.includes('Example'));
+        const badge = trackedFields.get(currentField)?.btn;
+        const reachable = (element, host) => {
+          if (!element?.isConnected) return false;
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 &&
+            document.elementFromPoint(rect.left + rect.width/2, rect.top + rect.height/2) === host;
+        };
+        return [reachable(row, popupHost), reachable(badge, badgesHost)];
+      },
       clickExample() {
         const row = [...popupShadow.querySelectorAll('button')].find(btn => btn.textContent.includes('Example'));
         if (!row || !popupHost.isConnected || popupHost.getBoundingClientRect().top < currentField.getBoundingClientRect().bottom) return false;
@@ -1518,6 +1529,66 @@ test('typed login keeps Enter unless the user navigates the suggestions', async 
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('field suggestions stay clickable above clipped dialogs and close with their panel', async () => {
+  const profile = { id:'profile', account_id:'one', vault_id:'v', kind:'identity', title:'Example',
+    custom_fields:[{name:'Email', kind:'text', value:'demo@example.org'}] };
+  const fixture = { accounts:[{id:'one', name:'Demo', unlocked:true}], preview:true, siteItems:[],
+    vaults:[{id:'v', name:'Personal', account_id:'one'}], profiles:[profile], items:[profile] };
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)},
+    mode:'open',lv_browser_enrolled:true,lv_browser_locked:false})`);
+  const page = await session.open('30-returned-login.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    for (const kind of ['dialog', 'popover', 'aria']) {
+      await page.evaluate(`
+        const layer = document.createElement('${kind}' === 'dialog' ? 'dialog' : 'div');
+        layer.style.cssText = 'position:fixed;inset:60px auto auto 50px;width:390px;height:110px;margin:0;'+
+          'padding:16px;transform:translate(24px, 8px);overflow:hidden;background:white';
+        layer.id = 'contact';
+        layer.innerHTML = '<form><label>Contact email<input type="email" placeholder="Email" required style="width:290px;height:34px"></label>' +
+          '<button>Save</button></form>';
+        document.body.replaceChildren(layer);
+        layer.querySelector('form').onsubmit = e => { e.preventDefault(); window.submitted = true; };
+        if (layer.showModal) layer.showModal();
+        else if ('${kind}' === 'popover') { layer.popover = 'manual'; layer.showPopover(); }
+        else { layer.setAttribute('role','dialog'); layer.setAttribute('aria-modal','true'); }
+        layer.querySelector('input').focus();
+      `);
+      for (let i=0; i<70 && !(await run('return fieldMenu.text().includes("Example") && fieldMenu.badges()')); i++) await wait(30);
+      const hit = await run('return fieldMenu.dialogHitTargets()');
+      assert.deepEqual(hit, [true, true], kind + ' must not hide the menu or field icon');
+      if (kind === 'aria') {
+        await page.evaluate("document.querySelector('#contact').setAttribute('aria-hidden', 'true')");
+        for (let i=0; i<30 && await run('return fieldMenu.text() || fieldMenu.badges()'); i++) await wait(30);
+        assert.equal(await run('return fieldMenu.text()'), '', 'a hidden panel must not retain an interactive menu');
+        assert.equal(await run('return fieldMenu.badges()'), 0);
+        continue;
+      }
+      assert.equal(await page.evaluate(`
+        const field = document.querySelector('#contact input');
+        return field.dispatchEvent(new KeyboardEvent('keydown', {key:'Escape', bubbles:true, cancelable:true}));
+      `), false, 'Escape dismisses the suggestions before the site dialog');
+      assert.equal(await run('return fieldMenu.text()'), '');
+      await page.evaluate(`const field = document.querySelector('#contact input'); field.blur(); field.focus();`);
+      for (let i=0; i<70 && !(await run('return fieldMenu.text().includes("Example")')); i++) await wait(30);
+      assert.equal(await run('return fieldMenu.clickExample()'), true);
+      for (let i=0; i<60 && !(await page.evaluate('return !!document.querySelector("#contact input").value')); i++) await wait(30);
+      assert.deepEqual(await page.evaluate(`return [document.querySelector('#contact input').value,
+        document.querySelector('#contact').matches(':modal,:popover-open'), !!window.submitted]`), ['demo@example.org', true, false]);
+      await page.evaluate(`
+        const layer = document.querySelector('#contact');
+        if (layer.close) layer.close(); else layer.hidePopover();
+      `);
+      await wait(100);
+      assert.equal(await run('return fieldMenu.badges()'), 0);
+    }
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate('return chrome.storage.session.clear()');
   }
 });
 

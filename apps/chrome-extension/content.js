@@ -48,6 +48,8 @@ function isForeignFrame(rulesText = "") {
     try {
       popupHost.remove();
       badgesHost.remove();
+      dialogObserver.disconnect();
+      dialogLayer.remove();
       bannerHost.remove();
       noticeHost.remove();
       quickVisibilityObserver.disconnect();
@@ -138,6 +140,45 @@ function isForeignFrame(rulesText = "") {
   badgesHost.style.cssText =
     "all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483646;";
   const badgesShadow = badgesHost.attachShadow({ mode: "closed" });
+
+  // A native modal makes everything outside it inert. A manual popover
+  // inside it stays interactive and escapes clipping and transformed ancestors.
+  // Keep the two closed shadows together so badges never cover the menu.
+  const dialogLayer = document.createElement("div");
+  dialogLayer.style.cssText = "all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;";
+  const dialogObserver = new MutationObserver(() => refreshDialogFields());
+  const canPopover = typeof dialogLayer.showPopover === "function";
+  const layerSelector = 'dialog[open], [role="dialog"], [aria-modal="true"]' +
+    (canPopover ? ', [popover]:popover-open' : '');
+  function fieldLayer(panel) {
+    if (!panel) return document.documentElement;
+    if (panel === dialogLayer) return dialogLayer;
+    if (dialogLayer.parentNode !== panel) {
+      dialogObserver.disconnect();
+      dialogLayer.remove();
+      panel.append(dialogLayer);
+      dialogObserver.observe(panel, {
+        attributeFilter: ["open", "hidden", "aria-hidden", "inert", "style", "class"],
+      });
+    }
+    if (canPopover && !dialogLayer.matches(":popover-open")) {
+      dialogLayer.popover = "manual";
+      try {
+        dialogLayer.showPopover();
+      } catch (error) {
+        if (error.name !== "InvalidStateError") throw error;
+      }
+      // A page can cancel beforetoggle or remove the panel during that event.
+      if (!dialogLayer.matches(":popover-open")) dialogLayer.removeAttribute("popover");
+    }
+    return dialogLayer;
+  }
+
+  function releaseDialogLayer() {
+    if (dialogLayer.childElementCount) return;
+    dialogObserver.disconnect();
+    dialogLayer.remove();
+  }
 
   // A dialog can treat the extension hosts as outside clicks and unmount
   // the field before the asynchronous vault reply arrives.
@@ -552,9 +593,14 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     const seen = new Set();
+    let focused = document.activeElement;
+    while (focused?.shadowRoot?.activeElement) focused = focused.shadowRoot.activeElement;
+    const anchor = popupHost.isConnected || focused === badgesHost ? currentField : focused;
+    const panel = composedClosest(anchor, layerSelector);
 
     for (const { element: el, kind, group } of analyzePageFields()) {
       if (!(el instanceof HTMLInputElement)) continue;
+      if (panel && !composedContains(panel, el)) continue;
       if (kind === "ignore" || kind === "totp-digit") continue;
       // Strict cross-origin policy: only payment card fields get icons in foreign frames
       if (foreign && (!prefs.allowPaymentIframes || !detect.isPaymentFieldKind(kind))) continue;
@@ -581,17 +627,20 @@ function isForeignFrame(rulesText = "") {
       }
     }
 
-    if (trackedFields.size > 0 && !badgesHost.isConnected) {
-      document.documentElement.append(badgesHost);
-    } else if (trackedFields.size === 0 && badgesHost.isConnected) {
+    if (trackedFields.size > 0) {
+      const layer = fieldLayer(panel);
+      if (badgesHost.parentNode !== layer) layer.append(badgesHost);
+    } else {
       badgesHost.remove();
     }
+    releaseDialogLayer();
   }
 
   function clearBadges() {
     for (const entry of trackedFields.values()) entry.btn.remove();
     trackedFields.clear();
-    if (badgesHost.isConnected) badgesHost.remove();
+    badgesHost.remove();
+    releaseDialogLayer();
   }
 
   // Keep the mark self-contained even when extension images can't load.
@@ -1476,7 +1525,8 @@ function isForeignFrame(rulesText = "") {
     popupGeneratedPassword = "";
     popupPreferIdentitiesFirst = false;
     popupShadow.replaceChildren();
-    if (popupHost.isConnected) popupHost.remove();
+    popupHost.remove();
+    releaseDialogLayer();
     quickHost.style.removeProperty("visibility");
     quickHost.inert = false;
     updateBadgeCaretStates();
@@ -1846,7 +1896,8 @@ function isForeignFrame(rulesText = "") {
     const rect = currentGroup === "card" && input.width && input.height ? cardFieldRect(field, input) : input;
     // A page that draws its form again (sign-out, account switch) leaves the old field detached
     // or hidden: its box is then empty and the menu would sit in the page's top-left corner.
-    if (!field.isConnected || (rect.width === 0 && rect.height === 0)) {
+    if (!field.isConnected || (rect.width === 0 && rect.height === 0) ||
+        composedClosest(field, '[aria-hidden="true"], [hidden], [inert]')) {
       closePopup();
       return;
     }
@@ -1866,7 +1917,12 @@ function isForeignFrame(rulesText = "") {
     // A delayed quick lookup can attach its host after the field has already opened.
     quickHost.style.setProperty("visibility", "hidden", "important");
     quickHost.inert = true;
-    if (!popupHost.isConnected) document.documentElement.append(popupHost);
+    const layer = fieldLayer(composedClosest(field, layerSelector));
+    if (popupHost.parentNode !== layer) {
+      layer.append(popupHost);
+      releaseDialogLayer();
+      if (layer === dialogLayer || badgesHost.parentNode === dialogLayer) scheduleScan();
+    }
     // Measure the actual header, filter, capped list and footer at their final width.
     popupHost.style.removeProperty("--lv-popup-height");
     const height = popupHost.getBoundingClientRect().height;
@@ -6269,6 +6325,14 @@ function isForeignFrame(rulesText = "") {
   window.addEventListener("resize", scheduleRepositionBadges);
   window.visualViewport?.addEventListener("resize", scheduleRepositionBadges);
   window.visualViewport?.addEventListener("scroll", scheduleRepositionBadges);
+  function refreshDialogFields(event) {
+    if (!extensionContextAlive || event?.target === dialogLayer ||
+        (event?.type === "toggle" && !event.target.hasAttribute?.("popover") && event.target.localName !== "dialog")) return;
+    if (currentField && popupHost.parentNode === dialogLayer) placePopup(currentField);
+    scheduleScan();
+  }
+  document.addEventListener("close", refreshDialogFields, true);
+  document.addEventListener("toggle", refreshDialogFields, true);
   document.addEventListener("click", scheduleRepositionBadges, true);
   document.addEventListener("focusin", event => {
     if (paymentAnchor && event.composedPath()[0] !== currentField && event.target !== popupHost) closePopup();
@@ -6597,6 +6661,7 @@ function isForeignFrame(rulesText = "") {
         chooseSuggestion(visible[activeIndex]);
       }
     } else if (key === "Escape") {
+      if (popupHost.parentNode === dialogLayer) preventDefault();
       closePopup();
     }
   }
@@ -6993,6 +7058,7 @@ function isForeignFrame(rulesText = "") {
   domObserver = new MutationObserver((records) => {
     if (!isRuntimeAlive()) return;
     if (quickTarget && !quickTarget.isConnected) closeQuickSignIn(false);
+    if (popupHost.parentNode === dialogLayer && !currentField?.isConnected) closePopup();
     scheduleScan();
     scheduleQrScan();
     scheduleRecoveryScan();
