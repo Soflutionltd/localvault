@@ -4076,6 +4076,12 @@ impl SseDecode for crate::api::vault::MobileCxfExport {
 impl SseDecode for crate::api::vault::MobileCxfReport {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_passkeysCount = <u64>::sse_decode(deserializer);
+        let mut var_passkeyDatesRepaired = <u64>::sse_decode(deserializer);
+        let mut var_passkeysRepeated = <u64>::sse_decode(deserializer);
+        let mut var_passkeysDeferred = <u64>::sse_decode(deserializer);
+        let mut var_passkeysUnmatched = <u64>::sse_decode(deserializer);
+        let mut var_passkeysVaultDeferred = <u64>::sse_decode(deserializer);
         let mut var_passwordsAdded = <u64>::sse_decode(deserializer);
         let mut var_totpsAdded = <u64>::sse_decode(deserializer);
         let mut var_itemsDeferred = <u64>::sse_decode(deserializer);
@@ -4093,6 +4099,12 @@ impl SseDecode for crate::api::vault::MobileCxfReport {
         let mut var_deferredInvalidTotp = <u64>::sse_decode(deserializer);
         let mut var_deferredUnmatchedLogin = <u64>::sse_decode(deserializer);
         return crate::api::vault::MobileCxfReport {
+            passkeys_count: var_passkeysCount,
+            passkey_dates_repaired: var_passkeyDatesRepaired,
+            passkeys_repeated: var_passkeysRepeated,
+            passkeys_deferred: var_passkeysDeferred,
+            passkeys_unmatched: var_passkeysUnmatched,
+            passkeys_vault_deferred: var_passkeysVaultDeferred,
             passwords_added: var_passwordsAdded,
             totps_added: var_totpsAdded,
             items_deferred: var_itemsDeferred,
@@ -4606,12 +4618,14 @@ impl SseDecode for crate::api::vault::MobileTransferAction {
 impl SseDecode for crate::api::vault::MobileTransferPreview {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_passkeysCount = <u64>::sse_decode(deserializer);
         let mut var_routes =
             <Vec<crate::api::vault::MobileTransferRoute>>::sse_decode(deserializer);
         let mut var_passwordsCount = <u64>::sse_decode(deserializer);
         let mut var_totalItems = <u64>::sse_decode(deserializer);
         let mut var_collections = <Vec<String>>::sse_decode(deserializer);
         return crate::api::vault::MobileTransferPreview {
+            passkeys_count: var_passkeysCount,
             routes: var_routes,
             passwords_count: var_passwordsCount,
             total_items: var_totalItems,
@@ -5280,6 +5294,12 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileCxfExport>
 impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileCxfReport {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.passkeys_count.into_into_dart().into_dart(),
+            self.passkey_dates_repaired.into_into_dart().into_dart(),
+            self.passkeys_repeated.into_into_dart().into_dart(),
+            self.passkeys_deferred.into_into_dart().into_dart(),
+            self.passkeys_unmatched.into_into_dart().into_dart(),
+            self.passkeys_vault_deferred.into_into_dart().into_dart(),
             self.passwords_added.into_into_dart().into_dart(),
             self.totps_added.into_into_dart().into_dart(),
             self.items_deferred.into_into_dart().into_dart(),
@@ -5883,6 +5903,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileTransferAction>
 impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileTransferPreview {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.passkeys_count.into_into_dart().into_dart(),
             self.routes.into_into_dart().into_dart(),
             self.passwords_count.into_into_dart().into_dart(),
             self.total_items.into_into_dart().into_dart(),
@@ -6351,6 +6372,12 @@ impl SseEncode for crate::api::vault::MobileCxfExport {
 impl SseEncode for crate::api::vault::MobileCxfReport {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.passkeys_count, serializer);
+        <u64>::sse_encode(self.passkey_dates_repaired, serializer);
+        <u64>::sse_encode(self.passkeys_repeated, serializer);
+        <u64>::sse_encode(self.passkeys_deferred, serializer);
+        <u64>::sse_encode(self.passkeys_unmatched, serializer);
+        <u64>::sse_encode(self.passkeys_vault_deferred, serializer);
         <u64>::sse_encode(self.passwords_added, serializer);
         <u64>::sse_encode(self.totps_added, serializer);
         <u64>::sse_encode(self.items_deferred, serializer);
@@ -6669,6 +6696,7 @@ impl SseEncode for crate::api::vault::MobileTransferAction {
 impl SseEncode for crate::api::vault::MobileTransferPreview {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <u64>::sse_encode(self.passkeys_count, serializer);
         <Vec<crate::api::vault::MobileTransferRoute>>::sse_encode(self.routes, serializer);
         <u64>::sse_encode(self.passwords_count, serializer);
         <u64>::sse_encode(self.total_items, serializer);

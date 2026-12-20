@@ -37,6 +37,7 @@ void main() {
     ],
   });
   final preview = MobileTransferPreview(
+    passkeysCount: BigInt.two,
     passwordsCount: BigInt.from(248),
     totalItems: BigInt.from(251),
     collections: const ['Team', 'Studio'],
@@ -116,6 +117,7 @@ void main() {
       }
 
       await tap('Start');
+      expect(find.text('Passkeys received'), findsOneWidget);
       await tap('Choose one passkey');
       expect(find.text('registry.example'), findsOneWidget);
       expect(find.textContaining('not-selected'), findsNothing);
@@ -196,6 +198,7 @@ void main() {
     await tap('Start');
     expect(find.text('248'), findsOneWidget);
     expect(find.text('Mots de passe détectés'), findsOneWidget);
+    expect(find.text('Clés d’accès reçues'), findsOneWidget);
     expect(find.textContaining('Depuis Example'), findsOneWidget);
     expect(find.text('Transfert vers Demo'), findsOneWidget);
     await tap('Vérifier les coffres');
@@ -235,6 +238,7 @@ void main() {
     tester,
   ) async {
     final restricted = MobileTransferPreview(
+      passkeysCount: BigInt.zero,
       passwordsCount: BigInt.two,
       totalItems: BigInt.two,
       collections: const ['Team', 'Studio'],
@@ -265,6 +269,11 @@ void main() {
       ),
     );
     for (final label in ['Start', 'Review vaults']) {
+      if (label == 'Review vaults') {
+        expect(find.textContaining('contains no passkeys'), findsOneWidget);
+        await tester.ensureVisible(find.text(label));
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();
     }

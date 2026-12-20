@@ -236,6 +236,11 @@ Future<TransferSelection?> chooseTransfer(
             children: [
               TransferGroup([
                 TransferRow(Icons.person_outline_rounded, destination),
+                TransferRow(
+                  Icons.vpn_key_outlined,
+                  text('Passkeys received', 'Clés d’accès reçues'),
+                  value: '${preview.passkeysCount}',
+                ),
                 if (source != null && source != origin)
                   TransferRow(
                     Icons.outbox_outlined,
@@ -255,6 +260,13 @@ Future<TransferSelection?> chooseTransfer(
                       : () => update(() => expanded = !expanded),
                 ),
               ]),
+              if (preview.passkeysCount == BigInt.zero)
+                TransferNote(
+                  text(
+                    'This transfer contains no passkeys. Check the selection in the source app if you expected some.',
+                    'Ce transfert ne contient aucune clé d’accès. Si vous en attendiez, vérifiez la sélection dans l’application source.',
+                  ),
+                ),
               if (!review && routes.isNotEmpty)
                 TransferNote(
                   text(
@@ -268,4 +280,58 @@ Future<TransferSelection?> chooseTransfer(
       ),
     ),
   );
+}
+
+List<TransferRow> passkeyReportRows(MobileCxfReport report) {
+  const text = transferText;
+  final other =
+      report.passkeysDeferred -
+      report.passkeysUnmatched -
+      report.passkeysVaultDeferred;
+  TransferRow row(String en, String fr, BigInt count) =>
+      TransferRow(Icons.vpn_key_outlined, text(en, fr), value: '$count');
+  return [
+    row('Passkeys received', 'Clés d’accès reçues', report.passkeysCount),
+    row('Passkeys added', 'Clés d’accès ajoutées', report.passkeysImported),
+    row(
+      'Already saved',
+      'Déjà enregistrées',
+      report.passkeysSkipped - report.passkeysRepeated,
+    ),
+    if (report.passkeyDatesRepaired > BigInt.zero)
+      row(
+        'Creation dates corrected',
+        'Dates de création corrigées',
+        report.passkeyDatesRepaired,
+      ),
+    if (report.passkeysRepeated > BigInt.zero)
+      row(
+        'Repeated in the transfer',
+        'Répétées dans le transfert',
+        report.passkeysRepeated,
+      ),
+    row(
+      'Passkeys not imported',
+      'Clés d’accès non importées',
+      report.passkeysDeferred,
+    ),
+    if (report.passkeysUnmatched > BigInt.zero)
+      row(
+        'No unique editable login for these passkeys',
+        'Clés sans fiche unique modifiable',
+        report.passkeysUnmatched,
+      ),
+    if (report.passkeysVaultDeferred > BigInt.zero)
+      row(
+        'Passkeys with no available destination',
+        'Clés sans coffre de destination disponible',
+        report.passkeysVaultDeferred,
+      ),
+    if (other > BigInt.zero)
+      row(
+        'Other passkey transfer issues',
+        'Autres problèmes de transfert de clés',
+        other,
+      ),
+  ];
 }

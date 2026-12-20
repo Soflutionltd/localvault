@@ -3100,6 +3100,7 @@ pub async fn dispatch(
             let mut delete_error: Option<String> = None;
             if delete_source
                 && report["items_deferred"].as_u64() == Some(0)
+                && report["passkeys_deferred"].as_u64() == Some(0)
                 && file_path
                     .extension()
                     .and_then(|ext| ext.to_str())

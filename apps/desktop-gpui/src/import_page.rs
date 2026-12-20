@@ -210,6 +210,30 @@ pub fn one_pux_vaults(found: &Value, existing: &[String]) -> Vec<(String, &'stat
         .unwrap_or_default()
 }
 
+fn passkey_report(report: &Value) -> String {
+    let repeated = count(report, "passkeys_repeated");
+    let deferred = count(report, "passkeys_deferred");
+    let unmatched = count(report, "passkeys_unmatched");
+    let vaults = count(report, "passkeys_vault_deferred");
+    let rows = [
+        (tr("Passkeys received"), count(report, "passkeys_count"), true),
+        (tr("Passkeys added"), count(report, "passkeys_imported"), true),
+        (tr("Already saved"), count(report, "passkeys_skipped").saturating_sub(repeated), true),
+        (tr("Creation dates corrected"), count(report, "passkey_dates_repaired"), false),
+        (tr("Repeated in the transfer"), repeated, false),
+        (tr("Passkeys not imported"), deferred, true),
+        (tr("No unique editable login"), unmatched, false),
+        (tr("Destination unavailable"), vaults, false),
+        (tr("Other transfer issues"), deferred.saturating_sub(unmatched + vaults), false),
+        (tr("Entries created"), count(report, "items_created"), false),
+        (tr("Updated"), count(report, "items_updated"), false),
+    ];
+    rows.into_iter()
+        .filter(|(_, number, always)| *always || *number > 0)
+        .map(|(label, number, _)| format!("{label} {number}"))
+        .collect::<Vec<_>>().join(" · ")
+}
+
 /// What an import did, in one line; `None` when it changed nothing.
 pub fn report_summary(format: Format, report: &Value) -> String {
     let some = |key: &str, text: &str| (count(report, key) > 0).then(|| format!("{} {text}", count(report, key)));
@@ -229,6 +253,7 @@ pub fn report_summary(format: Format, report: &Value) -> String {
                 "Aucune modification nécessaire (tout était déjà présent).",
             )
         }
+        Format::Cxf if report["passkeys_count"].is_number() => return passkey_report(report),
         Format::Cxf => (
             joined([
                 some("passkeys_imported", "passkey(s) importée(s)"),
@@ -274,6 +299,9 @@ pub fn import_toast(format: Format, attach_only: bool, report: &Value) -> String
 /// What became of the file the entries came from, and whether that is good news. A report
 /// with nothing to say about a file (a pasted text) answers `None`.
 pub fn source_note(format: Format, report: &Value, from_file: bool) -> Option<(String, bool)> {
+    if format == Format::Cxf && from_file && count(report, "passkeys_deferred") > 0 {
+        return Some((tr("Check these matches before removing the source file.").to_owned(), false));
+    }
     if format == Format::OnePux {
         let review = count(report, "items_ambiguous") + count(report, "items_conflicting");
         if review > 0 || !names(report, "attachments_skipped").is_empty() {
@@ -568,7 +596,9 @@ impl ImportPage {
                     report["logins_without_passkeys"] = preview["logins_without_passkeys"].clone();
                     report["passkeys_count"] = preview["passkeys_count"].clone();
                 }
-                let toast = if format != Format::Csv && crate::language::code() != "fr" {
+                let toast = if format == Format::Cxf && count(&report, "passkeys_deferred") > 0 {
+                    format!("{} {}", tr("Passkeys not imported"), count(&report, "passkeys_deferred"))
+                } else if format != Format::Csv && crate::language::code() != "fr" {
                     let review = count(&report, "items_ambiguous") + count(&report, "items_conflicting");
                     if review > 0 { format!("{} {review}", tr("Review required")) }
                     else { tr("Import complete").to_string() }
@@ -812,18 +842,17 @@ impl ImportPage {
     }
 
     fn report_box(&self, title: String, report: &Value, again: Option<(&'static str, bool)>, cx: &mut Context<Self>) -> Div {
+        let review_keys = self.format == Format::Cxf && count(report, "passkeys_deferred") > 0;
         let mut done = div()
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(div().flex().items_center().gap(px(8.)).child(icon(paths::CHECK, 18., 0x34c759)).child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
-            .child(note(if self.format == Format::Csv || crate::language::code() == "fr" {
+            .child(div().flex().items_center().gap(px(8.)).child(if review_keys { icon(paths::SHIELD, 18., 0xb45309) } else { icon(paths::CHECK, 18., 0x34c759) }).child(div().font_weight(FontWeight::SEMIBOLD).child(title)))
+            .child(note(if self.format != Format::OnePux || crate::language::code() == "fr" {
                 report_summary(self.format, report)
             } else {
-                let created = if self.format == Format::Cxf { "items_created" } else { "imported" };
-                let skipped = if self.format == Format::Cxf { "passkeys_skipped" } else { "items_skipped" };
-                format!("{} {} · {} {} · {} {} · {} {}", tr("Entries created"), count(report, created),
-                    tr("Updated"), count(report, "items_updated"), tr("Skipped"), count(report, skipped),
+                format!("{} {} · {} {} · {} {} · {} {}", tr("Entries created"), count(report, "imported"),
+                    tr("Updated"), count(report, "items_updated"), tr("Skipped"), count(report, "items_skipped"),
                     tr("Passkeys"), count(report, "passkeys_imported"))
             }));
         if let Some((text, good)) = source_note(self.format, report, self.report_from_file) {
@@ -1316,7 +1345,20 @@ impl Render for ImportPage {
 mod tests {
     use serde_json::json;
 
-    use super::{FileKind, Format, detected_meta, file_base_name, file_kind, import_toast, one_pux_vaults, preview_meta, report_summary, source_note};
+    use super::{tr, FileKind, Format, detected_meta, file_base_name, file_kind, import_toast, one_pux_vaults, preview_meta, report_summary, source_note};
+
+    #[test]
+    fn passkey_diagnostics_distinguish_replays_from_missing_keys() {
+        let report = json!({"passkeys_count":26, "passkeys_imported":2, "passkey_dates_repaired":1,
+            "passkeys_skipped":5, "passkeys_repeated":2, "passkeys_deferred":18,
+            "passkeys_unmatched":14, "passkeys_vault_deferred":4});
+        let summary = report_summary(Format::Cxf, &report);
+        for (label, n) in [("Passkeys received",26), ("Already saved",3), ("Passkeys not imported",18),
+            ("Creation dates corrected",1), ("No unique editable login",14), ("Destination unavailable",4)] {
+            assert!(summary.contains(&format!("{} {n}", tr(label))));
+        }
+        assert!(matches!(source_note(Format::Cxf, &report, true), Some((_, false))));
+    }
 
     #[test]
     fn a_file_is_read_the_way_its_name_says() {

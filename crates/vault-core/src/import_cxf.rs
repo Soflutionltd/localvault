@@ -95,6 +95,18 @@ impl CxfDeferrals {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxfImportReport {
     #[serde(default)]
+    pub passkeys_count: u64,
+    #[serde(default)]
+    pub passkey_dates_repaired: u64,
+    #[serde(default)]
+    pub passkeys_repeated: u64,
+    #[serde(default)]
+    pub passkeys_deferred: u64,
+    #[serde(default)]
+    pub passkeys_unmatched: u64,
+    #[serde(default)]
+    pub passkeys_vault_deferred: u64,
+    #[serde(default)]
     pub passwords_added: u64,
     #[serde(default)]
     pub totps_added: u64,
@@ -117,6 +129,7 @@ pub struct CxfExportResult {
 }
 
 pub(crate) struct ParsedCxf {
+    pub passkeys_count: u64,
     pub source_accounts: usize,
     pub ambiguous_collections: HashSet<String>,
     pub exporter: String,
@@ -136,11 +149,7 @@ pub fn preview_cxf_file(path: &Path) -> Result<CxfPreview> {
 
 pub fn preview_cxf_json(json_str: &str) -> Result<CxfPreview> {
     let parsed = parse_cxf_json(json_str)?;
-    let passkeys_count: u64 = parsed
-        .items
-        .iter()
-        .map(|entry| entry.draft.passkeys.len() as u64)
-        .sum();
+    let passkeys_count = parsed.passkeys_count;
     Ok(CxfPreview {
         passwords_count: parsed.items.iter().filter(|entry| !entry.draft.password.is_empty()).count() as u64,
         exporter: parsed.exporter,
@@ -173,6 +182,7 @@ pub(crate) fn parse_cxf_json(json_str: &str) -> Result<ParsedCxf> {
         .to_string();
 
     let mut parsed_items = Vec::new();
+    let mut passkeys_count = 0;
     let mut collection_names = Vec::new();
     let mut seen_collections = HashSet::new();
     let mut ambiguous_collections = HashSet::new();
@@ -196,7 +206,7 @@ pub(crate) fn parse_cxf_json(json_str: &str) -> Result<ParsedCxf> {
             }
             if let Some(items) = acc_obj.get("items").and_then(Value::as_array) {
                 for raw_item in items {
-                    if let Some(parsed) = parse_cxf_item(raw_item, &item_to_collection) {
+                    if let Some(parsed) = parse_cxf_item(raw_item, &item_to_collection, &mut passkeys_count) {
                         parsed_items.push(parsed);
                     }
                 }
@@ -205,7 +215,7 @@ pub(crate) fn parse_cxf_json(json_str: &str) -> Result<ParsedCxf> {
     } else if let Some(items) = obj.get("items").and_then(Value::as_array) {
         let empty_map = HashMap::new();
         for raw_item in items {
-            if let Some(parsed) = parse_cxf_item(raw_item, &empty_map) {
+            if let Some(parsed) = parse_cxf_item(raw_item, &empty_map, &mut passkeys_count) {
                 parsed_items.push(parsed);
             }
         }
@@ -216,6 +226,7 @@ pub(crate) fn parse_cxf_json(json_str: &str) -> Result<ParsedCxf> {
     }
 
     Ok(ParsedCxf {
+        passkeys_count,
         source_accounts: obj.get("accounts").and_then(Value::as_array).map_or(0, Vec::len),
         ambiguous_collections,
         exporter,
@@ -274,6 +285,7 @@ fn collect_collection_links(
 fn parse_cxf_item(
     raw: &Value,
     item_to_collection: &HashMap<String, String>,
+    passkeys_count: &mut u64,
 ) -> Option<ParsedCxfItem> {
     let obj = raw.as_object()?;
     let item_id = obj
@@ -351,6 +363,8 @@ fn parse_cxf_item(
 
         match ctype.as_str() {
             "passkey" => {
+                // Count before parsing so an unreadable key cannot silently disappear.
+                *passkeys_count += 1;
                 inferred_kind = Some(ItemKind::Login);
                 if let Some(pk) = parse_cxf_passkey(cobj) {
                     if urls.is_empty() && !pk.rp_id.is_empty() {

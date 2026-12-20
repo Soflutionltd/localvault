@@ -4674,6 +4674,12 @@ impl Store {
         let mut deferrals = CxfDeferrals::default();
         let mut passkeys_imported = 0u64;
         let mut passkeys_skipped = 0u64;
+        let mut passkeys_repeated = 0u64;
+        let mut seen_keys = HashSet::new();
+        let key_identity = |key: &Passkey| (key.rp_id.to_ascii_lowercase(), normalize_b64url_str(&key.credential_id));
+        let mut passkey_dates_repaired = 0u64;
+        let mut passkeys_unmatched = 0u64;
+        let mut passkeys_vault_deferred = 0u64;
         let total_items = parsed.items.len() as u64;
 
         for mut entry in parsed.items {
@@ -4688,8 +4694,11 @@ impl Store {
                     continue;
                 }
             } else {
-                passkeys_skipped += unique_keys(&mut entry.draft)?;
+                let repeated = unique_keys(&mut entry.draft)?;
+                passkeys_skipped += repeated;
+                passkeys_repeated += repeated;
             }
+            let key_count = entry.draft.passkeys.len() as u64;
             let name = entry.collection_name.as_deref().unwrap_or("").trim();
             let reviewed = destinations.is_some()
                 && (!name.is_empty() || !entry.draft.username.trim().is_empty());
@@ -4715,6 +4724,7 @@ impl Store {
                     Create => {
                         // An existing login in another vault must not leave an empty vault behind.
                         if !matches!(cxf_match(&all_existing, &entry.draft, None, true, reviewed.then_some(&writable_vaults)), CxfMatch::New) {
+                            passkeys_unmatched += key_count;
                             deferrals.unmatched_login += 1;
                             continue;
                         }
@@ -4726,16 +4736,17 @@ impl Store {
                         }
                         id
                     }
-                    Unassigned => { deferrals.unassigned += 1; continue; }
-                    Missing => { deferrals.missing_vault += 1; continue; }
-                    Ambiguous => { deferrals.ambiguous_vault += 1; continue; }
-                    ReadOnly => { deferrals.read_only += 1; continue; }
+                    Unassigned => { passkeys_vault_deferred += key_count; deferrals.unassigned += 1; continue; }
+                    Missing => { passkeys_vault_deferred += key_count; deferrals.missing_vault += 1; continue; }
+                    Ambiguous => { passkeys_vault_deferred += key_count; deferrals.ambiguous_vault += 1; continue; }
+                    ReadOnly => { passkeys_vault_deferred += key_count; deferrals.read_only += 1; continue; }
                 }
             } else if !name.is_empty() {
                 self.resolve_1pux_target_vault(name, "", &mut vaults_created)?
             } else if entry.collection_name.is_none() {
                 default_vault.ok_or(Error::AmbiguousImport)?
             } else {
+                passkeys_vault_deferred += key_count;
                 deferrals.ambiguous_vault += 1;
                 continue;
             };
@@ -4746,6 +4757,7 @@ impl Store {
                     CxfMatch::New if target_vault_id.is_none() => None,
                     // Selecting one key must never create a second login, even on a stale device.
                     CxfMatch::New | CxfMatch::Deferred => {
+                        passkeys_unmatched += key_count;
                         deferrals.unmatched_login += 1;
                         continue;
                     }
@@ -4777,17 +4789,21 @@ impl Store {
                     || (target_vault_id.is_none() && entry.collection_name.is_none())
                     || draft.passkeys.is_empty() || !draft.password.is_empty() || draft.totp_uri.is_some()))
                 {
+                    passkeys_unmatched += key_count;
                     deferrals.unmatched_login += 1;
                     continue;
                 }
                 let mut changed = false;
 
                 for pk in draft.passkeys {
+                    // Only classify repeats after matching. Never bypass conflict or date checks.
+                    let first_occurrence = seen_keys.insert(key_identity(&pk));
                     match merge_key(&mut existing.passkeys, pk, &existing.tags)? {
                         KeyMerge::Added => passkeys_imported += 1,
-                        KeyMerge::DateRepaired => (),
+                        KeyMerge::DateRepaired => passkey_dates_repaired += 1,
                         KeyMerge::Unchanged => {
                             passkeys_skipped += 1;
+                            passkeys_repeated += u64::from(!first_occurrence);
                             continue;
                         }
                     }
@@ -4836,6 +4852,7 @@ impl Store {
                 }
             } else {
                 let pk_count = draft.passkeys.len() as u64;
+                seen_keys.extend(draft.passkeys.iter().map(key_identity));
                 let saved = self.with_origin(ItemOrigin::Import, |store| store.put_item(resolved_vault_id, draft))?;
                 passwords_added += u64::from(!saved.password.is_empty());
                 totps_added += u64::from(saved.totp_uri.is_some());
@@ -4848,7 +4865,16 @@ impl Store {
             }
         }
 
+        // Each received occurrence has exactly one outcome, even on a partial import.
+        let passkeys_deferred = parsed.passkeys_count
+            - passkeys_imported - passkeys_skipped - passkey_dates_repaired;
         Ok(CxfImportReport {
+            passkeys_count: parsed.passkeys_count,
+            passkey_dates_repaired,
+            passkeys_repeated,
+            passkeys_deferred,
+            passkeys_unmatched,
+            passkeys_vault_deferred,
             passwords_added,
             totps_added,
             exporter: parsed.exporter,

@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `issue_mobile_pairing`, `load_mobile_tfa_overlay`, `mobile_cxf_report`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `transfer_routes`, `two_factor_failures`, `with_store_mut`, `with_store`, `with_verified_autofill_stores`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `autofill_password`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `issue_mobile_pairing`, `load_mobile_tfa_overlay`, `mobile_cxf_report`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `transfer_routes`, `two_factor_failures`, `with_store_mut`, `with_store`, `with_verified_autofill_stores`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`, `PendingLinkedTotp`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
@@ -1040,6 +1040,12 @@ class MobileCxfExport {
 }
 
 class MobileCxfReport {
+  final BigInt passkeysCount;
+  final BigInt passkeyDatesRepaired;
+  final BigInt passkeysRepeated;
+  final BigInt passkeysDeferred;
+  final BigInt passkeysUnmatched;
+  final BigInt passkeysVaultDeferred;
   final BigInt passwordsAdded;
   final BigInt totpsAdded;
   final BigInt itemsDeferred;
@@ -1058,6 +1064,12 @@ class MobileCxfReport {
   final BigInt deferredUnmatchedLogin;
 
   const MobileCxfReport({
+    required this.passkeysCount,
+    required this.passkeyDatesRepaired,
+    required this.passkeysRepeated,
+    required this.passkeysDeferred,
+    required this.passkeysUnmatched,
+    required this.passkeysVaultDeferred,
     required this.passwordsAdded,
     required this.totpsAdded,
     required this.itemsDeferred,
@@ -1078,6 +1090,12 @@ class MobileCxfReport {
 
   @override
   int get hashCode =>
+      passkeysCount.hashCode ^
+      passkeyDatesRepaired.hashCode ^
+      passkeysRepeated.hashCode ^
+      passkeysDeferred.hashCode ^
+      passkeysUnmatched.hashCode ^
+      passkeysVaultDeferred.hashCode ^
       passwordsAdded.hashCode ^
       totpsAdded.hashCode ^
       itemsDeferred.hashCode ^
@@ -1100,6 +1118,12 @@ class MobileCxfReport {
       identical(this, other) ||
       other is MobileCxfReport &&
           runtimeType == other.runtimeType &&
+          passkeysCount == other.passkeysCount &&
+          passkeyDatesRepaired == other.passkeyDatesRepaired &&
+          passkeysRepeated == other.passkeysRepeated &&
+          passkeysDeferred == other.passkeysDeferred &&
+          passkeysUnmatched == other.passkeysUnmatched &&
+          passkeysVaultDeferred == other.passkeysVaultDeferred &&
           passwordsAdded == other.passwordsAdded &&
           totpsAdded == other.totpsAdded &&
           itemsDeferred == other.itemsDeferred &&
@@ -2031,12 +2055,14 @@ class MobileTotpSetup {
 enum MobileTransferAction { personal, existing, create, ambiguous, restricted }
 
 class MobileTransferPreview {
+  final BigInt passkeysCount;
   final List<MobileTransferRoute> routes;
   final BigInt passwordsCount;
   final BigInt totalItems;
   final List<String> collections;
 
   const MobileTransferPreview({
+    required this.passkeysCount,
     required this.routes,
     required this.passwordsCount,
     required this.totalItems,
@@ -2045,6 +2071,7 @@ class MobileTransferPreview {
 
   @override
   int get hashCode =>
+      passkeysCount.hashCode ^
       routes.hashCode ^
       passwordsCount.hashCode ^
       totalItems.hashCode ^
@@ -2055,6 +2082,7 @@ class MobileTransferPreview {
       identical(this, other) ||
       other is MobileTransferPreview &&
           runtimeType == other.runtimeType &&
+          passkeysCount == other.passkeysCount &&
           routes == other.routes &&
           passwordsCount == other.passwordsCount &&
           totalItems == other.totalItems &&

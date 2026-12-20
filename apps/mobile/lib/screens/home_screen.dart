@@ -334,19 +334,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       count: count,
       caption: label,
       changed: changed > BigInt.zero,
-      note: report.itemsDeferred > BigInt.zero
+      note: report.itemsDeferred > BigInt.zero || report.passkeysDeferred > BigInt.zero || report.passkeysCount == BigInt.zero
           ? credentialTransferSummary(report, french: _french)
           : null,
       details: [
         if (preview != null)
           TransferRow(Icons.password, _text('Passwords detected', 'Mots de passe détectés'), value: '${preview.passwordsCount}'),
         TransferRow(Icons.password, _text('Passwords added', 'Mots de passe ajoutés'), value: '$passwords'),
-        TransferRow(Icons.vpn_key_outlined, _text('Passkeys added', 'Clés d’accès ajoutées'), value: '$keys'),
+        ...passkeyReportRows(report),
         TransferRow(Icons.timer_outlined, _text('Authenticators added', 'Codes 2FA ajoutés'), value: '$codes'),
         if (report.totalItems > changed + report.itemsDeferred)
           TransferRow(Icons.check_circle_outline, _text('Entries unchanged', 'Fiches inchangées'), value: '${report.totalItems - changed - report.itemsDeferred}'),
-        if (report.passkeysSkipped > BigInt.zero)
-          TransferRow(Icons.info_outline, _text('Duplicate passkeys', 'Clés d’accès en double'), value: '${report.passkeysSkipped}'),
         TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.itemsCreated}'),
         TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
         if (report.itemsDeferred > BigInt.zero)
@@ -3370,7 +3368,17 @@ String? credentialTransferSource(String payload) {
 
 String credentialTransferSummary(MobileCxfReport report, {required bool french}) {
   final deferred = report.itemsDeferred;
-  return french
-      ? 'À vérifier : $deferred. Consultez le détail pour connaître les motifs.'
-      : 'To review: $deferred. See details for the reasons.';
+  final keys = report.passkeysDeferred;
+  return [
+    if (report.passkeysCount == BigInt.zero)
+      french ? 'Aucune clé d’accès reçue dans ce transfert.' : 'No passkeys were received in this transfer.',
+    if (keys > BigInt.zero)
+      french ? 'Clés d’accès non importées : $keys.' : 'Passkeys not imported: $keys.',
+    if (deferred > BigInt.zero)
+      french
+          ? 'À vérifier : $deferred ${deferred == BigInt.one ? "fiche" : "fiches"}.'
+          : 'To review: $deferred ${deferred == BigInt.one ? "entry" : "entries"}.',
+    if (keys > BigInt.zero || deferred > BigInt.zero)
+      french ? 'Consultez le détail pour connaître les motifs.' : 'See details for the reasons.',
+  ].join(' ');
 }

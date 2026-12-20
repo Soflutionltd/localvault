@@ -1315,6 +1315,50 @@ fn device_transfer(collection: &str) -> serde_json::Value {
 }
 
 #[test]
+fn transfer_counts_a_repeated_key_across_two_source_items() {
+    let (_dir, mut store) = fresh("repeated-key.db");
+    store.ensure_personal_vault().unwrap();
+    let mut payload = device_transfer("Personal");
+    let account = &mut payload["accounts"][0];
+    let mut copy = account["items"][0].clone();
+    copy["id"] = serde_json::json!("copy");
+    account["items"].as_array_mut().unwrap().push(copy);
+    account["collections"][0]["items"].as_array_mut().unwrap().push(serde_json::json!({"item":"copy"}));
+    for added in [1, 0] {
+        let report = store.import_credential_exchange(&payload.to_string()).unwrap();
+        assert_eq!((report.passkeys_count, report.passkeys_imported, report.passkeys_repeated), (2, added, 1));
+        assert_eq!((report.passkeys_skipped, report.passkeys_deferred), (2 - added, 0));
+        assert_eq!(store.list_all_items().unwrap().len(), 1);
+    }
+}
+
+#[test]
+fn transfer_counts_keys_independently_of_logins_and_preserves_every_outcome() {
+    let (_dir, mut store) = fresh("key-counts.db");
+    store.ensure_personal_vault().unwrap();
+    let mut payload = device_transfer("Personal");
+    let credentials = payload["accounts"][0]["items"][0]["credentials"].as_array_mut().unwrap();
+    let mut second = credentials[2].clone();
+    second["credentialId"] = serde_json::json!("another-id");
+    credentials.push(second);
+    credentials.push(credentials[2].clone());
+    credentials.push(serde_json::json!({"type":"passkey"}));
+    let raw = payload.to_string();
+    assert_eq!(crate::preview_cxf_json(&raw).unwrap().passkeys_count, 4);
+    for added in [2, 0] {
+        let report = store.import_credential_exchange(&raw).unwrap();
+        assert_eq!((report.passkeys_count, report.passkeys_imported, report.passkeys_repeated), (4, added, 1));
+        assert_eq!((report.passkeys_skipped, report.passkeys_deferred), (3 - added, 1));
+        assert_eq!(report.passkeys_count, report.passkeys_imported + report.passkeys_skipped
+            + report.passkey_dates_repaired + report.passkeys_deferred);
+    }
+    let mut rejected = device_transfer("Unknown");
+    rejected["accounts"][0]["items"][0]["credentials"] = payload["accounts"][0]["items"][0]["credentials"].clone();
+    let report = store.import_credential_exchange(&rejected.to_string()).unwrap();
+    assert_eq!((report.items_deferred, report.passkeys_vault_deferred, report.passkeys_deferred), (1, 2, 3));
+}
+
+#[test]
 fn device_transfer_defers_archived_ambiguous_and_unknown_destinations() {
     let (_dir, mut store) = fresh("transfer-scope.db");
     let primary = store.ensure_personal_vault().unwrap();
@@ -1764,6 +1808,7 @@ fn reimport_passkey_repairs_only_the_date_and_repeats_cleanly() {
         let report = store.import_credential_exchange(&payload.to_string()).unwrap();
         assert_eq!((report.items_created, report.items_updated, report.passkeys_imported), (0, expected, 0));
         assert_eq!(report.passkeys_skipped, 1 - expected);
+        assert_eq!((report.passkeys_count, report.passkey_dates_repaired, report.passkeys_deferred), (1, expected, 0));
     }
     payload["accounts"][0]["items"][0]["credentials"][1]["creationAt"] = serde_json::json!(1_700_000_000);
     assert_eq!(store.import_credential_exchange(&payload.to_string()).unwrap().items_updated, 0);
@@ -3642,12 +3687,14 @@ fn desktop_archive_then_apple_passkeys_sync_without_duplicate_logins() {
         let other_vault = phone.ensure_personal_vault().unwrap();
         let refused = phone.import_apple_exchange(&projection, Some(other_vault)).unwrap();
         assert_eq!((refused.items_created, refused.items_updated, refused.items_deferred), (0, 0, 1));
+        assert_eq!((refused.passkeys_count, refused.passkeys_deferred, refused.passkeys_unmatched), (1, 1, 1));
         assert!(phone.list_items(other_vault).unwrap().is_empty());
         for added in [1, 0] {
             let report = phone.import_apple_exchange(&exchange, Some(vault)).unwrap();
             assert_eq!(report.items_created, 0);
             assert_eq!(report.passkeys_imported, added);
             assert_eq!(report.passkeys_skipped, 2 - added);
+            assert_eq!((report.passkeys_count, report.passkeys_repeated, report.passkeys_deferred), (2, 1, 0));
             assert_eq!(report.items_updated, added);
             sync(&mut phone, &mut mac);
         }

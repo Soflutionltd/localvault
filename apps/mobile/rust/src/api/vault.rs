@@ -342,6 +342,7 @@ pub struct MobileTransferRoute {
 
 #[derive(Debug, Clone)]
 pub struct MobileTransferPreview {
+    pub passkeys_count: u64,
     pub routes: Vec<MobileTransferRoute>,
     pub passwords_count: u64,
     pub total_items: u64,
@@ -350,6 +351,12 @@ pub struct MobileTransferPreview {
 
 #[derive(Debug, Clone)]
 pub struct MobileCxfReport {
+    pub passkeys_count: u64,
+    pub passkey_dates_repaired: u64,
+    pub passkeys_repeated: u64,
+    pub passkeys_deferred: u64,
+    pub passkeys_unmatched: u64,
+    pub passkeys_vault_deferred: u64,
     pub passwords_added: u64,
     pub totps_added: u64,
     pub items_deferred: u64,
@@ -1866,6 +1873,7 @@ pub fn preview_credential_exchange(json_payload: String) -> Result<MobileTransfe
     let preview = vault_core::preview_cxf_json(&payload).map_err(|_| "Invalid transfer".to_string())?;
     let routes = with_store(|store, _| transfer_routes(store, &payload))?;
     Ok(MobileTransferPreview {
+        passkeys_count: preview.passkeys_count,
         routes,
         passwords_count: preview.passwords_count,
         total_items: preview.total_items,
@@ -1875,6 +1883,12 @@ pub fn preview_credential_exchange(json_payload: String) -> Result<MobileTransfe
 
 fn mobile_cxf_report(report: vault_core::CxfImportReport) -> MobileCxfReport {
     MobileCxfReport {
+        passkeys_count: report.passkeys_count,
+        passkey_dates_repaired: report.passkey_dates_repaired,
+        passkeys_repeated: report.passkeys_repeated,
+        passkeys_deferred: report.passkeys_deferred,
+        passkeys_unmatched: report.passkeys_unmatched,
+        passkeys_vault_deferred: report.passkeys_vault_deferred,
         passwords_added: report.passwords_added,
         totps_added: report.totps_added,
         exporter: report.exporter,
