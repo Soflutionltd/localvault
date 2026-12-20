@@ -1,5 +1,7 @@
 import 'dart:convert';
 import 'package:mobile/widgets/activity_labels.dart';
+import 'package:mobile/widgets/transfer_page.dart';
+import 'package:mobile/widgets/transfer_status.dart';
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
@@ -177,7 +179,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  String _exportError(Object error) {
+    const text = transferText;
+    final message = error.toString();
+    if (message.contains('Source account changed')) {
+      return text('The account changed. Start again.', 'Le compte a changé. Recommencez.');
+    }
+    if (message.contains('Source account locked')) {
+      return text('Unlock the selected account first.', 'Déverrouillez d’abord le compte sélectionné.');
+    }
+    if (message.contains('DEVICE_PROOF_REQUIRED')) {
+      return text('Verify this device before exporting.', 'Validez cet appareil avant d’exporter.');
+    }
+    return text('Export interrupted. Check account access.', 'Export interrompu. Vérifiez l’accès au compte.');
+  }
+
   Future<void> _exportCxf() async {
+    final account = widget.activeAccount;
+    if (account == null) {
+      _snack(transferText('Unlock the account first.', 'Déverrouillez d’abord le compte.'));
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -193,7 +215,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      final exported = await exportCxfJson();
+      final exported = await exportCxfJson(accountId: account.id);
       final stamp = DateTime.now().millisecondsSinceEpoch;
       final saved = await FilePicker.saveFile(
         dialogTitle: 'Enregistrer l\'export FIDO CXF (.cxf)',
@@ -207,27 +229,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _snack('Export .cxf enregistré (${exported.itemsExported} élément(s)$passkeyNote).');
       }
     } catch (err) {
-      _snack(err.toString());
+      if (mounted) _snack(_exportError(err));
     }
   }
 
+  bool _exportBusy = false;
+
   Future<void> _transferToOtherApp() async {
+    if (_exportBusy) return;
+    _exportBusy = true;
+    const text = transferText;
     try {
       final supported = await CredentialExchangeBridge.canExport();
+      if (!mounted) return;
       if (!supported) {
-        _snack('Le transfert direct nécessite iOS 26. Utilisez l\'export .cxf.');
+        _snack(text('Direct transfer requires iOS 26.', 'Le transfert direct nécessite iOS 26.'));
         return;
       }
-      final exported = await exportCxfJson();
-      final ok = await CredentialExchangeBridge.exportCxfPayload(exported.json);
-      if (ok) {
-        final passkeyNote = exported.passkeysExported > BigInt.zero
-            ? ' (dont ${exported.passkeysExported} clé(s) d\'accès)'
-            : '';
-        _snack('${exported.itemsExported} élément(s) transféré(s)$passkeyNote.');
+      final account = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
+      if (!mounted) return;
+      if (account == null || account.id != widget.activeAccount?.id) {
+        _snack(text('Unlock the selected account first.', 'Déverrouillez d’abord le compte sélectionné.'));
+        return;
       }
-    } catch (err) {
-      _snack(err.toString());
+      final name = account.name.trim().isEmpty ? account.email.trim() : account.name.trim();
+      if (name.isEmpty) {
+        _snack(text('Account name unavailable.', 'Nom du compte indisponible.'));
+        return;
+      }
+      final approved = await Navigator.of(context).push<bool>(MaterialPageRoute(
+        builder: (_) => ExportApprovalPage(name: name, vaults: account.vaultCount),
+      ));
+      if (!mounted || approved != true) return;
+      final exported = await exportCxfJson(accountId: account.id);
+      if (!mounted) return;
+      final current = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
+      if (!mounted) return;
+      if (current?.id != account.id || current?.vaultCount != account.vaultCount || current?.name != account.name) {
+        _snack(text('The account changed. Start again.', 'Le compte a changé. Recommencez.'));
+        return;
+      }
+      final ok = await CredentialExchangeBridge.exportCxfPayload(exported.json);
+      if (!mounted) return;
+      _snack(ok
+          ? text('Transfer complete. Entries: ${exported.itemsExported}. Passkeys: ${exported.passkeysExported}.',
+              'Transfert terminé. Fiches : ${exported.itemsExported}. Clés : ${exported.passkeysExported}.')
+          : text('Transfer cancelled.', 'Transfert annulé.'));
+    } catch (error) {
+      if (mounted) _snack(_exportError(error));
+    } finally {
+      _exportBusy = false;
     }
   }
 
@@ -536,6 +587,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: 'Sauvegarde et appareils',
                 onTap: _openBackupAndDevicesPage,
               ),
+              if (Platform.isIOS)
+                _SettingsNavRow(
+                  icon: Icons.ios_share_rounded,
+                  iconBg: const Color(0xFFE0E7FF),
+                  iconColor: const Color(0xFF4338CA),
+                  title: transferText('Export my data', 'Exporter mes données'),
+                  onTap: _transferToOtherApp,
+                ),
             ],
           ),
           const SizedBox(height: 14),

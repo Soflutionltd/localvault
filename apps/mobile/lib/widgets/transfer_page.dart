@@ -57,6 +57,7 @@ class TransferPage extends StatelessWidget {
     this.onCancel,
     this.onBack,
     this.busy = false,
+    this.compact = false,
   });
   final String title;
   final String caption;
@@ -69,6 +70,7 @@ class TransferPage extends StatelessWidget {
   final VoidCallback? onAction;
   final Widget? secondary;
   final bool busy;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
@@ -79,6 +81,10 @@ class TransferPage extends StatelessWidget {
         ? (theme.brightness == Brightness.dark
               ? const Color(0xff47cd9a)
               : const Color(0xff087c55))
+        : icon == Icons.warning_amber_rounded
+        ? (theme.brightness == Brightness.dark
+              ? const Color(0xffffc16b)
+              : const Color(0xff954900))
         : colors.primary;
     return PopScope(
       canPop: !busy && onBack == null,
@@ -105,133 +111,156 @@ class TransferPage extends StatelessWidget {
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 480),
-              child: CustomScrollView(
-                slivers: [
-                  SliverFillRemaining(
-                    hasScrollBody: false,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (onBack == null)
-                            Row(
+              child: Column(
+                children: [
+                  Expanded(
+                    child: CustomScrollView(
+                      slivers: [
+                        SliverFillRemaining(
+                          hasScrollBody: false,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(20, 6, 20, 20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
                               children: [
-                                if (onCancel != null)
-                                  TextButton(
-                                    onPressed: busy ? null : onCancel,
-                                    child: Text(
-                                      transferText('Cancel', 'Annuler'),
-                                    ),
-                                  ),
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      vertical: 14,
-                                    ),
-                                    child: Text(
-                                      title,
-                                      textAlign: TextAlign.center,
-                                      style: theme.textTheme.titleMedium
-                                          ?.copyWith(
-                                            fontWeight: FontWeight.w600,
+                                if (onBack == null)
+                                  Row(
+                                    children: [
+                                      if (onCancel != null)
+                                        TextButton(
+                                          onPressed: busy ? null : onCancel,
+                                          child: Text(
+                                            transferText('Cancel', 'Annuler'),
                                           ),
+                                        ),
+                                      Expanded(
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 14,
+                                          ),
+                                          child: Text(
+                                            title,
+                                            textAlign: TextAlign.center,
+                                            style: theme.textTheme.titleMedium
+                                                ?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                          ),
+                                        ),
+                                      ),
+                                      if (onCancel != null &&
+                                          MediaQuery.sizeOf(context).width >
+                                              370)
+                                        const SizedBox(width: 64),
+                                    ],
+                                  ),
+                                SizedBox(height: compact ? 8 : 38),
+                                if (icon == null)
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      DecoratedBox(
+                                        decoration: BoxDecoration(
+                                          color: colors.surface,
+                                          borderRadius: BorderRadius.circular(
+                                            17,
+                                          ),
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(14),
+                                          child: Icon(
+                                            Icons.key_rounded,
+                                            size: 36,
+                                            color: tint,
+                                          ),
+                                        ),
+                                      ),
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                        ),
+                                        child: Icon(
+                                          Icons.east_rounded,
+                                          color: tint,
+                                          size: 32,
+                                        ),
+                                      ),
+                                      ClipRRect(
+                                        borderRadius: BorderRadius.circular(16),
+                                        child: Image.asset(
+                                          'assets/localvault.png',
+                                          width: 64,
+                                          height: 64,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                else
+                                  CircleAvatar(
+                                    radius: compact ? 28 : 38,
+                                    backgroundColor: tint.withValues(
+                                      alpha: .12,
                                     ),
-                                  ),
-                                ),
-                                if (onCancel != null &&
-                                    MediaQuery.sizeOf(context).width > 370)
-                                  const SizedBox(width: 64),
-                              ],
-                            ),
-                          const SizedBox(height: 38),
-                          if (icon == null)
-                            Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: colors.surface,
-                                    borderRadius: BorderRadius.circular(17),
-                                  ),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(14),
                                     child: Icon(
-                                      Icons.key_rounded,
-                                      size: 36,
+                                      icon,
+                                      size: compact ? 34 : 46,
                                       color: tint,
                                     ),
                                   ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                  ),
-                                  child: Icon(
-                                    Icons.east_rounded,
-                                    color: tint,
-                                    size: 32,
-                                  ),
-                                ),
-                                ClipRRect(
-                                  borderRadius: BorderRadius.circular(16),
-                                  child: Image.asset(
-                                    'assets/localvault.png',
-                                    width: 64,
-                                    height: 64,
-                                  ),
-                                ),
-                              ],
-                            )
-                          else
-                            CircleAvatar(
-                              radius: 38,
-                              backgroundColor: tint.withValues(alpha: .12),
-                              child: Icon(icon, size: 46, color: tint),
-                            ),
-                          const SizedBox(height: 22),
-                          Semantics(
-                            header: true,
-                            child: Column(
-                              children: [
-                                if (count != null)
-                                  Text(
-                                    '$count',
-                                    style: theme.textTheme.displayLarge
-                                        ?.copyWith(
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: -1.6,
+                                SizedBox(height: compact ? 12 : 22),
+                                Semantics(
+                                  header: true,
+                                  child: Column(
+                                    children: [
+                                      if (count != null)
+                                        Text(
+                                          '$count',
+                                          style: theme.textTheme.displayLarge
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: -1.6,
+                                              ),
                                         ),
-                                  ),
-                                Text(
-                                  caption,
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.titleLarge?.copyWith(
-                                    fontWeight: FontWeight.w600,
+                                      Text(
+                                        caption,
+                                        textAlign: TextAlign.center,
+                                        style: theme.textTheme.titleLarge
+                                            ?.copyWith(
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                      ),
+                                    ],
                                   ),
                                 ),
+                                SizedBox(height: compact ? 14 : 30),
+                                ...children,
                               ],
                             ),
                           ),
-                          const SizedBox(height: 30),
-                          ...children,
-                          const Spacer(),
-                          const SizedBox(height: 20),
-                          ?secondary,
-                          FilledButton(
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size.fromHeight(54),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 6, 20, 16),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        ?secondary,
+                        FilledButton(
+                          style: FilledButton.styleFrom(
+                            minimumSize: const Size.fromHeight(54),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
                             ),
-                            onPressed: busy ? null : onAction,
-                            child: busy
-                                ? const CircularProgressIndicator.adaptive()
-                                : Text(action, textAlign: TextAlign.center),
                           ),
-                        ],
-                      ),
+                          onPressed: busy ? null : onAction,
+                          child: busy
+                              ? const CircularProgressIndicator.adaptive()
+                              : Text(action, textAlign: TextAlign.center),
+                        ),
+                      ],
                     ),
                   ),
                 ],
@@ -336,6 +365,8 @@ class TransferResultPage extends StatefulWidget {
     this.note,
     this.onBackup,
     this.sync,
+    this.summary,
+    this.partial = false,
   });
   final BigInt count;
   final String caption;
@@ -343,6 +374,8 @@ class TransferResultPage extends StatefulWidget {
   final List<Widget> details;
   final Future<String?> Function()? onBackup;
   final Future<bool>? sync;
+  final Widget? summary;
+  final bool partial;
   @override
   State<TransferResultPage> createState() => _TransferResultPageState();
 }
@@ -408,18 +441,36 @@ class _TransferResultPageState extends State<TransferResultPage> {
   Widget build(BuildContext context) {
     const text = transferText;
     return TransferPage(
-      title: text('Import complete', 'Import terminé'),
-      caption: widget.count == BigInt.zero
+      title: widget.summary == null
+          ? text('Import complete', 'Import terminé')
+          : text('Import summary', 'Bilan de l’import'),
+      caption: widget.summary != null
+          ? widget.caption
+          : widget.count == BigInt.zero
           ? text(
               'No entries created or updated',
               'Aucune fiche créée ou modifiée',
             )
           : widget.caption,
-      count: widget.count == BigInt.zero ? null : widget.count,
-      icon: widget.note == null ? Icons.check_rounded : Icons.info_outline,
+      count: widget.summary != null || widget.count == BigInt.zero
+          ? null
+          : widget.count,
+      icon: widget.partial
+          ? Icons.warning_amber_rounded
+          : widget.note == null
+          ? Icons.check_rounded
+          : Icons.info_outline,
+      compact: widget.summary != null,
+      secondary: widget.summary != null && widget.details.isNotEmpty
+          ? TextButton(
+              onPressed: _showDetails,
+              child: Text(text('View details', 'Voir le détail')),
+            )
+          : null,
       action: text('Done', 'Terminer'),
       onAction: () => Navigator.pop(context),
       children: [
+        ?widget.summary,
         if (widget.note != null) TransferNote(widget.note!),
         if (widget.sync != null)
           FutureBuilder<bool>(
@@ -433,15 +484,16 @@ class _TransferResultPageState extends State<TransferResultPage> {
                   )
                 : const SizedBox.shrink(),
           ),
-        TransferGroup([
-          if (widget.details.isNotEmpty)
-            TransferRow(
-              Icons.format_list_bulleted_rounded,
-              text('View details', 'Voir le détail'),
-              open: _showDetails,
-            ),
-          if (widget.onBackup != null) _backupRow(),
-        ]),
+        if (widget.summary == null || widget.onBackup != null)
+          TransferGroup([
+            if (widget.summary == null && widget.details.isNotEmpty)
+              TransferRow(
+                Icons.format_list_bulleted_rounded,
+                text('View details', 'Voir le détail'),
+                open: _showDetails,
+              ),
+            if (widget.onBackup != null) _backupRow(),
+          ]),
       ],
     );
   }

@@ -122,6 +122,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<MobileSecurityAlert> dco_decode_list_mobile_security_alert(dynamic raw);
 
   @protected
+  List<MobileTransferIssue> dco_decode_list_mobile_transfer_issue(dynamic raw);
+
+  @protected
   List<MobileTransferRoute> dco_decode_list_mobile_transfer_route(dynamic raw);
 
   @protected
@@ -239,6 +242,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileTransferAction dco_decode_mobile_transfer_action(dynamic raw);
+
+  @protected
+  MobileTransferIssue dco_decode_mobile_transfer_issue(dynamic raw);
 
   @protected
   MobileTransferPreview dco_decode_mobile_transfer_preview(dynamic raw);
@@ -392,6 +398,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MobileSecurityAlert> sse_decode_list_mobile_security_alert(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<MobileTransferIssue> sse_decode_list_mobile_transfer_issue(
     SseDeserializer deserializer,
   );
 
@@ -557,6 +568,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   MobileTransferAction sse_decode_mobile_transfer_action(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  MobileTransferIssue sse_decode_mobile_transfer_issue(
     SseDeserializer deserializer,
   );
 
@@ -743,6 +759,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_mobile_security_alert(
     List<MobileSecurityAlert> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mobile_transfer_issue(
+    List<MobileTransferIssue> self,
     SseSerializer serializer,
   );
 
@@ -959,6 +981,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_mobile_transfer_action(
     MobileTransferAction self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_mobile_transfer_issue(
+    MobileTransferIssue self,
     SseSerializer serializer,
   );
 

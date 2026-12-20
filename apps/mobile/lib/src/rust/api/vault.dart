@@ -7,9 +7,9 @@ import '../frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `autofill_password`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `issue_mobile_pairing`, `load_mobile_tfa_overlay`, `mobile_cxf_report`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `transfer_routes`, `two_factor_failures`, `with_store_mut`, `with_store`, `with_verified_autofill_stores`
+// These functions are ignored because they are not marked as `pub`: `activate_session`, `active_session`, `alert_kind_to_str`, `apply_activity_days`, `autofill_password`, `build_mobile_account`, `check_attempt_window`, `check_two_factor_rate_limit`, `default_account_color`, `device_identifier`, `device_ready`, `ensure_manifest_loaded`, `find_mobile_field`, `issue_mobile_pairing`, `load_mobile_tfa_overlay`, `mobile_cxf_report`, `mobile_usage`, `name_device`, `normalize_domain`, `now_secs`, `open_mobile_store`, `opened_as_mobile`, `parse_uuid`, `receive_device_code`, `record_two_factor_failure`, `resolve_db_path`, `restore_mobile_backup_bytes`, `save_manifest`, `severity_to_str`, `shared_runtime`, `state_lock`, `to_summary`, `transfer_routes`, `two_factor_failures`, `with_import_store`, `with_store_mut`, `with_store`, `with_verified_autofill_stores`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `AccountMeta`, `AccountSession`, `AccountsManifest`, `MultiSessionState`, `PendingLinkedTotp`
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 // These functions are ignored (category: IgnoreBecauseOwnerTyShouldIgnore): `default`, `default`
 
 /// Names this phone, before any vault opens: the account's two-factor code is asked once on each
@@ -246,10 +246,12 @@ Future<Mobile1PuxPreview> preview1Pux({required String path}) =>
 
 Future<Mobile1PuxReport> import1Pux({
   required String path,
+  required String accountId,
   required bool preserveVaults,
   String? targetVaultId,
 }) => RustLib.instance.api.crateApiVaultImport1Pux(
   path: path,
+  accountId: accountId,
   preserveVaults: preserveVaults,
   targetVaultId: targetVaultId,
 );
@@ -281,9 +283,11 @@ Future<MobileCxfReport> importCxfJson({
 
 Future<MobileCxfReport> importCxfFile({
   required String path,
+  required String accountId,
   String? targetVaultId,
 }) => RustLib.instance.api.crateApiVaultImportCxfFile(
   path: path,
+  accountId: accountId,
   targetVaultId: targetVaultId,
 );
 
@@ -459,8 +463,8 @@ Future<String> getIdentityCard() =>
 Future<Uint8List> exportAutoBackupBytes() =>
     RustLib.instance.api.crateApiVaultExportAutoBackupBytes();
 
-Future<MobileCxfExport> exportCxfJson() =>
-    RustLib.instance.api.crateApiVaultExportCxfJson();
+Future<MobileCxfExport> exportCxfJson({required String accountId}) =>
+    RustLib.instance.api.crateApiVaultExportCxfJson(accountId: accountId);
 
 Future<MobileBackupInfo> inspectBackupBytes({required List<int> bytes}) =>
     RustLib.instance.api.crateApiVaultInspectBackupBytes(bytes: bytes);
@@ -1040,6 +1044,7 @@ class MobileCxfExport {
 }
 
 class MobileCxfReport {
+  final List<MobileTransferIssue> review;
   final BigInt passkeysCount;
   final BigInt passkeyDatesRepaired;
   final BigInt passkeysRepeated;
@@ -1064,6 +1069,7 @@ class MobileCxfReport {
   final BigInt deferredUnmatchedLogin;
 
   const MobileCxfReport({
+    required this.review,
     required this.passkeysCount,
     required this.passkeyDatesRepaired,
     required this.passkeysRepeated,
@@ -1090,6 +1096,7 @@ class MobileCxfReport {
 
   @override
   int get hashCode =>
+      review.hashCode ^
       passkeysCount.hashCode ^
       passkeyDatesRepaired.hashCode ^
       passkeysRepeated.hashCode ^
@@ -1118,6 +1125,7 @@ class MobileCxfReport {
       identical(this, other) ||
       other is MobileCxfReport &&
           runtimeType == other.runtimeType &&
+          review == other.review &&
           passkeysCount == other.passkeysCount &&
           passkeyDatesRepaired == other.passkeyDatesRepaired &&
           passkeysRepeated == other.passkeysRepeated &&
@@ -2053,6 +2061,34 @@ class MobileTotpSetup {
 }
 
 enum MobileTransferAction { personal, existing, create, ambiguous, restricted }
+
+class MobileTransferIssue {
+  final String label;
+  final String source;
+  final BigInt passkeys;
+  final String reason;
+
+  const MobileTransferIssue({
+    required this.label,
+    required this.source,
+    required this.passkeys,
+    required this.reason,
+  });
+
+  @override
+  int get hashCode =>
+      label.hashCode ^ source.hashCode ^ passkeys.hashCode ^ reason.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MobileTransferIssue &&
+          runtimeType == other.runtimeType &&
+          label == other.label &&
+          source == other.source &&
+          passkeys == other.passkeys &&
+          reason == other.reason;
+}
 
 class MobileTransferPreview {
   final BigInt passkeysCount;

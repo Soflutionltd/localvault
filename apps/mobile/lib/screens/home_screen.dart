@@ -19,6 +19,7 @@ import 'package:mobile/services/biometric_store.dart';
 import 'package:mobile/services/transfer_key.dart';
 import 'package:mobile/widgets/transfer_picker.dart';
 import 'package:mobile/widgets/transfer_page.dart';
+import 'package:mobile/widgets/transfer_status.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 import 'package:mobile/widgets/new_device_code.dart';
 import 'package:mobile/utils/item_search.dart';
@@ -263,17 +264,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final (:key, :target) = selection;
         final current = (await listAccounts()).where((a) => a.active && a.unlocked).firstOrNull;
         if (!isCurrent() || current?.id != active.id || !await accountTotpReady() || !isCurrent()) return;
-        final report = await importCredentialExchange(
-          reviewedRoutes: preview.routes,
-          jsonPayload: key == null ? payload : key.selectedPayload(vaultId: target!),
-          accountId: active.id,
+        final outcome = await _runImport(
+          current: isCurrent,
+          routes: key == null ? preview.routes.length : 1,
+          write: () => importCredentialExchange(
+            reviewedRoutes: preview.routes,
+            jsonPayload: key == null ? payload : key.selectedPayload(vaultId: target!),
+            accountId: active.id,
+          ),
+          acknowledge: CredentialExchangeBridge.ackPendingPayload,
         );
-        await CredentialExchangeBridge.ackPendingPayload();
-        if (!isCurrent()) return;
-        await _refreshAll(silent: true);
-        if (isCurrent()) {
-          await _showTransferReport(report, preview: key == null ? preview : null);
-        }
+        if (outcome == null || !isCurrent()) return;
+        final (:report, :refreshPending) = outcome;
+        await _showTransferReport(report, preview: key == null ? preview : null, refreshPending: refreshPending);
+        if (refreshPending) return;
       }
     } catch (error) {
       if (isCurrent()) {
@@ -292,6 +296,39 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _credentialExchangeRequested = false;
         unawaited(_drainCredentialExchange());
       }
+    }
+  }
+
+  Future<({T report, bool refreshPending})?> _runImport<T>({
+    required bool Function() current,
+    required Future<T> Function() write,
+    int? routes,
+    Future<void> Function()? acknowledge,
+  }) async {
+    if (!mounted || !current()) return null;
+    final navigator = Navigator.of(context);
+    final saved = ValueNotifier(false);
+    final progress = MaterialPageRoute<void>(
+      builder: (_) => ImportProgressPage(routes: routes, saved: saved),
+    );
+    unawaited(navigator.push(progress));
+    try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!current()) return null;
+      final report = await write();
+      saved.value = true;
+      try {
+        await acknowledge?.call();
+        if (!current()) return null;
+        await _refreshAll(silent: true);
+        return (report: report, refreshPending: false);
+      } catch (_) {
+        // A refresh failure cannot undo the local write or justify replaying it.
+        return (report: report, refreshPending: true);
+      }
+    } finally {
+      if (progress.isActive) navigator.removeRoute(progress);
+      unawaited(progress.completed.whenComplete(saved.dispose));
     }
   }
 
@@ -318,25 +355,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     ));
   }
 
-  Future<void> _showTransferReport(MobileCxfReport report, {MobileTransferPreview? preview}) async {
+  Future<void> _showTransferReport(MobileCxfReport report, {MobileTransferPreview? preview, bool refreshPending = false}) async {
     final passwords = report.passwordsAdded;
-    final keys = report.passkeysImported;
     final codes = report.totpsAdded;
     final changed = report.itemsUpdated + report.itemsCreated;
-    final (count, label) = passwords > BigInt.zero
-        ? (passwords, passwordCount(passwords, added: true))
-        : keys > BigInt.zero
-            ? (keys, keys == BigInt.one ? _text('Passkey added', 'Clé d’accès ajoutée') : _text('Passkeys added', 'Clés d’accès ajoutées'))
-            : codes > BigInt.zero
-                ? (codes, codes == BigInt.one ? _text('Authenticator added', 'Code 2FA ajouté') : _text('Authenticators added', 'Codes 2FA ajoutés'))
-                : (changed, transferEntries(changed, added: true));
+    final partial = report.itemsDeferred > BigInt.zero || report.passkeysDeferred > BigInt.zero;
     await _transferResult(
-      count: count,
-      caption: label,
+      count: changed,
+      caption: partial
+          ? _text('Partial import', 'Import partiel')
+          : changed == BigInt.zero
+              ? _text('No changes', 'Aucune modification')
+              : _text('Import complete', 'Import terminé'),
+      summary: TransferSummary(report),
+      partial: partial,
       changed: changed > BigInt.zero,
-      note: report.itemsDeferred > BigInt.zero || report.passkeysDeferred > BigInt.zero || report.passkeysCount == BigInt.zero
-          ? credentialTransferSummary(report, french: _french)
-          : null,
+      note: refreshPending
+          ? _text('Import processed. The list may need to refresh.', 'Import traité. La liste reste à actualiser.')
+          : report.passkeysCount == BigInt.zero && !partial
+              ? credentialTransferSummary(report, french: _french)
+              : null,
       details: [
         if (preview != null)
           TransferRow(Icons.password, _text('Passwords detected', 'Mots de passe détectés'), value: '${preview.passwordsCount}'),
@@ -374,6 +412,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     required String caption,
     required bool changed,
     required List<Widget> details,
+    Widget? summary,
+    bool partial = false,
     String? note,
   }) async {
     final generation = _accountGeneration;
@@ -384,6 +424,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await Navigator.of(context).push(MaterialPageRoute<void>(
       builder: (ctx) => TransferResultPage(
         count: count, caption: caption, details: details, note: note, sync: sync,
+        summary: summary, partial: partial,
         onBackup: !canConfigure ? null : () async {
           if (!current()) return null;
           String? saved;
@@ -1654,6 +1695,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _import1Pux() async {
+    final accountId = _accounts.where((a) => a.active && a.unlocked).firstOrNull?.id;
+    if (accountId == null) {
+      await _transferError(_text('Unlock the account first.', 'Déverrouillez d’abord le compte.'));
+      return;
+    }
     final generation = _accountGeneration;
     bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
     final picked = await FilePicker.pickFiles(
@@ -1690,20 +1736,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ));
       if (confirm != true || !current()) return;
-      final report = await import1Pux(path: filePath, preserveVaults: true);
-      if (!current()) return;
-      await _refreshAll(silent: true);
-      if (!current()) return;
+      final outcome = await _runImport(
+        current: current,
+        routes: preview.vaults.length,
+        write: () => import1Pux(accountId: accountId, path: filePath, preserveVaults: true),
+      );
+      if (outcome == null || !current()) return;
+      final report = outcome.report;
       final changed = report.imported + report.itemsUpdated;
       final review = report.itemsAmbiguous + report.itemsConflicting;
-      final passwords = report.passwordsAdded;
+      final partial = review > BigInt.zero || report.attachmentsSkipped.isNotEmpty;
       await _transferResult(
-        count: passwords > BigInt.zero ? passwords : changed,
+        count: changed,
         changed: changed > BigInt.zero,
-        caption: passwords > BigInt.zero ? passwordCount(passwords, added: true) : transferEntries(changed, added: true),
-        note: review > BigInt.zero ? _text('Entries to review: $review', 'Fiches à vérifier : $review') : null,
+        partial: partial,
+        caption: partial
+            ? _text('Partial import', 'Import partiel')
+            : changed == BigInt.zero
+                ? _text('No changes', 'Aucune modification')
+                : _text('Import complete', 'Import terminé'),
+        summary: TransferGroup([
+          TransferRow(Icons.add, _text('Entries created', 'Fiches créées'), value: '${report.imported}'),
+          TransferRow(Icons.edit_outlined, _text('Entries updated', 'Fiches mises à jour'), value: '${report.itemsUpdated}'),
+          TransferRow(Icons.info_outline, _text('Entries to review', 'Fiches à vérifier'), value: '$review'),
+          if (report.attachmentsSkipped.isNotEmpty)
+            TransferRow(Icons.attachment, _text('Attachments skipped', 'Pièces jointes ignorées'), value: '${report.attachmentsSkipped.length}'),
+        ]),
+        note: outcome.refreshPending ? _text('Refresh pending.', 'Actualisation en attente.') : null,
         details: [
           TransferRow(Icons.password, _text('Passwords detected', 'Mots de passe détectés'), value: '${preview.passwordsCount}'),
+          TransferRow(Icons.password, _text('Passwords added', 'Mots de passe ajoutés'), value: '${report.passwordsAdded}'),
+          TransferRow(Icons.info_outline, _text('Ambiguous matches', 'Correspondances ambiguës'), value: '${report.itemsAmbiguous}'),
+          TransferRow(Icons.info_outline, _text('Conflicts', 'Conflits'), value: '${report.itemsConflicting}'),
           TransferRow(Icons.add, _text('Created', 'Créations'), value: '${report.imported}'),
           TransferRow(Icons.edit_outlined, _text('Updated', 'Mises à jour'), value: '${report.itemsUpdated}'),
           TransferRow(Icons.info_outline, _text('Skipped', 'Fiches ignorées'), value: '${report.itemsSkipped}'),
@@ -1718,6 +1782,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _importPasskeysCxf() async {
+    final accountId = _accounts.where((a) => a.active && a.unlocked).firstOrNull?.id;
+    if (accountId == null) {
+      await _transferError(_text('Unlock the account first.', 'Déverrouillez d’abord le compte.'));
+      return;
+    }
     final generation = _accountGeneration;
     bool current() => mounted && !_locking && _accountVerified && generation == _accountGeneration;
     final importFile = await Navigator.of(context).push(MaterialPageRoute<bool>(
@@ -1742,10 +1811,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final filePath = picked.firstOrNull?.path;
     if (filePath == null || !current()) return;
     try {
-      final report = await importCxfFile(path: filePath);
-      if (!current()) return;
-      await _refreshAll(silent: true);
-      if (current()) await _showTransferReport(report);
+      final outcome = await _runImport(
+        current: current,
+        write: () => importCxfFile(accountId: accountId, path: filePath),
+      );
+      if (outcome == null || !current()) return;
+      await _showTransferReport(outcome.report, refreshPending: outcome.refreshPending);
     } catch (_) {
       if (current()) await _transferError(_text('Check your CXF file and destination vaults.', 'Vérifiez le fichier CXF et les coffres de destination.'));
     }

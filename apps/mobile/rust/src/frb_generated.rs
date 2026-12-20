@@ -1028,10 +1028,11 @@ fn wire__crate__api__vault__export_cxf_json_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_account_id = <String>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::vault::export_cxf_json()?;
+                    let output_ok = crate::api::vault::export_cxf_json(api_account_id)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1330,6 +1331,7 @@ fn wire__crate__api__vault__import_1pux_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_path = <String>::sse_decode(&mut deserializer);
+            let api_account_id = <String>::sse_decode(&mut deserializer);
             let api_preserve_vaults = <bool>::sse_decode(&mut deserializer);
             let api_target_vault_id = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
@@ -1337,6 +1339,7 @@ fn wire__crate__api__vault__import_1pux_impl(
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::vault::import_1pux(
                         api_path,
+                        api_account_id,
                         api_preserve_vaults,
                         api_target_vault_id,
                     )?;
@@ -1409,12 +1412,16 @@ fn wire__crate__api__vault__import_cxf_file_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_path = <String>::sse_decode(&mut deserializer);
+            let api_account_id = <String>::sse_decode(&mut deserializer);
             let api_target_vault_id = <Option<String>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok =
-                        crate::api::vault::import_cxf_file(api_path, api_target_vault_id)?;
+                    let output_ok = crate::api::vault::import_cxf_file(
+                        api_path,
+                        api_account_id,
+                        api_target_vault_id,
+                    )?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -3787,6 +3794,20 @@ impl SseDecode for Vec<crate::api::vault::MobileSecurityAlert> {
     }
 }
 
+impl SseDecode for Vec<crate::api::vault::MobileTransferIssue> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<crate::api::vault::MobileTransferIssue>::sse_decode(
+                deserializer,
+            ));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<crate::api::vault::MobileTransferRoute> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -4076,6 +4097,8 @@ impl SseDecode for crate::api::vault::MobileCxfExport {
 impl SseDecode for crate::api::vault::MobileCxfReport {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_review =
+            <Vec<crate::api::vault::MobileTransferIssue>>::sse_decode(deserializer);
         let mut var_passkeysCount = <u64>::sse_decode(deserializer);
         let mut var_passkeyDatesRepaired = <u64>::sse_decode(deserializer);
         let mut var_passkeysRepeated = <u64>::sse_decode(deserializer);
@@ -4099,6 +4122,7 @@ impl SseDecode for crate::api::vault::MobileCxfReport {
         let mut var_deferredInvalidTotp = <u64>::sse_decode(deserializer);
         let mut var_deferredUnmatchedLogin = <u64>::sse_decode(deserializer);
         return crate::api::vault::MobileCxfReport {
+            review: var_review,
             passkeys_count: var_passkeysCount,
             passkey_dates_repaired: var_passkeyDatesRepaired,
             passkeys_repeated: var_passkeysRepeated,
@@ -4611,6 +4635,22 @@ impl SseDecode for crate::api::vault::MobileTransferAction {
             3 => crate::api::vault::MobileTransferAction::Ambiguous,
             4 => crate::api::vault::MobileTransferAction::Restricted,
             _ => unreachable!("Invalid variant for MobileTransferAction: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::vault::MobileTransferIssue {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_label = <String>::sse_decode(deserializer);
+        let mut var_source = <String>::sse_decode(deserializer);
+        let mut var_passkeys = <u64>::sse_decode(deserializer);
+        let mut var_reason = <String>::sse_decode(deserializer);
+        return crate::api::vault::MobileTransferIssue {
+            label: var_label,
+            source: var_source,
+            passkeys: var_passkeys,
+            reason: var_reason,
         };
     }
 }
@@ -5294,6 +5334,7 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileCxfExport>
 impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileCxfReport {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
+            self.review.into_into_dart().into_dart(),
             self.passkeys_count.into_into_dart().into_dart(),
             self.passkey_dates_repaired.into_into_dart().into_dart(),
             self.passkeys_repeated.into_into_dart().into_dart(),
@@ -5900,6 +5941,29 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileTransferAction>
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileTransferIssue {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.label.into_into_dart().into_dart(),
+            self.source.into_into_dart().into_dart(),
+            self.passkeys.into_into_dart().into_dart(),
+            self.reason.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::vault::MobileTransferIssue
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::vault::MobileTransferIssue>
+    for crate::api::vault::MobileTransferIssue
+{
+    fn into_into_dart(self) -> crate::api::vault::MobileTransferIssue {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::vault::MobileTransferPreview {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -6190,6 +6254,16 @@ impl SseEncode for Vec<crate::api::vault::MobileSecurityAlert> {
     }
 }
 
+impl SseEncode for Vec<crate::api::vault::MobileTransferIssue> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <crate::api::vault::MobileTransferIssue>::sse_encode(item, serializer);
+        }
+    }
+}
+
 impl SseEncode for Vec<crate::api::vault::MobileTransferRoute> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -6372,6 +6446,7 @@ impl SseEncode for crate::api::vault::MobileCxfExport {
 impl SseEncode for crate::api::vault::MobileCxfReport {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Vec<crate::api::vault::MobileTransferIssue>>::sse_encode(self.review, serializer);
         <u64>::sse_encode(self.passkeys_count, serializer);
         <u64>::sse_encode(self.passkey_dates_repaired, serializer);
         <u64>::sse_encode(self.passkeys_repeated, serializer);
@@ -6690,6 +6765,16 @@ impl SseEncode for crate::api::vault::MobileTransferAction {
             },
             serializer,
         );
+    }
+}
+
+impl SseEncode for crate::api::vault::MobileTransferIssue {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.label, serializer);
+        <String>::sse_encode(self.source, serializer);
+        <u64>::sse_encode(self.passkeys, serializer);
+        <String>::sse_encode(self.reason, serializer);
     }
 }
 

@@ -92,6 +92,13 @@ Future<TransferSelection?> chooseTransfer(
       ifAbsent: () => 1,
     );
   }
+  var finished = false;
+  void finish(BuildContext context, TransferSelection? selection) {
+    if (finished || ModalRoute.of(context)?.isCurrent != true) return;
+    finished = true;
+    Navigator.pop<TransferSelection>(context, selection);
+  }
+
   var confirming = false;
   var expanded = false;
   var picking = false;
@@ -100,7 +107,7 @@ Future<TransferSelection?> chooseTransfer(
     MaterialPageRoute(
       builder: (ctx) => StatefulBuilder(
         builder: (context, update) {
-          void cancel() => Navigator.pop(ctx);
+          void cancel() => finish(ctx, null);
           final key = selected;
           if (picking) {
             void previous() => update(() {
@@ -149,8 +156,7 @@ Future<TransferSelection?> chooseTransfer(
                               ? text('Personal', 'Personnel')
                               : text('Shared', 'Partagé'),
                         ),
-                        onTap: () =>
-                            Navigator.pop(ctx, (key: key, target: vault.id)),
+                        onTap: () => finish(ctx, (key: key, target: vault.id)),
                       );
                     }
                     final entry = keys[index - 1];
@@ -175,8 +181,7 @@ Future<TransferSelection?> chooseTransfer(
               child: picker,
             );
           }
-          void importAll() =>
-              Navigator.pop<TransferSelection>(ctx, (key: null, target: null));
+          void importAll() => finish(ctx, (key: null, target: null));
           if (confirming) {
             return TransferPage(
               key: const ValueKey('destinations'),
@@ -282,7 +287,11 @@ Future<TransferSelection?> chooseTransfer(
   );
 }
 
-List<TransferRow> passkeyReportRows(MobileCxfReport report) {
+List<TransferRow> passkeyReportRows(
+  MobileCxfReport report, {
+  bool compact = false,
+  VoidCallback? review,
+}) {
   const text = transferText;
   final other =
       report.passkeysDeferred -
@@ -310,24 +319,25 @@ List<TransferRow> passkeyReportRows(MobileCxfReport report) {
         'Répétées dans le transfert',
         report.passkeysRepeated,
       ),
-    row(
-      'Passkeys not imported',
-      'Clés d’accès non importées',
-      report.passkeysDeferred,
+    TransferRow(
+      Icons.vpn_key_outlined,
+      text('Passkeys not imported', 'Clés d’accès non importées'),
+      value: '${report.passkeysDeferred}',
+      open: review,
     ),
-    if (report.passkeysUnmatched > BigInt.zero)
+    if (!compact && report.passkeysUnmatched > BigInt.zero)
       row(
         'No unique editable login for these passkeys',
         'Clés sans fiche unique modifiable',
         report.passkeysUnmatched,
       ),
-    if (report.passkeysVaultDeferred > BigInt.zero)
+    if (!compact && report.passkeysVaultDeferred > BigInt.zero)
       row(
         'Passkeys with no available destination',
         'Clés sans coffre de destination disponible',
         report.passkeysVaultDeferred,
       ),
-    if (other > BigInt.zero)
+    if (!compact && other > BigInt.zero)
       row(
         'Other passkey transfer issues',
         'Autres problèmes de transfert de clés',

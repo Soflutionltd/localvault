@@ -350,7 +350,16 @@ pub struct MobileTransferPreview {
 }
 
 #[derive(Debug, Clone)]
+pub struct MobileTransferIssue {
+    pub label: String,
+    pub source: String,
+    pub passkeys: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct MobileCxfReport {
+    pub review: Vec<MobileTransferIssue>,
     pub passkeys_count: u64,
     pub passkey_dates_repaired: u64,
     pub passkeys_repeated: u64,
@@ -1819,6 +1828,7 @@ pub fn preview_1pux(path: String) -> Result<Mobile1PuxPreview, String> {
 
 pub fn import_1pux(
     path: String,
+    account_id: String,
     preserve_vaults: bool,
     target_vault_id: Option<String>,
 ) -> Result<Mobile1PuxReport, String> {
@@ -1828,11 +1838,12 @@ pub fn import_1pux(
         let raw = target_vault_id.as_deref().ok_or("coffre cible manquant")?;
         OnePuxImportMode::SingleVault(parse_uuid(raw)?)
     };
-    with_store_mut(|store| {
+    with_import_store(&account_id, |store| {
         let report = store
             .import_1password_1pux_file(Path::new(&path), mode)
             .map_err(|e| e.to_string())?;
-        Ok(Mobile1PuxReport {
+        let changed = report.imported + report.items_updated > 0 || !report.vaults_created.is_empty();
+        let summary = Mobile1PuxReport {
             passwords_added: report.passwords_added,
             items_updated: report.items_updated,
             items_ambiguous: report.items_ambiguous,
@@ -1843,7 +1854,8 @@ pub fn import_1pux(
             vaults_created: report.vaults_created,
             skipped_trashed: report.skipped_trashed,
             attachments_skipped: report.attachments_skipped,
-        })
+        };
+        Ok((summary, changed))
     })
 }
 
@@ -1883,6 +1895,9 @@ pub fn preview_credential_exchange(json_payload: String) -> Result<MobileTransfe
 
 fn mobile_cxf_report(report: vault_core::CxfImportReport) -> MobileCxfReport {
     MobileCxfReport {
+        review: report.review.into_iter().map(|(label, source, passkeys, reason)| MobileTransferIssue {
+            label, source, passkeys, reason: reason.into(),
+        }).collect(),
         passkeys_count: report.passkeys_count,
         passkey_dates_repaired: report.passkey_dates_repaired,
         passkeys_repeated: report.passkeys_repeated,
@@ -1924,25 +1939,36 @@ pub fn import_credential_exchange(
     let payload = Zeroizing::new(json_payload);
     let selection: Selection = serde_json::from_str(&payload)
         .map_err(|_| "Invalid transfer destination".to_string())?;
+    with_import_store(&account_id, |store| {
+        // A sync between review and confirmation must never redirect entries into a new share.
+        if selection.vault.is_none() && transfer_routes(store, &payload)? != reviewed_routes {
+            return Err("TRANSFER_DESTINATIONS_CHANGED".into());
+        }
+        let report = store.import_apple_exchange(&payload, selection.vault).map_err(|err| err.to_string())?;
+        let changed = report.items_created + report.items_updated > 0;
+        Ok((mobile_cxf_report(report), changed))
+    })
+}
+
+fn with_import_store<T>(
+    account_id: &str,
+    run: impl FnOnce(&mut Store) -> Result<(T, bool), String>,
+) -> Result<T, String> {
     let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
     if guard.active_account_id != account_id {
         return Err("Destination account changed".into());
     }
-    let session = guard.sessions.get(&account_id).ok_or("Destination account locked")?;
+    let session = guard.sessions.get(account_id).ok_or("Destination account locked")?;
     let mut store = session.node.store().lock().unwrap_or_else(|err| err.into_inner());
     if !device_ready(&store)? {
         return Err("DEVICE_PROOF_REQUIRED".into());
     }
-    // A sync between review and confirmation must never redirect entries into a new share.
-    if selection.vault.is_none() && transfer_routes(&store, &payload)? != reviewed_routes {
-        return Err("TRANSFER_DESTINATIONS_CHANGED".into());
-    }
-    let report = store.import_apple_exchange(&payload, selection.vault).map_err(|err| err.to_string())?;
+    let (report, changed) = run(&mut store)?;
     drop(store);
-    if report.items_created + report.items_updated > 0 {
+    if changed {
         session.node.notify_local_change();
     }
-    Ok(mobile_cxf_report(report))
+    Ok(report)
 }
 
 pub fn import_cxf_json(
@@ -1966,17 +1992,19 @@ pub fn import_cxf_json(
 
 pub fn import_cxf_file(
     path: String,
+    account_id: String,
     target_vault_id: Option<String>,
 ) -> Result<MobileCxfReport, String> {
     let target_vid = match target_vault_id.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(raw) => Some(parse_uuid(raw)?),
         None => None,
     };
-    with_store_mut(|store| {
+    with_import_store(&account_id, |store| {
         let report = store
             .import_cxf_file(Path::new(&path), target_vid)
             .map_err(|e| e.to_string())?;
-        Ok(mobile_cxf_report(report))
+        let changed = report.items_created + report.items_updated > 0;
+        Ok((mobile_cxf_report(report), changed))
     })
 }
 
@@ -2709,23 +2737,30 @@ pub fn export_auto_backup_bytes() -> Result<Vec<u8>, String> {
     with_store(|store, _| store.export_auto_backup().map_err(|e| e.to_string()))
 }
 
-pub fn export_cxf_json() -> Result<MobileCxfExport, String> {
-    with_store(|store, _| {
-        let exported = store
-            .export_cxf_json(None, None)
-            .map_err(|e| e.to_string())?;
-        let _ = store.record_activity(
-            "export",
-            "Export FIDO CXF",
-            &format!("{} élément(s) exporté(s).", exported.items_exported),
-            None,
-            None,
-        );
-        Ok(MobileCxfExport {
-            json: exported.json,
-            items_exported: exported.items_exported,
-            passkeys_exported: exported.passkeys_exported,
-        })
+pub fn export_cxf_json(account_id: String) -> Result<MobileCxfExport, String> {
+    let guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+    if guard.active_account_id != account_id {
+        return Err("Source account changed".into());
+    }
+    let session = guard.sessions.get(&account_id).ok_or("Source account locked")?;
+    let store = session.node.store().lock().unwrap_or_else(|err| err.into_inner());
+    if !device_ready(&store)? {
+        return Err("DEVICE_PROOF_REQUIRED".into());
+    }
+    let exported = store
+        .export_cxf_json(None, None)
+        .map_err(|e| e.to_string())?;
+    let _ = store.record_activity(
+        "export",
+        "Export FIDO CXF",
+        &format!("{} élément(s) exporté(s).", exported.items_exported),
+        None,
+        None,
+    );
+    Ok(MobileCxfExport {
+        json: exported.json,
+        items_exported: exported.items_exported,
+        passkeys_exported: exported.passkeys_exported,
     })
 }
 
@@ -3886,6 +3921,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list_items(None, "all".into()).unwrap().len(), 1);
+        assert_eq!(export_cxf_json(PRIMARY_ACCOUNT_ID.into()).err().as_deref(), Some("Source account changed"));
+        assert_eq!(export_cxf_json(secondary.id.clone()).err().as_deref(), Some("DEVICE_PROOF_REQUIRED"));
         // An open secondary without device verification must not reach AutoFill.
         let verified = list_autofill_entries().unwrap();
         assert_eq!(verified.len(), 1);
@@ -3893,10 +3930,17 @@ mod tests {
         let setup = begin_account_totp().unwrap();
         let code = vault_core::totp_now(&setup.secret).unwrap().code.to_string();
         enable_account_totp("second-pass-1234".into(), setup.secret, code).unwrap();
+        assert_eq!(export_cxf_json(secondary.id.clone()).unwrap().items_exported, 1);
         // AutoFill aggregates both verified accounts.
         assert_eq!(list_autofill_entries().unwrap().len(), 2);
 
         // Switch back to primary account
+        set_active_account(PRIMARY_ACCOUNT_ID.into()).unwrap();
+        {
+            let mut guard = state_lock().lock().unwrap_or_else(|err| err.into_inner());
+            guard.active_account_id = "closed".into();
+        }
+        assert_eq!(export_cxf_json("closed".into()).err().as_deref(), Some("Source account locked"));
         set_active_account(PRIMARY_ACCOUNT_ID.into()).unwrap();
         let primary_items = list_items(None, "all".into()).unwrap();
         assert_eq!(primary_items.len(), 1);
