@@ -647,7 +647,7 @@ function armNativeAnswerTimer(entry) {
 const SCOPE_KEY = "lv_suggestion_scope";
 const scopedCommands = new Set([
   "matches", "list_items", "search", "autofill_profiles", "autofill_fill", "reveal", "totp",
-  "passkey_list", "passkey_sign", "passkey_register", "passkey_vaults",
+  "passkey_list", "passkey_sign", "passkey_register", "passkey_vaults", "recovery_vaults",
 ]);
 let scopeGeneration = 0;
 chrome.storage.onChanged?.addListener((changes, area) => {
@@ -685,7 +685,8 @@ async function usualPasswordScope(selection, enabledIds) {
 }
 
 async function sendNative(command, backgroundMatch = false, usualPassword = false) {
-  if (!scopedCommands.has(command.cmd)) return queueNative(command);
+  const recoverySave = command.cmd === "save" && Array.isArray(command.recovery_codes) && command.account_id;
+  if (!scopedCommands.has(command.cmd) && !recoverySave) return queueNative(command);
   const generation = scopeGeneration;
   const lock = lockGeneration;
   const empty = { ok: false, matches: [], items: [], identities: [], cards: [], error: "Coffre indisponible." };
@@ -706,9 +707,15 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
     const passkey = command.cmd.startsWith("passkey_");
     if (passkey && selection && command.account_id && command.account_id !== selection.accountId) return empty;
     if (command.cmd === "passkey_register" && ids.length && !ids.includes(command.vault_id)) return empty;
-    const stale = () => generation !== scopeGeneration || ((passkey || command.cmd === "matches" || usualPassword) && lock !== lockGeneration);
+    const stale = () => generation !== scopeGeneration || ((passkey || command.cmd === "matches" || command.cmd === "recovery_vaults" || recoverySave || usualPassword) && lock !== lockGeneration);
     if (stale()) return empty;
     let accountId = selection?.accountId;
+    if (recoverySave) {
+      if ((accountId && accountId !== command.account_id) || !command.vault_id ||
+          (ids.length && !ids.includes(command.vault_id))) return empty;
+      accountId = command.account_id;
+      ids = [command.vault_id];
+    }
     if (usualPassword) {
       const scope = await usualPasswordScope(selection, ids);
       if (!scope || stale()) return empty;
@@ -720,13 +727,23 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
         ids = [command.vault_id];
       }
     }
-    const cmd = command.cmd === "passkey_vaults" ? "vaults" : command.cmd;
+    const scopedVaults = command.cmd === "passkey_vaults" || command.cmd === "recovery_vaults";
+    const cmd = scopedVaults ? "vaults" : command.cmd;
     const scoped = { ...command, cmd, vault_ids: ids, scope_account_id: accountId };
     // Share one domain lookup across the toolbar badge, banner and field.
     // Each caller gets its own reply; only email prompts and save checks need the address.
     if (cmd === "matches") scoped.include_login_email = true;
-    const answer = await queueNative(scoped, backgroundMatch);
+    let answer = await queueNative(scoped, backgroundMatch);
     if (stale()) return empty;
+    // A disconnected desktop port is replaced by the queue. Retry only a
+    // foreground metadata lookup, never an unlock, reveal, mutation or refusal.
+    if (cmd === "matches" && !backgroundMatch && answer?.offline &&
+        answer.connection_error === "unreachable" && !answer.hostMissing) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      if (stale()) return empty;
+      answer = await queueNative(scoped, false);
+      if (stale()) return empty;
+    }
     // Older desktop versions included security answers in autofill-only previews.
     if (cmd === "reveal" && answer?.autofill_only && Array.isArray(answer.custom_fields)) {
       answer.custom_fields = answer.custom_fields.filter(field =>
@@ -746,7 +763,7 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
       if (project) answer.matches = answer.matches.filter(item => LocalVaultDetect.matchesProject(item, project));
     }
     if (ids.length && answer) {
-      if (command.cmd === "passkey_vaults" && Array.isArray(answer.vaults)) {
+      if (scopedVaults && Array.isArray(answer.vaults)) {
         answer.vaults = answer.vaults.filter(vault => ids.includes(vault.id) &&
           (!selection || vault.account_id === selection.accountId));
       }

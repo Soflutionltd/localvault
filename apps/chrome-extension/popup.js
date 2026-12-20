@@ -147,6 +147,7 @@ let listFilterManuallyChosen = false;
 let rightMode = "detail"; // detail | generator | create
 let selectedId = null;
 let selectedDetail = null;
+let failedDetailId = null;
 let revealedFields = new Set();
 let showTotpSetup = false;
 let showRecoverySetup = false;
@@ -625,7 +626,7 @@ function sendOnce(message, timeoutMs) {
     const timer = timeoutMs == null ? null : setTimeout(() => {
       if (settled) return;
       settled = true;
-      resolve({ ok: false, offline: true, error: "LocalVault ne répond pas à temps." });
+      resolve({ ok: false, offline: true, connection_error: "unreachable", error: "LocalVault ne répond pas à temps." });
     }, timeoutMs);
     try {
       if (!ext || !ext.runtime || !ext.runtime.id || typeof ext.runtime.sendMessage !== "function") {
@@ -978,7 +979,8 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     session = fetchedSession || {};
   }
   const pending = session.pendingSave?.[activeTabId] || session.pendingSave;
-  pendingSave = pending?.tabId === activeTabId && (pending.expiresAt === null || pending.expiresAt > Date.now()) &&
+  pendingSave = globalThis.localVaultSetupTab !== activeTabId && !detect.isRecoveryCodesPage(pageInfo.url) &&
+    pending?.tabId === activeTabId && (pending.expiresAt === null || pending.expiresAt > Date.now()) &&
     pageInfo.url && new URL(pending.url).origin === new URL(pageInfo.url).origin ? pending : null;
   if (session.openCreateKind) {
     createKind = session.openCreateKind;
@@ -1005,6 +1007,18 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     // The unlock screen needs only a fresh status. Preferences and the
     // browser's password-manager settings belong to the unlocked view.
     status = polledStatus || await (openingStatus || send({ cmd: "status" }));
+    if (currentLoadSeq !== loadSeq) return;
+    if (openingStatus && status?.ok && status.unlocked) {
+      const heading = root.querySelector(".offline-card h2");
+      if (heading) {
+        const labels = {
+          en: "Loading entries…", fr: "Chargement des fiches…", es: "Cargando entradas…",
+          it: "Caricamento delle voci…", de: "Einträge werden geladen…", pt: "A carregar entradas…",
+        };
+        const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+        heading.textContent = labels[language] || labels.en;
+      }
+    }
     if (status?.unlocked) {
       [scopeRes, prefsRes, overrideRes] = await Promise.all([
         ext.storage.local.get("lv_suggestion_scope"),
@@ -1148,6 +1162,10 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     : { matches: [] };
   if (currentLoadSeq !== loadSeq) return;
 
+  if (matchRes?.offline || matchRes?.hostMissing) {
+    // Drop any snapshot and let the existing read-only watch reconnect.
+    return loadState(session, null, matchRes);
+  }
   siteMatches =
     matchRes && Array.isArray(matchRes.matches)
       ? detect.rankLoginMatchesForQuery(matchRes.matches, "", "", pageInfo.url)
@@ -1215,7 +1233,10 @@ async function selectItem(itemId, redraw = true, options = {}) {
   const allowInterruptEdit = options.allowInterruptEdit !== false;
   if (!allowInterruptEdit && isUserEditingRightPane()) return;
   const reqSeq = ++selectSeq;
+  const changedItem = selectedDetail?.id !== itemId;
   selectedId = itemId;
+  failedDetailId = null;
+  if (changedItem) selectedDetail = null;
   rightMode = "detail";
   revealedFields = new Set();
   showTotpSetup = false;
@@ -1229,6 +1250,7 @@ async function selectItem(itemId, redraw = true, options = {}) {
     clearInterval(totpInterval);
     totpInterval = null;
   }
+  if (changedItem && redraw && allowInterruptEdit) renderPanesOnly();
   const [detail, autosubmitRes] = await Promise.all([
     send({ cmd: "reveal", itemId }),
     pageInfo.domain ? send({ cmd: "autosubmit", domain: pageInfo.domain }) : Promise.resolve(false),
@@ -1248,6 +1270,7 @@ async function selectItem(itemId, redraw = true, options = {}) {
             : 0,
         }
       : null;
+  if (!selectedDetail) failedDetailId = itemId;
   if (pageInfo.domain) {
     currentAutosubmit = Boolean(autosubmitRes);
   }
@@ -1877,6 +1900,16 @@ function renderDetailPane(right) {
     right.append(banner);
   }
 
+  if (selectedId && selectedDetail?.id !== selectedId) {
+    const labels = failedDetailId === selectedId
+      ? {en:"Entry unavailable", fr:"Fiche indisponible", es:"Entrada no disponible", it:"Voce non disponibile", de:"Eintrag nicht verfügbar", pt:"Entrada indisponível"}
+      : {en:"Loading entry…", fr:"Chargement de la fiche…", es:"Cargando entrada…", it:"Caricamento della voce…", de:"Eintrag wird geladen…", pt:"A carregar entrada…"};
+    const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+    const message = el("div", labels[language] || labels.en, "empty-state");
+    message.setAttribute("role", "status");
+    right.append(message);
+    return;
+  }
   if (!selectedDetail) {
     if (statusState.browserAutofillOnly) {
       const box = el("div", "", "empty-state");
@@ -4104,13 +4137,20 @@ const openingStatus = readOpeningStatus();
 async function readOpeningStatus() {
   // A stale native port may disconnect on first use after a desktop restart.
   // Retry only that quick status read, never a refusal or an unlock request.
-  const started = performance.now();
-  const first = await send({ cmd: "status", opening: true });
-  if (!first?.offline || first.connection_error !== "unreachable" || first.hostMissing ||
-      performance.now() - started > 1000) return first;
+  const deadline = performance.now() + 3_000;
+  const read = async message => {
+    const response = await sendOnce(message, Math.max(0, deadline - performance.now()));
+    if (response && !response.transient && (!response.offline || response.connection_error || response.hostMissing)) {
+      return response;
+    }
+    return { ok: false, offline: true, connection_error: "unreachable" };
+  };
+  const first = await read({ cmd: "status", opening: true });
+  if (!first.offline || first.connection_error !== "unreachable" || first.hostMissing ||
+      deadline - performance.now() < 2_000) return first;
   await new Promise(resolve => setTimeout(resolve, 150));
-  const next = await send({ cmd: "status" });
-  return first.resume_password && next ? { ...next, resume_password: true } : next;
+  const next = await read({ cmd: "status" });
+  return first.resume_password ? { ...next, resume_password: true } : next;
 }
 
 Promise.all([

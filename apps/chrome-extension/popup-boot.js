@@ -54,9 +54,12 @@
         if (showing) window.close();
         resolve(false);
       });
-      port.onMessage.addListener(({type, id, model}) => {
+      port.onMessage.addListener(({type, id, model, suppressDraft}) => {
         clearTimeout(timer);
-        if (type === "ready") return resolve(false);
+        if (type === "ready") {
+          if (suppressDraft) globalThis.localVaultSetupTab = tab.id;
+          return resolve(false);
+        }
         if (type === "close") {
           if (showing) window.close();
           return;
