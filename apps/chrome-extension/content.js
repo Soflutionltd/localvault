@@ -1355,11 +1355,12 @@ function isForeignFrame(rulesText = "") {
         .filter((item) => group !== "totp" || item.has_totp)
         .map((item) => ({ ...item, _type: "login" }));
 
-      const finalizeLoginPopup = (combinedSuggestions, mayQuickFill = true) => {
+      const finalizeLoginPopup = (combinedSuggestions, mayQuickFill = true, preserveSelection = false) => {
         if (!active()) return;
+        const selected = preserveSelection && getFilteredPopupSuggestions()[activeIndex];
         suggestions = combinedSuggestions;
-        activeIndex = 0;
         const visible = getFilteredPopupSuggestions();
+        activeIndex = selected ? Math.max(0, visible.indexOf(selected)) : 0;
         if (mayQuickFill && quickFillIfSingle && visible.length === 1) {
           chooseSuggestion(visible[0]);
           return;
@@ -1379,6 +1380,8 @@ function isForeignFrame(rulesText = "") {
         loginSuggestions.length === 0 &&
         (detailedKind === "email" || detailedKind === "username");
       if (hasIdentitySiblings || signupIdentities) {
+        const showLoginsFirst = loginSuggestions.length > 0 && !quickFillIfSingle && !inSignupForm;
+        if (showLoginsFirst) finalizeLoginPopup(loginSuggestions, false);
         askExtension({ cmd: "autofill_profiles" }, (profileResponse) => {
           if (!active()) return;
           const ids =
@@ -1388,6 +1391,7 @@ function isForeignFrame(rulesText = "") {
           const identitySuggestions = ids
             .map((id) => ({ ...id, _type: "identity" }))
             .sort(detect.compareFavoritesFirstAlphabetically);
+          if (showLoginsFirst && !identitySuggestions.length) return;
           popupPreferIdentitiesFirst = Boolean(
             identitySuggestions.length && (inSignupForm || loginSuggestions.length === 0),
           );
@@ -1397,6 +1401,7 @@ function isForeignFrame(rulesText = "") {
               : [...loginSuggestions, ...identitySuggestions],
             // An identity offered to sign up is always shown before it fills anything.
             !signupIdentities,
+            showLoginsFirst,
           );
         });
         return;

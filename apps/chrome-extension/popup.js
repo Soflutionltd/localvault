@@ -147,6 +147,7 @@ let listFilterManuallyChosen = false;
 let rightMode = "detail"; // detail | generator | create
 let selectedId = null;
 let selectedDetail = null;
+let failedDetailId = null;
 let revealedFields = new Set();
 let showTotpSetup = false;
 let showRecoverySetup = false;
@@ -1231,7 +1232,10 @@ async function selectItem(itemId, redraw = true, options = {}) {
   const allowInterruptEdit = options.allowInterruptEdit !== false;
   if (!allowInterruptEdit && isUserEditingRightPane()) return;
   const reqSeq = ++selectSeq;
+  const changedItem = selectedDetail?.id !== itemId;
   selectedId = itemId;
+  failedDetailId = null;
+  if (changedItem) selectedDetail = null;
   rightMode = "detail";
   revealedFields = new Set();
   showTotpSetup = false;
@@ -1245,6 +1249,7 @@ async function selectItem(itemId, redraw = true, options = {}) {
     clearInterval(totpInterval);
     totpInterval = null;
   }
+  if (changedItem && redraw && allowInterruptEdit) renderPanesOnly();
   const [detail, autosubmitRes] = await Promise.all([
     send({ cmd: "reveal", itemId }),
     pageInfo.domain ? send({ cmd: "autosubmit", domain: pageInfo.domain }) : Promise.resolve(false),
@@ -1264,6 +1269,7 @@ async function selectItem(itemId, redraw = true, options = {}) {
             : 0,
         }
       : null;
+  if (!selectedDetail) failedDetailId = itemId;
   if (pageInfo.domain) {
     currentAutosubmit = Boolean(autosubmitRes);
   }
@@ -1893,6 +1899,16 @@ function renderDetailPane(right) {
     right.append(banner);
   }
 
+  if (selectedId && selectedDetail?.id !== selectedId) {
+    const labels = failedDetailId === selectedId
+      ? {en:"Entry unavailable", fr:"Fiche indisponible", es:"Entrada no disponible", it:"Voce non disponibile", de:"Eintrag nicht verfügbar", pt:"Entrada indisponível"}
+      : {en:"Loading entry…", fr:"Chargement de la fiche…", es:"Cargando entrada…", it:"Caricamento della voce…", de:"Eintrag wird geladen…", pt:"A carregar entrada…"};
+    const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+    const message = el("div", labels[language] || labels.en, "empty-state");
+    message.setAttribute("role", "status");
+    right.append(message);
+    return;
+  }
   if (!selectedDetail) {
     if (statusState.browserAutofillOnly) {
       const box = el("div", "", "empty-state");

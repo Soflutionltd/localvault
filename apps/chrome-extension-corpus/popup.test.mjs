@@ -110,6 +110,11 @@ before(async () => {
           return {ok:true, unlocked:true, active_account_id:fixture.activeAccount};
         }
         if (command.cmd === "autofill_profiles") {
+          if (fixture.slowProfiles) {
+            await chrome.storage.session.set({profileRead:'pending'});
+            await new Promise(resolve => setTimeout(resolve, 900));
+            await chrome.storage.session.set({profileRead:'done'});
+          }
           if (fixture.trackScope) await chrome.storage.session.set({profileScope:command.scope_account_id || null});
           if (fixture.opening) {
             await chrome.storage.local.set({fixture:{...fixture,opening:false}});
@@ -1167,6 +1172,38 @@ test('a timed out login search uses the localized message in the field menu', as
   } finally {
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('a mixed login form shows accounts before a slow profile lookup finishes', async (t) => {
+  const fixture = {slowProfiles:true, accounts:[], vaults:[], items:[
+    {id:'sample', kind:'login', title:'Example', username:'member@example.org', has_password:true},
+  ]};
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html?quick-fr');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await page.evaluate(`document.querySelector('form').insertAdjacentHTML('beforeend',
+      '<input name="given-name" autocomplete="given-name">')`);
+    const start = Date.now();
+    await run('fieldMenu.startEmail()');
+    for (let i = 0; i < 50; i++) {
+      if (await run('return fieldMenu.text().includes("member@example.org")')) break;
+      await wait(25);
+    }
+    assert.ok(await run('return fieldMenu.text().includes("member@example.org")'));
+    t.diagnostic('Account visible in ' + (Date.now() - start) + ' ms');
+    const phase = () => control.evaluate("return chrome.storage.session.get('profileRead').then(entry => entry.profileRead)");
+    for (let i = 0; i < 20 && !await phase(); i++) await wait(25);
+    assert.equal(await phase(), 'pending');
+    await wait(1000);
+    assert.equal(await phase(), 'done');
+    assert.ok(await run('return fieldMenu.text().includes("member@example.org")'));
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate("return chrome.storage.session.remove('profileRead')");
   }
 });
 
