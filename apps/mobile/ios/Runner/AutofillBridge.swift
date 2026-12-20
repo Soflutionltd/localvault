@@ -584,7 +584,7 @@ enum CredentialExchangeChannel {
         let exportDate = Date(timeIntervalSince1970: tsSec)
 
         let rawAccounts = (root["accounts"] as? [[String: Any]]) ?? []
-        let accounts: [ASImportableAccount] = rawAccounts.map { acc in
+        let accounts: [ASImportableAccount] = try rawAccounts.map { acc in
             let accId = decodeBase64OrUrl((acc["id"] as? String) ?? UUID().uuidString)
             let userName = (acc["username"] as? String)
                 ?? (acc["userName"] as? String)
@@ -612,7 +612,7 @@ enum CredentialExchangeChannel {
             }
 
             let rawItems = (acc["items"] as? [[String: Any]]) ?? []
-            let items: [ASImportableItem] = rawItems.map { item in
+            let items: [ASImportableItem] = try rawItems.map { item in
                 let itemId = decodeBase64OrUrl((item["id"] as? String) ?? UUID().uuidString)
                 let created = (item["creationAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? exportDate
                 let modified = (item["modifiedAt"] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue) } ?? created
@@ -638,7 +638,12 @@ enum CredentialExchangeChannel {
                 }
 
                 let rawCreds = (item["credentials"] as? [[String: Any]]) ?? []
-                let credentials: [ASImportableCredential] = rawCreds.compactMap { buildCredential(from: $0) }
+                let credentials: [ASImportableCredential] = try rawCreds.map { raw in
+                    guard let credential = buildCredential(from: raw) else {
+                        throw CocoaError(.coderInvalidValue)
+                    }
+                    return credential
+                }
 
                 return ASImportableItem(
                     id: itemId,
@@ -718,8 +723,11 @@ enum CredentialExchangeChannel {
 
         case "totp":
             guard let secretStr = dict["secret"] as? String, !secretStr.isEmpty else { return nil }
-            let period = UInt16((dict["period"] as? NSNumber)?.intValue ?? 30)
-            let digits = UInt16((dict["digits"] as? NSNumber)?.intValue ?? 6)
+            guard
+                let period = UInt16(exactly: (dict["period"] as? NSNumber)?.uint64Value ?? 30),
+                let digits = UInt16(exactly: (dict["digits"] as? NSNumber)?.uint64Value ?? 6),
+                period > 0, digits > 0
+            else { return nil }
             let algoStr = ((dict["algorithm"] as? String) ?? "sha1").lowercased()
             let algo: ASImportableCredential.TOTP.Algorithm
             switch algoStr {
