@@ -725,8 +725,17 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
     // Share one domain lookup across the toolbar badge, banner and field.
     // Each caller gets its own reply; only email prompts and save checks need the address.
     if (cmd === "matches") scoped.include_login_email = true;
-    const answer = await queueNative(scoped, backgroundMatch);
+    let answer = await queueNative(scoped, backgroundMatch);
     if (stale()) return empty;
+    // A disconnected desktop port is replaced by the queue. Retry only a
+    // foreground metadata lookup, never an unlock, reveal, mutation or refusal.
+    if (cmd === "matches" && !backgroundMatch && answer?.offline &&
+        answer.connection_error === "unreachable" && !answer.hostMissing) {
+      await new Promise(resolve => setTimeout(resolve, 150));
+      if (stale()) return empty;
+      answer = await queueNative(scoped, false);
+      if (stale()) return empty;
+    }
     // Older desktop versions included security answers in autofill-only previews.
     if (cmd === "reveal" && answer?.autofill_only && Array.isArray(answer.custom_fields)) {
       answer.custom_fields = answer.custom_fields.filter(field =>

@@ -96,6 +96,10 @@ before(async () => {
         if (fixture.lockOnFrame && command.cmd === "matches" && command.url === "https://frame.example.org/") {
           await setBrowserLocked(true);
         }
+        if (fixture.firstMatchLost && command.cmd === "matches") {
+          await chrome.storage.local.set({fixture:{...fixture,firstMatchLost:false}});
+          return nativeTimeoutAnswer();
+        }
         if (fixture.matchTimeout && command.cmd === "matches") return nativeTimeoutAnswer();
         if (fixture.matchDelay && command.cmd === "matches") {
           const {reads = 0} = await chrome.storage.session.get("reads");
@@ -201,6 +205,10 @@ before(async () => {
       if (mode === 'stale-port' && command.cmd === 'status') {
         await chrome.storage.local.set({ mode: 'cancel' });
         return null;
+      }
+      if (mode === 'stalled' && command.cmd === 'status') {
+        await chrome.storage.local.set({mode:'password'});
+        await new Promise(resolve => setTimeout(resolve, 3700));
       }
       if (mode === 'slow') await new Promise(resolve => setTimeout(resolve, 2500));
       if (mode === 'offline') return { ok: false, offline: true, connection_error: 'missing' };
@@ -470,6 +478,13 @@ test('an interrupted link is not reported as a closed or uninstalled app', async
   assert.deepEqual(await calls(), []);
   await open('denied');
   await until("view.document.body.innerText.includes('Connexion refusée')");
+  assert.deepEqual(await calls(), []);
+});
+
+test('a stalled opening status leaves the spinner and recovers without prompting', async () => {
+  await open('stalled');
+  await until("view.document.body.innerText.includes('interrompue')");
+  await until("view.document.activeElement?.type === 'password'");
   assert.deepEqual(await calls(), []);
 });
 
@@ -1092,6 +1107,49 @@ test('foreground searches pass badges without crossing writes or sharing stale r
   assert.deepEqual(nativeQueue.map(({command}) => command.url || command.cmd),
     ['active', 'save', 'active', 'other', 'active', 'active', 'active', 'badge']);
   for (const entry of nativeQueue) entry.resolve({ok:false});
+});
+
+test('a late match response cannot turn a timed out popup into an empty vault', async () => {
+  const source = readFileSync(new URL('../chrome-extension/popup.js', import.meta.url), 'utf8');
+  const start = source.indexOf('function sendOnce(');
+  const end = source.indexOf('function deriveProfilesFromAllItems', start);
+  assert.ok(start > 0 && end > start);
+  let expire, reply;
+  const worker = {
+    ext:{runtime:{id:'local', sendMessage(_message, callback) {reply = callback;}}},
+    setTimeout(callback) { expire = callback; }, clearTimeout() {},
+  };
+  runInNewContext(source.slice(start, end), worker);
+  const pending = worker.send({cmd:'matches'});
+  expire();
+  reply({ok:true,matches:[]});
+  const response = await pending;
+  assert.equal(response.offline, true);
+  assert.equal(response.connection_error, 'unreachable');
+  assert.equal(response.matches, undefined);
+});
+
+test('one interrupted domain lookup recovers for the focused login', async () => {
+  const fixture = {firstMatchLost:true, accounts:[], vaults:[], items:[
+    {account_id:'demo', vault_id:'v', id:'login', title:'Example', kind:'login',
+      username:'member@example.org', has_password:true},
+  ]};
+  await control.evaluate("return chrome.storage.local.set({fixture:" + JSON.stringify(fixture)
+    + ", mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})");
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  try {
+    await run('fieldMenu.startLogin()');
+    let recovered = false;
+    for (let attempt = 0; attempt < 60 && !recovered; attempt++) {
+      await wait(25);
+      recovered = await run("return fieldMenu.text().includes('member@example.org')");
+    }
+    assert.ok(recovered);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
 });
 
 test('a timed out login search uses the localized message in the field menu', async () => {

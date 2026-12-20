@@ -625,7 +625,7 @@ function sendOnce(message, timeoutMs) {
     const timer = timeoutMs == null ? null : setTimeout(() => {
       if (settled) return;
       settled = true;
-      resolve({ ok: false, offline: true, error: "LocalVault ne répond pas à temps." });
+      resolve({ ok: false, offline: true, connection_error: "unreachable", error: "LocalVault ne répond pas à temps." });
     }, timeoutMs);
     try {
       if (!ext || !ext.runtime || !ext.runtime.id || typeof ext.runtime.sendMessage !== "function") {
@@ -1005,6 +1005,18 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     // The unlock screen needs only a fresh status. Preferences and the
     // browser's password-manager settings belong to the unlocked view.
     status = polledStatus || await (openingStatus || send({ cmd: "status" }));
+    if (currentLoadSeq !== loadSeq) return;
+    if (openingStatus && status?.ok && status.unlocked) {
+      const heading = root.querySelector(".offline-card h2");
+      if (heading) {
+        const labels = {
+          en: "Loading entries…", fr: "Chargement des fiches…", es: "Cargando entradas…",
+          it: "Caricamento delle voci…", de: "Einträge werden geladen…", pt: "A carregar entradas…",
+        };
+        const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+        heading.textContent = labels[language] || labels.en;
+      }
+    }
     if (status?.unlocked) {
       [scopeRes, prefsRes, overrideRes] = await Promise.all([
         ext.storage.local.get("lv_suggestion_scope"),
@@ -1148,6 +1160,10 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     : { matches: [] };
   if (currentLoadSeq !== loadSeq) return;
 
+  if (matchRes?.offline || matchRes?.hostMissing) {
+    // Drop any snapshot and let the existing read-only watch reconnect.
+    return loadState(session, null, matchRes);
+  }
   siteMatches =
     matchRes && Array.isArray(matchRes.matches)
       ? detect.rankLoginMatchesForQuery(matchRes.matches, "", "", pageInfo.url)
@@ -4104,13 +4120,20 @@ const openingStatus = readOpeningStatus();
 async function readOpeningStatus() {
   // A stale native port may disconnect on first use after a desktop restart.
   // Retry only that quick status read, never a refusal or an unlock request.
-  const started = performance.now();
-  const first = await send({ cmd: "status", opening: true });
-  if (!first?.offline || first.connection_error !== "unreachable" || first.hostMissing ||
-      performance.now() - started > 1000) return first;
+  const deadline = performance.now() + 3_000;
+  const read = async message => {
+    const response = await sendOnce(message, Math.max(0, deadline - performance.now()));
+    if (response && !response.transient && (!response.offline || response.connection_error || response.hostMissing)) {
+      return response;
+    }
+    return { ok: false, offline: true, connection_error: "unreachable" };
+  };
+  const first = await read({ cmd: "status", opening: true });
+  if (!first.offline || first.connection_error !== "unreachable" || first.hostMissing ||
+      deadline - performance.now() < 2_000) return first;
   await new Promise(resolve => setTimeout(resolve, 150));
-  const next = await send({ cmd: "status" });
-  return first.resume_password && next ? { ...next, resume_password: true } : next;
+  const next = await read({ cmd: "status" });
+  return first.resume_password ? { ...next, resume_password: true } : next;
 }
 
 Promise.all([
