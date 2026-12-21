@@ -1076,6 +1076,11 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
       );
     }
     appendFields(ItemFieldSlot.website);
+    for (final (index, field) in item.customFields.indexed) {
+      if (field.section.trim().isEmpty && _isCustomRow(field)) {
+        rows.add(_customFieldRow(index, field));
+      }
+    }
     for (final pk in item.passkeys) {
       rows.add(_buildPasskeyRow(item, pk));
     }
@@ -1278,7 +1283,7 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
   }
 
   Widget _customFieldRow(int idx, MobileCustomField field) {
-    final isSec = field.kind == 'password' || field.kind == 'security';
+    final isSec = field.kind == 'password' || field.kind == 'security' || field.kind == 'concealed';
     final isCard = _isCardNumber(field);
     final revealed = _revealedFields.contains(idx);
     final label = field.name.isNotEmpty ? field.name : switch (field.kind) {
@@ -1305,19 +1310,18 @@ class _ItemDetailScreenState extends State<ItemDetailScreen> {
     );
   }
 
+  bool _isCustomRow(MobileCustomField field) =>
+      !const {'recovery_codes', 'sso_provider', 'autofill_rule', 'strict_host_match'}.contains(field.kind) &&
+      itemFieldSlot(field.kind, field.name, field.section) == ItemFieldSlot.other &&
+      (field.name.isNotEmpty || field.value.isNotEmpty);
+
   List<Widget> _buildCustomFieldSections(MobileItemDetail item) {
     final grouped = <String, List<MapEntry<int, MobileCustomField>>>{};
     for (var i = 0; i < item.customFields.length; i++) {
       final f = item.customFields[i];
-      if (f.kind == 'recovery_codes' ||
-          f.kind == 'sso_provider' ||
-          f.kind == 'autofill_rule' ||
-          f.kind == 'strict_host_match') {
-        continue;
-      }
-      if (itemFieldSlot(f.kind, f.name, f.section) != ItemFieldSlot.other) continue;
-      if (f.name.isEmpty && f.value.isEmpty) continue;
+      if (!_isCustomRow(f)) continue;
       final sec = f.section.trim();
+      if (sec.isEmpty) continue;
       grouped.putIfAbsent(sec, () => []).add(MapEntry(i, f));
     }
 

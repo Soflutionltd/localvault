@@ -483,13 +483,46 @@ String get itemWebsiteLabel => const {
   'it': 'Sito web', 'pt': 'Site web',
 }[WidgetsBinding.instance.platformDispatcher.locale.languageCode] ?? 'Website';
 
-/// Fields offered by "Ajouter un champ". Keys and tokens use the `password` kind so that every app masks them.
-const List<({String label, String name, String kind})> addableFieldChoices = [
-  (label: 'Email', name: 'Email', kind: 'email'),
-  (label: 'Champ texte', name: '', kind: 'text'),
-  (label: 'Mot de passe', name: 'Mot de passe', kind: 'password'),
-  (label: 'Clé API ou jeton', name: 'Clé API ou jeton', kind: 'password'),
+// Presets supply editable labels, never new sections or numeric storage.
+const _fieldPresets = [
+  (kind: 'email', labels: ['Email', 'E-mail', 'Correo electrónico', 'E-mail', 'E-Mail', 'E-mail']),
+  (kind: 'text', labels: ['Text field', 'Champ texte', 'Campo de texto', 'Campo di testo', 'Textfeld', 'Campo de texto']),
+  (kind: 'password', labels: ['Password', 'Mot de passe', 'Contraseña', 'Password', 'Passwort', 'Palavra-passe']),
+  (kind: 'password', labels: ['API key or token', 'Clé API ou jeton', 'Clave de API o token', 'Chiave API o token', 'API-Schlüssel oder Token', 'Chave de API ou token']),
+  (kind: 'text', labels: ['First name', 'Prénom', 'Nombre', 'Nome', 'Vorname', 'Nome']),
+  (kind: 'text', labels: ['Last name', 'Nom', 'Apellidos', 'Cognome', 'Nachname', 'Apelido']),
+  (kind: 'date', labels: ['Date of birth', 'Date de naissance', 'Fecha de nacimiento', 'Data di nascita', 'Geburtsdatum', 'Data de nascimento']),
+  (kind: 'phone', labels: ['Phone number', 'Téléphone', 'Teléfono', 'Telefono', 'Telefon', 'Telefone']),
+  (kind: 'text', labels: ['Street address', 'Adresse', 'Dirección', 'Indirizzo', 'Straße und Hausnummer', 'Endereço']),
+  (kind: 'text', labels: ['Company name', 'Raison sociale', 'Razón social', 'Ragione sociale', 'Firmenname', 'Denominação social']),
+  (kind: 'text', labels: ['SIRET', 'SIRET', 'SIRET', 'SIRET', 'SIRET', 'SIRET']),
+  (kind: 'text', labels: ['SIREN', 'SIREN', 'SIREN', 'SIREN', 'SIREN', 'SIREN']),
+  (kind: 'text', labels: ['D-U-N-S', 'D-U-N-S', 'D-U-N-S', 'D-U-N-S', 'D-U-N-S', 'D-U-N-S']),
+  (kind: 'text', labels: ['VAT number', 'Numéro de TVA intracommunautaire', 'Número de IVA', 'Partita IVA', 'USt-IdNr.', 'Número de IVA']),
+  (kind: 'text', labels: ['Apple Team ID', 'Identifiant d’équipe Apple', 'ID de equipo de Apple', 'ID team Apple', 'Apple-Team-ID', 'ID da equipa Apple']),
+  (kind: 'text', labels: ['Username', 'Identifiant', 'Nombre de usuario', 'Nome utente', 'Benutzername', 'Nome de utilizador']),
+  (kind: 'text', labels: ['Customer number', 'Numéro client', 'Número de cliente', 'Numero cliente', 'Kundennummer', 'Número de cliente']),
+  (kind: 'date', labels: ['Date', 'Date', 'Fecha', 'Data', 'Datum', 'Data']),
+  (kind: 'url', labels: ['Website', 'Site web', 'Sitio web', 'Sito web', 'Website', 'Site web']),
 ];
+
+typedef FieldChoice = ({String label, String name, String kind});
+
+List<FieldChoice> fieldChoicesFor(String language) {
+  final index = const ['en', 'fr', 'es', 'it', 'de', 'pt'].indexOf(language);
+  final locale = index < 0 ? 0 : index;
+  return [
+    for (final preset in _fieldPresets)
+      (
+        label: preset.labels[locale],
+        name: preset.labels.first == 'Text field' ? '' : preset.labels[locale],
+        kind: preset.kind,
+      ),
+  ];
+}
+
+List<FieldChoice> get addableFieldChoices =>
+    fieldChoicesFor(WidgetsBinding.instance.platformDispatcher.locale.languageCode);
 
 // Keep existing labels and values when a card was edited in another language.
 const _billingLabels = <List<String>>[

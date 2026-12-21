@@ -49,16 +49,18 @@ class _EditableField {
   final TextEditingController valueCtrl;
   String kind;
   String section;
+  final bool optional;
   bool isObscured = true;
 
   ItemFieldSlot get slot => itemFieldSlot(kind, nameCtrl.text, section);
-  bool get isSecret => kind == 'password' || kind == 'security';
+  bool get isSecret => kind == 'password' || kind == 'security' || kind == 'concealed';
 
   _EditableField({
     required String name,
     required String value,
     required this.kind,
     required this.section,
+    this.optional = false,
   })  : nameCtrl = TextEditingController(text: name),
         valueCtrl = TextEditingController(text: value);
 
@@ -381,6 +383,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
           .toList();
       final urls = editedItemUrls(_urlCtrl.text, widget.existing?.urls ?? const []);
       final customFields = _fields
+          .where((f) => !f.optional || f.valueCtrl.text.isNotEmpty)
           .where((f) => _kind != 'card' || !isCardBillingSection(f.section) || f.valueCtrl.text.trim().isNotEmpty)
           .map(
             (f) => MobileCustomField(
@@ -453,6 +456,11 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
     }
   }
 
+  String _fieldLabel(String en, String fr, String es, String it, String de, String pt) =>
+      switch (WidgetsBinding.instance.platformDispatcher.locale.languageCode) {
+        'fr' => fr, 'es' => es, 'it' => it, 'de' => de, 'pt' => pt, _ => en,
+      };
+
   Widget _fieldEditor(_EditableField field) =>
       Row(
         key: ObjectKey(field),
@@ -461,7 +469,7 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             flex: 4,
             child: TextField(
               controller: field.nameCtrl,
-              decoration: const InputDecoration(labelText: 'Libellé'),
+              decoration: InputDecoration(labelText: _fieldLabel('Label', 'Libellé', 'Etiqueta', 'Etichetta', 'Bezeichnung', 'Etiqueta')),
             ),
           ),
           const SizedBox(width: 8),
@@ -472,19 +480,25 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
               keyboardType: switch (field.kind) {
                 'email' => TextInputType.emailAddress,
                 'url' => TextInputType.url,
+                'phone' => TextInputType.phone,
+                'date' => TextInputType.datetime,
                 _ => null,
               },
               obscureText: field.isSecret && field.isObscured,
               autocorrect: !field.isSecret,
               enableSuggestions: !field.isSecret,
               decoration: InputDecoration(
-                labelText: field.isSecret ? 'Valeur secrète' : 'Valeur',
+                labelText: field.isSecret
+                    ? _fieldLabel('Hidden value', 'Valeur secrète', 'Valor oculto', 'Valore nascosto', 'Verborgener Wert', 'Valor oculto')
+                    : _fieldLabel('Value', 'Valeur', 'Valor', 'Valore', 'Wert', 'Valor'),
                 suffixIcon: field.isSecret
                     ? IconButton(
                         icon: Icon(
                           field.isObscured ? Icons.visibility_outlined : Icons.visibility_off_outlined,
                         ),
-                        tooltip: field.isObscured ? 'Afficher' : 'Masquer',
+                        tooltip: field.isObscured
+                            ? _fieldLabel('Show', 'Afficher', 'Mostrar', 'Mostra', 'Anzeigen', 'Mostrar')
+                            : _fieldLabel('Hide', 'Masquer', 'Ocultar', 'Nascondi', 'Ausblenden', 'Ocultar'),
                         onPressed: () => setState(() => field.isObscured = !field.isObscured),
                       )
                     : null,
@@ -774,7 +788,32 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
             ),
             const SizedBox(height: 12),
           ],
-          for (var i = 0; i < _fields.length; i++) if (_fields[i].slot == ItemFieldSlot.other) ...[
+          for (final field in _fields)
+            if (field.slot == ItemFieldSlot.other && field.section.trim().isEmpty) ...[
+              _fieldEditor(field),
+              const SizedBox(height: 10),
+            ],
+          Align(
+            alignment: Alignment.centerLeft,
+            child: MenuAnchor(
+              menuChildren: [
+                for (final choice in addableFieldChoices)
+                  MenuItemButton(
+                    onPressed: () => setState(() {
+                      _fields.add(_EditableField(name: choice.name, value: '', kind: choice.kind, section: '', optional: true));
+                      if (choice.kind == 'email' || choice.kind == 'url') _scroll.jumpTo(0);
+                    }),
+                    child: Text(choice.label),
+                  ),
+              ],
+              builder: (context, controller, _) => TextButton.icon(
+                onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+                icon: const Icon(Icons.add_rounded),
+                label: Text(_fieldLabel('Add field', 'Ajouter un champ', 'Añadir campo', 'Aggiungi campo', 'Feld hinzufügen', 'Adicionar campo')),
+              ),
+            ),
+          ),
+          for (var i = 0; i < _fields.length; i++) if (_fields[i].slot == ItemFieldSlot.other && _fields[i].section.trim().isNotEmpty) ...[
             if (_kind == 'card' && isCardBillingSection(_fields[i].section) &&
                 (i == 0 || _fields[i - 1].section != _fields[i].section))
               Padding(
@@ -791,26 +830,6 @@ class _ItemEditorScreenState extends State<ItemEditorScreen> {
               _fieldEditor(_fields[i]),
             const SizedBox(height: 10),
           ],
-          Align(
-            alignment: Alignment.centerLeft,
-            child: MenuAnchor(
-              menuChildren: [
-                for (final choice in addableFieldChoices)
-                  MenuItemButton(
-                    onPressed: () => setState(() {
-                      _fields.add(_EditableField(name: choice.kind == 'email' ? itemEmailLabel : choice.name, value: '', kind: choice.kind, section: ''));
-                      if (choice.kind == 'email') _scroll.jumpTo(0);
-                    }),
-                    child: Text(choice.kind == 'email' ? itemEmailLabel : choice.label),
-                  ),
-              ],
-              builder: (context, controller, _) => TextButton.icon(
-                onPressed: () => controller.isOpen ? controller.close() : controller.open(),
-                icon: const Icon(Icons.add_rounded),
-                label: const Text('Ajouter un champ'),
-              ),
-            ),
-          ),
           const SizedBox(height: 8),
           TextField(
             controller: _tagsCtrl,

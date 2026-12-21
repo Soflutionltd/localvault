@@ -52,6 +52,29 @@ void main() {
     expect(tester.getTopLeft(password).dy, lessThan(tester.getTopLeft(input('Site web (URL)')).dy));
   });
 
+  testWidgets('a custom identifier can be added without a separate section', (tester) async {
+    tester.binding.platformDispatcher.localeTestValue = const Locale('en');
+    addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: ItemEditorScreen(vaults: [], initialVaultId: '')));
+    await tester.ensureVisible(find.text('Add field'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add field'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('D-U-N-S'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('D-U-N-S'));
+    await tester.pumpAndSettle();
+    expect(find.text('D-U-N-S'), findsOneWidget);
+    final input = find.byWidgetPredicate((w) => w is TextField && w.decoration?.labelText == 'Value');
+    await tester.enterText(input, '001234567');
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller!.text, '001234567');
+    expect(tester.takeException(), isNull);
+  });
+
   test('editing a field preserves secondary websites', () {
     const sites = ['https://example.org', 'https://login.example.org', 'https://example.org/account'];
     expect(editedItemUrls(sites.first, sites), sites);
@@ -96,6 +119,8 @@ void main() {
   }
 
   testWidgets('an added API key is hidden until the user asks to see it', (tester) async {
+    tester.binding.platformDispatcher.localeTestValue = const Locale('fr');
+    addTearDown(tester.binding.platformDispatcher.clearLocaleTestValue);
     tester.view.physicalSize = const Size(1200, 4000);
     tester.view.devicePixelRatio = 2;
     addTearDown(tester.view.reset);

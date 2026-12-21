@@ -3,6 +3,19 @@ import 'package:mobile/models/categories.dart';
 import 'package:mobile/src/rust/api/vault.dart';
 
 void main() {
+  test('all editors offer optional localized fields with stable storage kinds', () {
+    for (final language in ['en', 'fr', 'es', 'it', 'de', 'pt']) {
+      final choices = fieldChoicesFor(language);
+      expect(choices.map((choice) => choice.label).toSet().length, choices.length);
+      for (final key in ['SIRET', 'SIREN', 'D-U-N-S']) {
+        expect(choices.singleWhere((choice) => choice.name == key).kind, 'text');
+      }
+      expect(choices.where((choice) => choice.kind == 'date'), hasLength(2));
+    }
+    expect(fieldChoicesFor('fr').singleWhere((choice) => choice.name == 'Date de naissance').kind, 'date');
+    expect(fieldChoicesFor('unknown'), fieldChoicesFor('en'));
+  });
+
   test('all 11 categories have unique ids and metadata', () {
     expect(kCategories.length, 11);
     final ids = kCategories.map((c) => c.id).toSet();
@@ -33,7 +46,7 @@ void main() {
   });
 
   test('API keys and tokens can be added to any item and stay masked', () {
-    expect(addableFieldChoices.singleWhere((c) => c.name == 'Clé API ou jeton').kind, 'password');
+    expect(fieldChoicesFor('fr').singleWhere((c) => c.name == 'Clé API ou jeton').kind, 'password');
   });
 
   test('the Wi-Fi password is never an API key, a token or the admin password', () {
