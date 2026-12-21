@@ -2180,7 +2180,7 @@ test('a handle alone cannot fill an email field and an email login can continue 
 
 test('selected login collapses immediately and stays closed when the site refocuses filled fields', async () => {
   const item = {id:'login', kind:'login', username:'demo@example.org', password:'fixture', has_password:true};
-  const fixture = {accounts:[], vaults:[], items:[item], fillDelay:250};
+  const fixture = {accounts:[], vaults:[], items:[item], fillDelay:600};
   await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
   const page = await session.open('22-admin-icon.html');
   const run = code => page.inExtension('LocalVault', code, 8000);
@@ -2210,9 +2210,16 @@ test('selected login collapses immediately and stays closed when the site refocu
     assert.equal(await run('return fieldMenu.text()'), '');
     await run('fieldMenu.startEmail()');
     await waitForMenu();
+    // The first fill already populated the field. Observe the second input before
+    // clearing it, otherwise a late reply can refill it and close the new menu.
+    await page.evaluate(`document.querySelector('[name=password]').addEventListener('input', () => {
+      window.secondFillDone = true;
+    }, {once:true})`);
     assert.equal(await run('return fieldMenu.enterConsumed()'), true);
     assert.equal(await run('return fieldMenu.text()'), '');
-    await wait(450);
+    for (let i=0; i<60 && !await page.evaluate('window.secondFillDone === true'); i++) await wait(35);
+    assert.equal(await page.evaluate('window.secondFillDone === true'), true);
+    assert.equal(await page.evaluate('document.querySelector("[name=password]").value'), item.password);
     await page.evaluate('document.querySelector("[name=password]").value = ""');
     await page.focus('[name=password]');
     await waitForMenu();
