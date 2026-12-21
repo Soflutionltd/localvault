@@ -95,6 +95,20 @@ test("classifies login, password and totp fields", () => {
   assert.equal(detect.classifyField(fields[3]), "ignore");
 });
 
+test("French registrations keep the contact address and the two surnames distinct", () => {
+  const field = { type: "text", label: "Confirmation de l’adresse électronique" };
+  assert.equal(detect.classifyDetailedField(field), "email");
+  assert.equal(detect.asksForEmail(field), true);
+  const identity = detect.parseIdentityRecord({ custom_fields: [
+    { name: "Nom d'usage", kind: "text", value: "Robin" },
+    { name: "Nom de naissance", kind: "text", value: "Martin" },
+  ] });
+  assert.equal(identity[detect.classifyDetailedField({label:"Nom de naissance"})], "Martin");
+  assert.equal(identity[detect.classifyDetailedField({label:"Nom d’usage"})], "Robin");
+  assert.equal(identity[detect.classifyDetailedField({label:"Nom d’usage",autocomplete:"family-name"})], "Robin");
+  assert.equal(detect.parseIdentityRecord({custom_fields:[{name:"Nom",value:"Martin"}]})["usage-name"], "");
+});
+
 test("fills a combined French name in given-name then family-name order", () => {
   const identity = detect.parseIdentityRecord({ custom_fields: [
     { name: "Prénom", value: "Anne Marie", kind: "text" },

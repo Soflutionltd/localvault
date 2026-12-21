@@ -46,6 +46,7 @@
 
   const IDENTITY_KINDS = new Set([
     "given-name",
+    "usage-name",
     "family-name",
     "full-name",
     "tel",
@@ -166,7 +167,7 @@
     if (/\b(?:pseudo|nickname|user ?name|handle|identifiant|nom d.utilisateur|phone|telephone|mobile|code|otp|token)\b/.test(prompt)) {
       return false;
     }
-    if (/\b(?:e[-‐‑ ]?mail|courriel|adresse mail)\b/.test(prompt)) return true;
+    if (/\b(?:e[-‐‑ ]?mail|courriel|adresse mail|adresse electronique)\b/.test(prompt)) return true;
     if (norm(field.inputMode || field.inputmode) === "email") return true;
     return [field.name, field.id].some(hint =>
       /^(?:(?:user|login|account|business|contact)[_-]?)?e[_-]?mail(?:[_-]?address)?$/.test(norm(hint)));
@@ -253,7 +254,7 @@
       case "given-name":
         return "given-name";
       case "family-name":
-        return "family-name";
+        return /\bnom d['’ ]usage\b/.test(blob) ? "usage-name" : "family-name";
       case "name":
         return "full-name";
       case "tel":
@@ -373,7 +374,7 @@
 
     // 5. Email & Username
     if (type === "text" && isPublicHandle(field)) return "username";
-    if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
+    if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email|adresse electronique)(\b|$)/.test(blob)) {
       return "email";
     }
     if (/(^|\b)(user.?name|username|login|identifiant|userid|account.?id|pseudo|nom d.?utilisateur|handle)(\b|$)/.test(blob)) {
@@ -381,6 +382,7 @@
     }
 
     // 6. Identity & address fields (careful ordering so "prenom" never matches "nom")
+    if (/\bnom d['’ ]usage\b/.test(blob)) return "usage-name";
     // Match within a single hint, so an id of "nom" and a label of "Prénom"
     // cannot combine into a full-name request across attribute boundaries.
     if (/prenom/.test(blob) && [field.label, field.ariaLabel, field.placeholder, field.name, field.id].some(hint =>
@@ -813,9 +815,10 @@
     let firstName = findCustomField(fields, ["prenom", "first name", "given name", "firstname"], []);
     let lastName = findCustomField(
       fields,
-      ["nom", "nom de famille", "last name", "family name", "surname", "lastname"],
-      ["prenom", "first", "utilisateur", "user", "titulaire", "complet", "full", "societe", "entreprise"],
+      ["nom", "nom de famille", "nom de naissance", "last name", "family name", "surname", "lastname"],
+      ["prenom", "first", "utilisateur", "user", "titulaire", "complet", "full", "societe", "entreprise", "usage"],
     );
+    const usageName = fields.find(f => f?.kind === "text" && /^nom d['’ ]usage$/.test(norm(f.name)));
     let fullName = findCustomField(fields, ["nom complet", "full name", "fullname"], []);
     if (!fullName && (firstName || lastName)) {
       fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
@@ -892,6 +895,7 @@
       password,
       "given-name": firstName,
       "family-name": lastName,
+      "usage-name": String(usageName?.value || "").trim(),
       "full-name": fullName,
       email,
       tel,
