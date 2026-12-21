@@ -1108,6 +1108,19 @@ test("does not take the name of an app, project or product for a family name", (
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Nom" }), "family-name");
 });
 
+test("image challenges override code hints without excluding authenticator or QR setup fields", () => {
+  const field = { type: "text", name: "code", autocomplete: "one-time-code" };
+  for (const hints of [
+    { id: "form:captchaCode" }, { name: "verification_captcha" }, { captchaContext: true },
+    { label: "Saisissez les caractères que vous voyez dans l’image suivante" },
+    { ariaLabel: "Recopiez le code de l'image" }, { placeholder: "Enter the characters shown in the picture" },
+  ]) {
+    assert.equal(detect.classifyDetailedField({ ...field, ...hints }), "ignore");
+  }
+  assert.equal(detect.classifyDetailedField({ ...field, label: "Scan the QR code image with your authenticator app" }), "totp");
+  assert.equal(detect.classifyDetailedField({ ...field, label: "Code de vérification" }), "totp");
+});
+
 test("does not offer stored 2FA codes for a code sent by SMS or e-mail", () => {
   const smsText =
     "Nous venons de vous envoyer un code de validation à six chiffres par SMS. Sélectionnez \"M'appeler\" pour recevoir le code par appel vocal";

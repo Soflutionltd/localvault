@@ -1519,6 +1519,44 @@ test('e-mail recovery never offers an authenticator code', () => withCodeChallen
   assert.equal(await run('return fieldMenu.text()'), '');
 }));
 
+test('a CAPTCHA gets no badge, suggestion or fallback fill, even beside a real OTP', () => withCodeChallenge(async (page,run) => {
+  await page.evaluate(`document.querySelector('main').innerHTML = '<form><section>' +
+    '<p>Pour valider votre inscription, saisissez les caractères que vous voyez dans l’image suivante</p>' +
+    '<img alt="Illustration"><div><input id="otp" name="code" maxlength="8"></div>' +
+    '<button type="button">Valider la saisie du captcha</button></section></form>';`);
+  await page.focus('#otp');
+  await run('fieldMenu.open()');
+  await wait(450);
+  assert.equal(await run('return fieldMenu.badges()'), 0);
+  assert.equal(await run('return fieldMenu.text()'), '');
+  const fillFromToolbar = () => control.evaluate(`const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
+    return chrome.tabs.sendMessage(tab.id, {cmd:'fill-totp-code', code:'123456'})`);
+  assert.equal((await fillFromToolbar()).filled, false);
+  assert.equal(await page.evaluate("document.getElementById('otp').value"), '');
+  await page.evaluate(`document.querySelector('form').insertAdjacentHTML('afterbegin',
+    '<input autocomplete="username" name="username">')`);
+  assert.equal((await fillFromToolbar()).filled, false);
+  assert.deepEqual(await page.evaluate("Array.from(document.querySelectorAll('input'),el=>el.value)"), ['','']);
+  await page.evaluate("document.querySelector('[name=username]').remove()");
+  await page.evaluate(`document.querySelector('form').insertAdjacentHTML('beforeend',
+    '<label>Code de vérification<input autocomplete="one-time-code"></label>');`);
+  assert.deepEqual(await run('return __localVaultAnalyzePageFields().map(field=>field.kind)'), ['ignore','totp']);
+  await page.evaluate(`document.querySelector('#otp').autocomplete='one-time-code';
+    document.querySelector('button').textContent='Valider'`);
+  assert.deepEqual(await run('return __localVaultAnalyzePageFields().map(field=>field.kind)'), ['ignore','totp']);
+  await page.evaluate(`document.querySelector('p').remove();
+    document.querySelector('button').textContent='Valider la saisie du captcha'`);
+  assert.deepEqual(await run('return __localVaultAnalyzePageFields().map(field=>field.kind)'), ['ignore','totp']);
+  assert.equal((await fillFromToolbar()).filled, true);
+  assert.deepEqual(await page.evaluate("Array.from(document.querySelectorAll('input'),el=>el.value)"), ['','123456']);
+  await page.evaluate(`document.querySelector('form').innerHTML =
+    '<input autocomplete="username"><p>Recopiez les caractères de l’image</p>' +
+    '<img alt="Illustration"><input name="code" autocomplete="one-time-code">' +
+    '<button type="button">Valider la saisie du captcha</button>' +
+    '<input autocomplete="one-time-code" aria-label="Authenticator code">'`);
+  assert.deepEqual(await run('return __localVaultAnalyzePageFields().map(field=>field.kind)'), ['username','ignore','totp']);
+}));
+
 test('manual code entry closes the default suggestion and leaves Enter to the site', () => withCodeChallenge(async (page,run) => {
   await page.evaluate("document.querySelector('p').textContent = 'Code de votre application d’authentification'");
   await page.focus('#otp');

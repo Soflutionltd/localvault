@@ -212,9 +212,11 @@
     const autoToken = tokens[tokens.length - 1] || "";
     const blob = buildBlob(field);
 
-    // Explicitly ignore search boxes, promo/coupon inputs, captcha inputs
+    if (isCaptchaField(field, blob)) return "ignore";
+
+    // Explicitly ignore search boxes and promo/coupon inputs
     if (
-      /(^|\b)(search|recherche|rechercher|coupon|promo|voucher|gift.?card|discount|referral|captcha|honeypot)(\b|$)/.test(
+      /(^|\b)(search|recherche|rechercher|coupon|promo|voucher|gift.?card|discount|referral|honeypot)(\b|$)/.test(
         blob,
       ) &&
       !autoToken.startsWith("cc-") &&
@@ -1262,6 +1264,18 @@
     return /captcha|g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha/.test(
       String(text || "").toLowerCase(),
     );
+  }
+
+  // A generic reCAPTCHA footer or a QR setup image is not a transcription prompt.
+  function hasCaptchaPrompt(text) {
+    if (/\bcaptcha\b/i.test(text)) return true;
+    if (!/\b(?:image|picture)\b/i.test(text)) return false;
+    const prompt = norm(text).replace(/\s+/g, " ").replace(/\bqr[ -]?code\b/g, "qr");
+    return /\b(?:caracteres?|lettres?|chiffres?|code|characters?|letters?|digits?) (?:que vous voyez |you see |shown |displayed |visibles? |affiches? )?(?:dans|sur|de|in|on|from) (?:l['’ ]|the )?(?:image|picture)\b/.test(prompt);
+  }
+
+  function isCaptchaField(field, blob = buildBlob(field)) {
+    return field.captchaContext === true || hasCaptcha(blob) || hasCaptchaPrompt(blob);
   }
 
   function hasTotpModalContext(text) {
@@ -2364,6 +2378,8 @@
     isSignup,
     isSignupContext,
     hasCaptcha,
+    hasCaptchaPrompt,
+    isCaptchaField,
     hasTotpModalContext,
     hasDeliveredCodeContext,
     isSubmitLabel,

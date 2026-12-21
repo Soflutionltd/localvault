@@ -6812,10 +6812,13 @@ function isForeignFrame(rulesText = "") {
       const digits = String(message.code || "").replace(/\D/g, "");
       let targetEl = digits ? fillTotpOnPageAndGetTarget(digits) : null;
 
-      if (!targetEl && digits) {
+      // With a CAPTCHA present, only an identified OTP field is a safe target.
+      // Dropping the CAPTCHA from the fallback list could leave a lone username.
+      if (!targetEl && digits && !collectFormControls(document).some(field => detect.isCaptchaField(field))) {
         const isPlainCodeInput = (el) => {
           if (!(el instanceof HTMLInputElement) || !isFieldVisible(el)) return false;
-          if (describeElement(el).deliveredCodeContext) return false;
+          const field = describeElement(el);
+          if (field.deliveredCodeContext || detect.isCaptchaField(field)) return false;
           const t = (el.type || "text").toLowerCase();
           if (t !== "text" && t !== "tel" && t !== "number") return false;
           if ((el.getAttribute("role") || "").toLowerCase() === "searchbox") return false;
