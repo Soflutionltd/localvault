@@ -534,8 +534,18 @@ function isForeignFrame(rulesText = "") {
     if (owned.some(c => c.autocomplete?.split(/\s+/).includes("current-password"))) return false;
     if (detect.isPublicHandle(identity.username) || login.newPasswords.length) return true;
     if (hasLoginButton(form)) return false;
-    const signup = text => detect.isSignup(text.replace(/’/g, "'"));
-    if (signup(form.innerText)) return true;
+    return hasSignupHeading(form);
+  }
+
+  function hasSignupHeading(form, strict = false) {
+    const signup = text => strict
+      ? /^(?:sign[ -]?up|register|create (?:an? |your )?account|cr[ée]er (?:un|mon|votre) compte|inscription|s'inscrire)\b/i.test(
+          text.trim().replace(/’/g, "'").replace(/\s+/g, " "))
+      : detect.isSignup(text.replace(/’/g, "'"));
+    if (!strict && signup(form.innerText)) return true;
+    if (strict && Array.from(form.querySelectorAll('h1,h2,legend,[role="heading"],button[type="submit"],input[type="submit"]'))
+        .some(node => !node.closest("a,nav,aside,footer") && renderedContext(node) &&
+          signup(node.innerText || node.value || ""))) return true;
     // The title can live in a sibling of the form's wrapper. Stop at the nearest
     // heading, and never borrow a title from a different form or navigation bar.
     for (let node = form, depth = 0; node && depth < 3; node = node.parentElement, depth++) {
@@ -544,12 +554,35 @@ function isForeignFrame(rulesText = "") {
         const selector = "h1, h2, [role=heading]";
         const headings = prev.matches(selector) ? [prev] : prev.querySelectorAll(selector);
         for (const heading of Array.from(headings).reverse()) {
-          if (!heading.closest("nav, aside, footer") && renderedContext(heading)) return signup(heading.innerText);
+          if (!heading.closest("a, nav, aside, footer") && renderedContext(heading)) return signup(heading.innerText);
         }
       }
       if (node.matches("main, [role=main], dialog, [role=dialog]")) break;
     }
     return false;
+  }
+
+  // A contact selection can include a password only on an unambiguous signup.
+  // Never infer permission from a password count or a link to a signup page.
+  function signupTargets(field, controls) {
+    const form = credentialForm(field);
+    if (!form || foreign || window !== window.top || !window.isSecureContext ||
+        hostStatus.browser_autofill_only || hasLoginButton(form)) return null;
+    if (form instanceof HTMLFormElement && (!URL.canParse(form.action) ||
+        new URL(form.action).origin !== location.origin)) return null;
+    const owned = controls.filter(control => credentialForm(control.element) === form);
+    const emails = owned.filter(control => detect.classifyDetailedField(control) === "email");
+    if (!emails.length || emails.length > 2 || (emails.length === 2 && !isRepeatedField(emails[1]))) return null;
+    const passwords = owned.filter(control => ["password", "new-password"].includes(detect.classifyDetailedField(control)));
+    if (!passwords.length || passwords.length > 2 || passwords.some(control =>
+        control.type !== "password" || control.element.value ||
+        control.element.autocomplete.split(/\s+/).includes("current-password") ||
+        /\b(current|old|existing|actuel|ancien|existant)\b/.test(fieldHints(control)))) return null;
+    if (passwords.length === 2 && !isRepeatedField(passwords[1]) &&
+        !passwords.every(control => control.element.autocomplete === "new-password")) return null;
+    if (!hasSignupHeading(form, true) && !(emails.length === 2 && passwords.length === 2 &&
+        passwords.every(control => control.element.autocomplete === "new-password"))) return null;
+    return { form, email: emails[0].element, passwords: passwords.map(control => control.element), url: location.href };
   }
 
   function isNewPasswordContext(target, detailedKind, controls) {
@@ -558,6 +591,7 @@ function isForeignFrame(rulesText = "") {
     if (target.autocomplete.split(/\s+/).includes("current-password")) return false;
     const root = credentialForm(target) || document.body;
     // A login often links to registration in the same form.
+    if (signupTargets(target, controls || collectFormControls(root))?.passwords.includes(target)) return true;
     if (root.querySelector('input[autocomplete="new-password"]')) return false;
     return detect.isSignupContext({ text: root.innerText || "", hasLoginSubmit: hasLoginButton(root) }) ||
       isRegistrationWithHandle(target, controls);
@@ -998,6 +1032,14 @@ function isForeignFrame(rulesText = "") {
   };
   const quickLabel = key => quickText[key][Math.max(0, cardLocale)];
   const usualPasswordText = {
+    included: [
+      "With usual password",
+      "Avec le mot de passe habituel",
+      "Con la contraseña habitual",
+      "Con la password abituale",
+      "Mit gewohntem Passwort",
+      "Com a palavra-passe habitual",
+    ][Math.max(0, cardLocale)],
     check: [
       "Check for a usual password",
       "Rechercher le mot de passe habituel",
@@ -1323,6 +1365,11 @@ function isForeignFrame(rulesText = "") {
       return;
     }
 
+    const signup = group === "identity" || detailedKind === "email" || detailedKind === "username"
+      ? signupTargets(target, controls) : null;
+    const identitySuggestion = profile => ({
+      ...profile, _type: "identity", signup: profile.signupAccountId ? signup : null,
+    });
     if (group === "identity") {
       // Do not let Enter select a previous field's login while the profiles load.
       closePopup();
@@ -1332,19 +1379,19 @@ function isForeignFrame(rulesText = "") {
         target.isConnected && currentGroup === group;
       const loadIdentities = (attempt) => {
         if (!active()) return;
-        askExtension({ cmd: "autofill_profiles" }, response => {
+        askExtension({ cmd: "autofill_profiles", signup: !!signup }, response => {
           if (!active()) return;
           if (isLockedResponse(response)) return handleLockedFieldResponse();
           const failed = !Array.isArray(response.identities) || response.ok === false || response.offline;
           const ids = failed ? [] : response.identities;
           const opening = !ids.length && !failed && response.accounts_opening && attempt < 10;
-          suggestions = ids.map(id => ({ ...id, _type: "identity" }));
+          suggestions = ids.map(identitySuggestion);
           suggestionsError = opening ? accountText.opening
             : !ids.length && (failed || response.profiles_unavailable || response.accounts_opening)
               ? accountText.unavailable : "";
           activeIndex = 0;
           if (opening) window.setTimeout(() => loadIdentities(attempt + 1), 500);
-          if (!registration && !attempt && quickFillIfSingle && suggestions.length === 1) {
+          if (!signup && !registration && !attempt && quickFillIfSingle && suggestions.length === 1) {
             return chooseSuggestion(suggestions[0]);
           }
           if (!suggestions.length && !suggestionsError && !forceOpen) return closePopup();
@@ -1367,7 +1414,7 @@ function isForeignFrame(rulesText = "") {
     const hasIdentitySiblings =
       (detailedKind === "email" || detailedKind === "username") &&
       controls.some((c) => detect.isIdentityFieldKind(detect.classifyDetailedField(c)));
-    const inSignupForm = detect.isSignup((target.form || document.body)?.innerText || "");
+    const inSignupForm = !!signup || detect.isSignup((target.form || document.body)?.innerText || "");
 
     const lookupUrl = location.href;
     const active = () => !emailPicker && lookup === loginRequest && currentField === target && target.isConnected &&
@@ -1440,19 +1487,19 @@ function isForeignFrame(rulesText = "") {
         !hasIdentitySiblings &&
         loginSuggestions.length === 0 &&
         (detailedKind === "email" || detailedKind === "username");
-      if (hasIdentitySiblings || signupIdentities) {
+      if (signup || hasIdentitySiblings || signupIdentities) {
         // An empty preview would close the request and discard a matching identity.
         const showLoginsFirst = loginSuggestions.length > 0 && !quickFillIfSingle && !inSignupForm &&
           !fieldTypedQuery && !popupSearchQuery;
         if (showLoginsFirst) finalizeLoginPopup(loginSuggestions, false);
-        askExtension({ cmd: "autofill_profiles" }, (profileResponse) => {
+        askExtension({ cmd: "autofill_profiles", signup: !!signup }, (profileResponse) => {
           if (!active()) return;
           const ids =
             profileResponse && Array.isArray(profileResponse.identities)
               ? profileResponse.identities
               : [];
           const identitySuggestions = ids
-            .map((id) => ({ ...id, _type: "identity" }))
+            .map(identitySuggestion)
             .sort(detect.compareFavoritesFirstAlphabetically);
           if (showLoginsFirst && !identitySuggestions.length) return;
           popupPreferIdentitiesFirst = Boolean(
@@ -1463,7 +1510,7 @@ function isForeignFrame(rulesText = "") {
               ? [...identitySuggestions, ...loginSuggestions]
               : [...loginSuggestions, ...identitySuggestions],
             // An identity offered to sign up is always shown before it fills anything.
-            !signupIdentities,
+            !signup && !signupIdentities,
             showLoginsFirst,
           );
         });
@@ -2218,7 +2265,7 @@ function isForeignFrame(rulesText = "") {
         paintPopup();
       });
       searchInput.addEventListener("keydown", (event) => {
-        if ((emailPicker || currentGroup === "card") && !event.isTrusted) return;
+        if ((emailPicker || currentGroup === "card" || suggestions.some(row => row.signup)) && !event.isTrusted) return;
         const visible = getFilteredPopupSuggestions();
         if (event.key === "ArrowDown") {
           event.preventDefault();
@@ -2390,8 +2437,14 @@ function isForeignFrame(rulesText = "") {
           : entry.subtitle || (entry._type === "card" ? entry.brand || "Carte" : "Identité");
       detail.style.cssText = `font-size:11.5px;color:${isSelected ? "rgba(255,255,255,0.88)" : sub};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;`;
 
-      if (entry._type === "check-usual") detail.style.whiteSpace = "normal";
       meta.append(title);
+      if (entry.signup) {
+        const notice = document.createElement("span");
+        notice.textContent = usualPasswordText.included;
+        notice.style.cssText = "font-size:11.5px;font-weight:600;white-space:normal;";
+        meta.append(notice);
+      }
+      if (entry._type === "check-usual") detail.style.whiteSpace = "normal";
       if (badge) {
         meta.append(detail);
         row.append(badge);
@@ -2441,7 +2494,7 @@ function isForeignFrame(rulesText = "") {
         }
       });
       row.addEventListener("mousedown", (event) => {
-        if (event.button !== 0 || ((newPasswordMenu || entry._type === "card" || entry._type === "email") && !event.isTrusted)) return;
+        if (event.button !== 0 || ((newPasswordMenu || entry.signup || entry._type === "card" || entry._type === "email") && !event.isTrusted)) return;
         event.preventDefault();
         chooseSuggestion(entry);
       });
@@ -2588,8 +2641,9 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     if (entry._type === "identity") {
-      revealAndFillIdentity(entry.id, currentField);
+      const field = currentField;
       closePopup();
+      revealAndFillIdentity(entry.id, field, entry.signup ? entry : null);
       return;
     }
     revealAndFillLogin(entry.id, currentField, currentGroup === "totp", {
@@ -2603,7 +2657,9 @@ function isForeignFrame(rulesText = "") {
     const rulesText = credentialForm(currentField)?.innerText || "";
     const allowedSymbols = rulesText.match(/(?:caractère spécial|special character)\s*:?\s*\(([!@#$%&*+=?_-]{2,20})\)/i)?.[1];
     const generated = detect.generateSmartPassword({ mode: "random", length: 20, digits: true, symbols: true, allowedSymbols });
-    fillPasswordValue(currentField, generated, { offerSave: isRegistrationWithHandle(currentField) ? "once-sent" : "now" });
+    const signup = isRegistrationWithHandle(currentField) ||
+      signupTargets(currentField, collectFormControls(credentialForm(currentField)));
+    fillPasswordValue(currentField, generated, { offerSave: signup ? "once-sent" : "now" });
     closePopup();
   }
 
@@ -2714,7 +2770,9 @@ function isForeignFrame(rulesText = "") {
       detect.classifyDetailedField(describeElement(input)) === "new-password");
     // Never propagate a secret from a form-less input to another widget on the page.
     const primary = passwords.includes(targetField) ? targetField : passwords[0];
-    const passwordInputs = newFields.length ? newFields : [primary];
+    const signup = form && signupTargets(targetField, collectFormControls(form));
+    const passwordInputs = signup?.passwords.includes(targetField) ? signup.passwords
+      : newFields.length ? newFields : [primary];
     if (!passwordInputs[0] || !isFieldVisible(passwordInputs[0])) return;
     if (!form && !["password", "new-password"].includes(detect.classifyDetailedField(describeElement(targetField)))) return;
     for (const input of passwordInputs) {
@@ -3103,6 +3161,15 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
+  function fieldHints(control) {
+    return [control.label, control.ariaLabel, control.placeholder, control.name, control.id]
+      .join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[_-]/g, " ");
+  }
+
+  function isRepeatedField(control) {
+    return /\b(?:confirm(?:er|ez|ation|ar|a)?|retype|reenter|re enter|repeat|again|repetez|répétez|saisissez à nouveau|bestätigen|wiederholen|conferma|repetir)\b/u.test(fieldHints(control));
+  }
+
   // Pair adjacent fields only when the second one explicitly repeats the address.
   // A contact, billing or recovery email is a separate recipient.
   function fillEmailOrUsername(target, value, controls) {
@@ -3113,12 +3180,8 @@ function isForeignFrame(rulesText = "") {
       if (detect.classifyDetailedField(control) === "email") return true;
       return /e[-_ ]?mail|courriel/i.test(control.name + " " + control.id);
     };
-    const isConfirmation = (control) => {
-      const hints = [control.label, control.ariaLabel, control.placeholder, control.name, control.id]
-        .join(" ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().replace(/[_-]/g, " ");
-      return /\b(?:confirm(?:er|ez|ation|ar|a)?|retype|reenter|re enter|repeat|again|repetez|répétez|saisissez à nouveau|bestätigen|wiederholen|conferma|repetir)\b/u.test(hints)
-        && !/\b(?:code|otp|token|password)\b/.test(hints);
-    };
+    const isConfirmation = control => isRepeatedField(control) &&
+      !/\b(?:code|otp|token|password)\b/.test(fieldHints(control));
     let fields = [target];
     if (email && index >= 0 && isEmail(controls[index])) {
       const first = isConfirmation(controls[index]) ? index - 1 : index;
@@ -3137,10 +3200,23 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
-  function revealAndFillIdentity(itemId, field) {
+  function revealAndFillIdentity(itemId, field, entry = null) {
     if (foreign) return;
-    sendRuntimeMessage({ cmd: "reveal", itemId }, async (item) => {
-      if (!item || item.ok === false) return;
+    const signup = entry?.signup;
+    const request = loginRequest;
+    const access = suggestionGeneration;
+    const page = location.href;
+    const current = () => field.isConnected && access === suggestionGeneration && page === location.href &&
+      !pageExcluded && prefs.desktopIntegration && (!signup || (request === loginRequest &&
+        currentField === field && signup.url === page && signup.form === credentialForm(field) &&
+        !hostStatus.browser_autofill_only && isFieldVisible(field)));
+    if (!current()) return;
+    const command = { cmd: "reveal", itemId };
+    if (signup) Object.assign(command, {usualPassword:true, accountId:entry.signupAccountId, vaultId:entry.vault_id});
+    sendRuntimeMessage(command, async (item) => {
+      if (!current() || !item || item.ok === false) return;
+      if (signup && (item.kind !== "identity" || item.item_id !== itemId || item.autofill_only ||
+          item.account_id !== entry.signupAccountId || item.vault_id !== entry.vault_id)) return;
       const record = detect.parseIdentityRecord(item);
       const form = credentialForm(field);
       const groupSelector = 'fieldset, [role="group"]';
@@ -3152,8 +3228,6 @@ function isForeignFrame(rulesText = "") {
         if (!group) return input === field;
         return !credentialForm(input) && composedClosest(input, groupSelector) === group;
       };
-      const access = suggestionGeneration;
-      const page = location.href;
       const controls = addressControls(scope).filter(control => belongs(control.element));
       const structured = detect.pickStructuredFields(controls);
       const comboboxQueue = [];
@@ -3192,18 +3266,9 @@ function isForeignFrame(rulesText = "") {
           prefs.desktopIntegration && belongs(task.element));
       }
 
-      // Choosing contact details is not consent to use the profile's usual password.
+      if (!current()) return;
       {
-        const passwordInputs = collectPasswordInputsInScope(scope, controls).filter(belongs);
-        const isSignupForm =
-          passwordInputs.length >= 2 ||
-          structured.login.newPasswords.length > 0 ||
-          detect.isSignup((scope instanceof HTMLElement ? scope.innerText : document.body?.innerText) || "");
-        const allPasswordsEmpty =
-          passwordInputs.length > 0 && passwordInputs.every((el) => !String(el.value || "").trim());
-        // A form that asks for the current password next to a new one changes a password: the
-        // usual one is not written over the three fields.
-        const changesPassword = passwordInputs.some(el => el.autocomplete === "current-password");
+        const passwordInputs = collectPasswordInputsInScope(scope).filter(belongs);
         // A form made of an identifier alone (a link or a code comes by e-mail), filled from its
         // identifier field: a sign-up to offer for saving once sent. An address or a profile is not.
         const identifierOnly = Object.entries(structured.identity).every(
@@ -3218,15 +3283,12 @@ function isForeignFrame(rulesText = "") {
           getFieldContext(field).group === "login"
             ? { username: filledName, url: location.href, at: Date.now(), form: field.form || null, field }
             : null;
-        if (!registration && !record.password && !changesPassword && !hostStatus.browser_autofill_only &&
-            isSignupForm && allPasswordsEmpty && credentialForm(field)) {
-          const generated = detect.generateSmartPassword({
-            mode: "random",
-            length: 20,
-            digits: true,
-            symbols: true,
-          });
-          fillPasswordValue(passwordInputs[0], generated);
+        if (signup && record.password && record.email && signup.email.value === record.email) {
+          const live = signupTargets(field, collectFormControls(form));
+          if (live && live.email === signup.email && live.passwords.length === signup.passwords.length &&
+              live.passwords.every((input, index) => input === signup.passwords[index])) {
+            fillPasswordValue(live.passwords[0], record.password, { offerSave: "once-sent" });
+          }
         }
       }
       filledAt = Date.now();
@@ -6609,7 +6671,7 @@ function isForeignFrame(rulesText = "") {
       } else dismissChildMenu();
       return;
     }
-    if (event.target === popupHost || ((emailPicker || currentGroup === "card") && !event.isTrusted)) return;
+    if (event.target === popupHost || ((emailPicker || currentGroup === "card" || suggestions.some(row => row.signup)) && !event.isTrusted)) return;
     if (newPasswordMenu && (!event.isTrusted || event.composedPath()[0] !== currentField)) return;
     if (event.isComposing || (event.key !== "Escape" && event.composedPath()[0] !== currentField)) return;
     if (event.key === "Enter" && fieldEdited) {
@@ -6750,10 +6812,13 @@ function isForeignFrame(rulesText = "") {
       const digits = String(message.code || "").replace(/\D/g, "");
       let targetEl = digits ? fillTotpOnPageAndGetTarget(digits) : null;
 
-      if (!targetEl && digits) {
+      // With a CAPTCHA present, only an identified OTP field is a safe target.
+      // Dropping the CAPTCHA from the fallback list could leave a lone username.
+      if (!targetEl && digits && !collectFormControls(document).some(field => detect.isCaptchaField(field))) {
         const isPlainCodeInput = (el) => {
           if (!(el instanceof HTMLInputElement) || !isFieldVisible(el)) return false;
-          if (describeElement(el).deliveredCodeContext) return false;
+          const field = describeElement(el);
+          if (field.deliveredCodeContext || detect.isCaptchaField(field)) return false;
           const t = (el.type || "text").toLowerCase();
           if (t !== "text" && t !== "tel" && t !== "number") return false;
           if ((el.getAttribute("role") || "").toLowerCase() === "searchbox") return false;

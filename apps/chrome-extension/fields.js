@@ -195,6 +195,8 @@
         }
         const candidate = (sib.textContent || "").trim();
         if (candidate && candidate.length <= 60) {
+          // A prompt before the next image does not label the preceding field.
+          if (sib.nextElementSibling?.matches("img, canvas, picture") && detect.hasCaptchaPrompt(candidate)) continue;
           labelText = candidate;
           break;
         }
@@ -206,8 +208,8 @@
       (inputType === "text" || inputType === "tel" || inputType === "number")
         ? hasStandaloneTotpContext(el)
         : false;
-    const deliveredCodeContext =
-      el instanceof HTMLInputElement && inputType !== "password" ? hasDeliveredCodeNearby(el) : false;
+    const { deliveredCodeContext = false, captchaContext = false } =
+      el instanceof HTMLInputElement && inputType !== "password" ? nearbyCodeContext(el) : {};
     const siblingPasswordCount =
       el instanceof HTMLInputElement && inputType === "password"
         ? queryOpen(findModalContainer(el) || el.form || document, 'input[type="password"]').filter(isFieldVisible).length
@@ -229,21 +231,47 @@
       value: "value" in el && typeof el.value === "string" ? el.value : "",
       totpModalContext,
       deliveredCodeContext,
+      captchaContext,
       siblingPasswordCount,
     };
   }
 
-  /** Reads the few lines around a field, nearest first, for "we sent you a code by SMS". */
-  function hasDeliveredCodeNearby(el) {
+  // Flat forms sometimes put the instruction, image and response side by side.
+  function followsCaptchaImage(el) {
+    const image = el.previousElementSibling;
+    if (!image?.matches("img, canvas, picture")) return false;
+    if (detect.hasCaptcha(image.getAttribute("alt"))) return true;
+    const instruction = image.previousElementSibling;
+    if (!instruction || instruction.matches("input, button") || instruction.querySelector("input, button")) return false;
+    const text = instruction.textContent || "";
+    return text.length <= 400 && detect.hasCaptchaPrompt(text);
+  }
+
+  function nearbyCodeContext(el) {
+    const describedBy = el.getAttribute("aria-describedby");
+    if (detect.hasCaptcha(el.className) || (describedBy && describedBy.split(/\s+/).some(id =>
+      detect.hasCaptchaPrompt(el.getRootNode().getElementById?.(id)?.textContent)))) {
+      return { captchaContext: true };
+    }
+    if (followsCaptchaImage(el)) return { captchaContext: true };
     let cur = el.parentElement;
+    let insideForm = true;
     for (let depth = 0; cur && depth < 5; depth += 1) {
       if (cur === document.body || cur === document.documentElement) break;
       const text = (cur.innerText || "").trim();
       if (text.length > 900) break;
-      if (text.length >= 10 && detect.hasDeliveredCodeContext(text)) return true;
+      // Only a dedicated challenge block can exclude its field. A registration
+      // form may also contain an email, a password and a real authenticator code.
+      if (insideForm && (detect.hasCaptchaPrompt(text) || /\bcaptcha\b/i.test(cur.id + " " + cur.className) ||
+          (cur !== el.form && followsCaptchaImage(cur))) &&
+          cur.querySelectorAll('input:not([type="hidden"],[type="button"],[type="submit"],[type="image"],[type="reset"],[type="radio"],[type="checkbox"])').length === 1) {
+        return { captchaContext: true };
+      }
+      if (text.length >= 10 && detect.hasDeliveredCodeContext(text)) return { deliveredCodeContext: true };
+      if (cur === el.form) insideForm = false;
       cur = cur.parentElement;
     }
-    return false;
+    return {};
   }
 
   function hasStandaloneTotpContext(el) {

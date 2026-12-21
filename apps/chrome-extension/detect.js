@@ -46,6 +46,7 @@
 
   const IDENTITY_KINDS = new Set([
     "given-name",
+    "usage-name",
     "family-name",
     "full-name",
     "tel",
@@ -166,7 +167,7 @@
     if (/\b(?:pseudo|nickname|user ?name|handle|identifiant|nom d.utilisateur|phone|telephone|mobile|code|otp|token)\b/.test(prompt)) {
       return false;
     }
-    if (/\b(?:e[-‐‑ ]?mail|courriel|adresse mail)\b/.test(prompt)) return true;
+    if (/\b(?:e[-‐‑ ]?mail|courriel|adresse mail|adresse electronique)\b/.test(prompt)) return true;
     if (norm(field.inputMode || field.inputmode) === "email") return true;
     return [field.name, field.id].some(hint =>
       /^(?:(?:user|login|account|business|contact)[_-]?)?e[_-]?mail(?:[_-]?address)?$/.test(norm(hint)));
@@ -211,9 +212,11 @@
     const autoToken = tokens[tokens.length - 1] || "";
     const blob = buildBlob(field);
 
-    // Explicitly ignore search boxes, promo/coupon inputs, captcha inputs
+    if (isCaptchaField(field, blob)) return "ignore";
+
+    // Explicitly ignore search boxes and promo/coupon inputs
     if (
-      /(^|\b)(search|recherche|rechercher|coupon|promo|voucher|gift.?card|discount|referral|captcha|honeypot)(\b|$)/.test(
+      /(^|\b)(search|recherche|rechercher|coupon|promo|voucher|gift.?card|discount|referral|honeypot)(\b|$)/.test(
         blob,
       ) &&
       !autoToken.startsWith("cc-") &&
@@ -253,7 +256,7 @@
       case "given-name":
         return "given-name";
       case "family-name":
-        return "family-name";
+        return /\bnom d['’ ]usage\b/.test(blob) ? "usage-name" : "family-name";
       case "name":
         return "full-name";
       case "tel":
@@ -373,7 +376,7 @@
 
     // 5. Email & Username
     if (type === "text" && isPublicHandle(field)) return "username";
-    if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email)(\b|$)/.test(blob)) {
+    if (type === "email" || /(^|\b)(e-?mail|courriel|adresse mail|adresse email|adresse electronique)(\b|$)/.test(blob)) {
       return "email";
     }
     if (/(^|\b)(user.?name|username|login|identifiant|userid|account.?id|pseudo|nom d.?utilisateur|handle)(\b|$)/.test(blob)) {
@@ -381,6 +384,7 @@
     }
 
     // 6. Identity & address fields (careful ordering so "prenom" never matches "nom")
+    if (/\bnom d['’ ]usage\b/.test(blob)) return "usage-name";
     // Match within a single hint, so an id of "nom" and a label of "Prénom"
     // cannot combine into a full-name request across attribute boundaries.
     if (/prenom/.test(blob) && [field.label, field.ariaLabel, field.placeholder, field.name, field.id].some(hint =>
@@ -808,14 +812,19 @@
     return { day: "", month: "", year: "" };
   }
 
+  function isUsualPasswordField(field) {
+    return field?.kind === "password" && /^(mot de passe habituel|usual password)$/.test(norm(field.name));
+  }
+
   function parseIdentityRecord(item) {
     const fields = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
     let firstName = findCustomField(fields, ["prenom", "first name", "given name", "firstname"], []);
     let lastName = findCustomField(
       fields,
-      ["nom", "nom de famille", "last name", "family name", "surname", "lastname"],
-      ["prenom", "first", "utilisateur", "user", "titulaire", "complet", "full", "societe", "entreprise"],
+      ["nom", "nom de famille", "nom de naissance", "last name", "family name", "surname", "lastname"],
+      ["prenom", "first", "utilisateur", "user", "titulaire", "complet", "full", "societe", "entreprise", "usage"],
     );
+    const usageName = fields.find(f => f?.kind === "text" && /^nom d['’ ]usage$/.test(norm(f.name)));
     let fullName = findCustomField(fields, ["nom complet", "full name", "fullname"], []);
     if (!fullName && (firstName || lastName)) {
       fullName = [firstName, lastName].filter(Boolean).join(" ").trim();
@@ -882,9 +891,7 @@
     // The password this person signs up with, kept on the identity: its secret field named
     // "Mot de passe habituel". Any other secret of the sheet (a PIN, a passport number) is not one.
     // Never trimmed: a password is used as typed.
-    const usualPasswordField = fields.find(
-      (f) => f && f.value && f.kind === "password" && /^(mot de passe habituel|usual password)$/.test(norm(f.name)),
-    );
+    const usualPasswordField = fields.find(field => isUsualPasswordField(field) && field.value);
     const password = usualPasswordField ? String(usualPasswordField.value) : "";
 
     return {
@@ -892,6 +899,7 @@
       password,
       "given-name": firstName,
       "family-name": lastName,
+      "usage-name": String(usageName?.value || "").trim(),
       "full-name": fullName,
       email,
       tel,
@@ -1256,6 +1264,18 @@
     return /captcha|g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha/.test(
       String(text || "").toLowerCase(),
     );
+  }
+
+  // A generic reCAPTCHA footer or a QR setup image is not a transcription prompt.
+  function hasCaptchaPrompt(text) {
+    if (/\bcaptcha\b/i.test(text)) return true;
+    if (!/\b(?:image|picture)\b/i.test(text)) return false;
+    const prompt = norm(text).replace(/\s+/g, " ").replace(/\bqr[ -]?code\b/g, "qr");
+    return /\b(?:caracteres?|lettres?|chiffres?|code|characters?|letters?|digits?) (?:que vous voyez |you see |shown |displayed |visibles? |affiches? )?(?:dans|sur|de|in|on|from) (?:l['’ ]|the )?(?:image|picture)\b/.test(prompt);
+  }
+
+  function isCaptchaField(field, blob = buildBlob(field)) {
+    return field.captchaContext === true || hasCaptcha(blob) || hasCaptchaPrompt(blob);
   }
 
   function hasTotpModalContext(text) {
@@ -2328,6 +2348,7 @@
     pickStructuredFields,
     pickLoginPairForField,
     parseBirthDate,
+    isUsualPasswordField,
     parseIdentityRecord,
     parseCardRecord,
     formatCardValueForField,
@@ -2357,6 +2378,8 @@
     isSignup,
     isSignupContext,
     hasCaptcha,
+    hasCaptchaPrompt,
+    isCaptchaField,
     hasTotpModalContext,
     hasDeliveredCodeContext,
     isSubmitLabel,

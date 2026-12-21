@@ -232,12 +232,13 @@ function maskedInputRow(inp) {
   const row = el("div");
   row.style.display = "flex";
   row.style.gap = "8px";
-  const toggle = el("button", "Afficher", "btn btn-secondary btn-sm");
+  const labels = passwordLabels();
+  const toggle = el("button", labels.show, "btn btn-secondary btn-sm");
   toggle.type = "button";
   toggle.addEventListener("click", () => {
     const isHidden = inp.type === "password";
     inp.type = isHidden ? "text" : "password";
-    toggle.textContent = isHidden ? "Masquer" : "Afficher";
+    toggle.textContent = isHidden ? labels.hide : labels.show;
   });
   row.append(inp, toggle);
   return row;
@@ -1853,7 +1854,7 @@ function appendFieldRow(card, label, value, { secret = false, mono = false, fiel
   if (secret) {
     const eye = el("button", shown ? "🙈" : "👁", "icon-btn");
     eye.type = "button";
-    eye.title = shown ? "Masquer" : "Afficher";
+    eye.title = shown ? passwordLabels().hide : passwordLabels().show;
     eye.addEventListener("click", () => {
       if (revealedFields.has(fieldKey)) revealedFields.delete(fieldKey);
       else revealedFields.add(fieldKey);
@@ -2325,7 +2326,8 @@ function appendPasskeyRow(card, pk) {
       }
       const isSecret = isSecretCustomField(field);
       if (isAutofillOnly && isSecret) continue;
-      appendFieldRow(card, field.name, field.value, {
+      const label = item.kind === "identity" && detect.isUsualPasswordField(field) ? passwordLabels().usual : field.name;
+      appendFieldRow(card, label, field.value, {
         secret: isSecret,
         mono: isSecret || /numéro|numero|number/i.test(field.name),
         fieldKey: `custom:${index}`,
@@ -2719,6 +2721,23 @@ const extraFieldLabels = {
   pt: { website: "Site web", cancel: "Cancelar", add: "Adicionar campo", name: "Nome do campo", value: "Valor", type: "Tipo de campo", email: "E-mail", text: "Texto", security: "Oculto", remove: "Remover campo" },
 };
 
+function passwordLabels() {
+  const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+  const labels = {
+    en: {usual: "Usual password", show: "Show", hide: "Hide"},
+    fr: {usual: "Mot de passe habituel", show: "Afficher", hide: "Masquer"},
+    es: {usual: "Contraseña habitual", show: "Mostrar", hide: "Ocultar"},
+    it: {usual: "Password abituale", show: "Mostra", hide: "Nascondi"},
+    de: {usual: "Gewohntes Passwort", show: "Anzeigen", hide: "Ausblenden"},
+    pt: {usual: "Palavra-passe habitual", show: "Mostrar", hide: "Ocultar"},
+  };
+  return labels[language] || labels.en;
+}
+
+function usualPasswordFields(input) {
+  return input?.value ? [{name: "Usual password", kind: "password", value: input.value, section: ""}] : [];
+}
+
 function editLabels() {
   const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
   return extraFieldLabels[language] || extraFieldLabels.en;
@@ -2844,12 +2863,16 @@ function renderEditItemPane(right, item) {
   const customFieldInputs = editableCustomFields.map((field, index) => {
     const key = `cf_${index}`;
     const isSecret = isSecretCustomField(field);
-    addField(key, field.name || `Champ ${index + 1}`, field.value || "", isSecret ? "password" : "text");
+    const label = item.kind === "identity" && detect.isUsualPasswordField(field) ? passwordLabels().usual : field.name;
+    addField(key, label || `Champ ${index + 1}`, field.value || "", isSecret ? "password" : "text");
     const slot = customFieldSlot(field);
     if (slot === "email") emailAnchor.before(inputs[key].parentElement);
     if (slot === "url") urlAnchor.before(inputs[key].parentElement);
     return { field, input: inputs[key], shownValue: inputs[key].value };
   });
+  if (item.kind === "identity" && !editableCustomFields.some(detect.isUsualPasswordField)) {
+    addField("usualPassword", passwordLabels().usual, "", "password");
+  }
   const newFields = addCustomFieldEditor(form, emailAnchor);
   addField("notes", "Notes", item.notes || "", "textarea");
 
@@ -2866,6 +2889,7 @@ function renderEditItemPane(right, item) {
       notes: inputs.notes.value,
     };
     const nextCustomFields = [
+      ...usualPasswordFields(inputs.usualPassword),
       ...customFieldInputs.map(({ field, input, shownValue }) => ({
         name: field.name,
         // A one-line input drops line breaks: keep the stored value (an SSH key) unless it was edited.
@@ -3080,6 +3104,14 @@ function renderCreatePane(right) {
       createDraft &&
       createDraft.fields &&
       Object.prototype.hasOwnProperty.call(createDraft.fields, key);
+    // Keep the identity password in this input only, outside the browser's draft storage.
+    if (key === "usualPassword") {
+      inp.setAttribute("aria-label", label);
+      inputs[key] = inp;
+      wrap.append(maskedInputRow(inp));
+      form.append(wrap);
+      return;
+    }
     inp.value = hasDraftVal ? String(createDraft.fields[key] ?? "") : fallbackValue;
     inp.placeholder = placeholder;
     inp.addEventListener("input", () => {
@@ -3152,6 +3184,7 @@ function renderCreatePane(right) {
   } else if (createKind === "identity") {
     addInput("title", "Nom de la fiche", "", "text", "Ex. Identité personnelle");
     addInput("username", "Identifiant / Pseudo", "", "text", "mon-identifiant");
+    addInput("usualPassword", passwordLabels().usual, "", "password");
     addInput("firstName", "Prénom");
     addInput("lastName", "Nom");
     addInput("email", "E-mail", "", "email");
@@ -3213,6 +3246,7 @@ function renderCreatePane(right) {
         title: inputs.title.value.trim() || `${inputs.firstName.value} ${inputs.lastName.value}`.trim() || "Identité",
         customFields: [
           { name: "Identifiant / Pseudo", value: inputs.username.value.trim(), kind: "text", section: "" },
+          ...usualPasswordFields(inputs.usualPassword),
           { name: "Prénom", value: inputs.firstName.value.trim(), kind: "text", section: "" },
           { name: "Nom", value: inputs.lastName.value.trim(), kind: "text", section: "" },
           { name: "E-mail", value: inputs.email.value.trim(), kind: "email", section: "Coordonnées" },
