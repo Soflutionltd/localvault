@@ -2750,6 +2750,15 @@ function customFieldSlot(field) {
   return "other";
 }
 
+function addedFields(drafts) {
+  return Array.from(drafts, ({ name, value, kind }) => ({
+    name: name.value.trim() || kind.selectedOptions[0].textContent,
+    value: value.value,
+    kind: kind.selectedOptions[0].dataset.kind || kind.value,
+    section: "",
+  }));
+}
+
 function addCustomFieldEditor(form, emailAnchor) {
   const labels = editLabels();
   const drafts = new Set();
@@ -2762,6 +2771,12 @@ function addCustomFieldEditor(form, emailAnchor) {
     for (const type of ["email", "text", "security"]) {
       kind.append(new Option(labels[type], type));
     }
+    const language = (ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0];
+    for (const preset of detect.fieldPresets(language)) {
+      const option = new Option(preset.label, preset.key);
+      option.dataset.kind = preset.kind;
+      kind.append(option);
+    }
     const name = el("input", "", "text-input");
     const value = el("input", "", "text-input");
     for (const input of [name, value]) {
@@ -2773,10 +2788,18 @@ function addCustomFieldEditor(form, emailAnchor) {
     value.required = true;
     value.type = "email";
     const place = () => (kind.value === "email" ? emailAnchor : add).before(row);
+    let defaultName = "";
     kind.addEventListener("change", () => {
+      const option = kind.selectedOptions[0];
+      const type = option.dataset.kind || kind.value;
+      const nextName = option.dataset.kind ? option.textContent : "";
+      if (!name.value || name.value === defaultName) name.value = nextName;
+      defaultName = nextName;
       place();
-      name.required = kind.value !== "email";
-      value.type = kind.value === "security" ? "password" : kind.value;
+      name.required = type !== "email";
+      // Changing a text input to a native date control silently clears non-ISO values.
+      value.type = type === "security" ? "password" : type === "phone" ? "tel" :
+        type === "date" && value.value ? "text" : type;
       (name.required && !name.value ? name : value).focus();
     });
     const draft = { name, value, kind };
@@ -2897,12 +2920,7 @@ function renderEditItemPane(right, item) {
         kind: field.kind || "text",
         section: field.section || "",
       })),
-      ...Array.from(newFields, ({ name, value, kind }) => ({
-        name: name.value.trim() || kind.selectedOptions[0].textContent,
-        value: value.value,
-        kind: kind.value,
-        section: "",
-      })),
+      ...addedFields(newFields),
       ...preservedRecoveryFields.map((field) => ({
         name: field.name,
         value: field.value,
@@ -3198,6 +3216,9 @@ function renderCreatePane(right) {
     addInput("cvv", "N° de vérification (CVV)", "", "password", "123");
   }
 
+  const emailAnchor = document.createComment("extra emails");
+  form.append(emailAnchor);
+  const newFields = addCustomFieldEditor(form, emailAnchor);
   form.append(errorBox);
 
   const submit = el("button", "Enregistrer dans LocalVault", "btn");
@@ -3268,6 +3289,7 @@ function renderCreatePane(right) {
         ],
       };
     }
+    if (newFields.size) payload.customFields = [...(payload.customFields || []), ...addedFields(newFields)];
     submit.disabled = true;
     submit.textContent = "Enregistrement…";
     const res = await send(payload);

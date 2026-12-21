@@ -846,6 +846,34 @@ test('the browser favicon appears in suggestions and the detail without a remote
   }
 });
 
+test('adding a business identifier on any create form keeps leading zeros in the main group', async () => {
+  const fixture = {accounts:[{id:'one',name:'Demo',unlocked:true}],vaults:[{id:'v',name:'Personal',account_id:'one'}],
+    items:[], identityEditor:true};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await open('open');
+    await until("view.document.querySelector('#right-pane')");
+    await popup("view.chrome.i18n.getUILanguage = () => 'fr-FR', true");
+    for (const kind of ['identity', 'card', 'login']) {
+      const field = await popup(`(() => {
+        view.enterCreateMode('${kind}');
+        view.document.querySelector('.add-field').click();
+        const row = view.document.querySelector('.extra-field');
+        const type = row.querySelector('select');
+        type.value = 'D-U-N-S';
+        type.dispatchEvent(new view.Event('change'));
+        const value = row.querySelector('input:last-child');
+        value.value = '001234567';
+        return view.addedFields([{kind:type, name:row.querySelector('input'), value}])[0];
+      })()`);
+      assert.deepEqual(field,{name:'D-U-N-S',kind:'text',value:'001234567',section:''});
+    }
+  } finally {
+    await popup('view.close()');
+    await control.evaluate('return chrome.storage.session.clear()');
+  }
+});
+
 test('identity editor masks the optional usual password and keeps it out of browser drafts', async () => {
   const fixture = {accounts:[{id:'one',name:'Demo',unlocked:true}],vaults:[{id:'v',name:'Personal',account_id:'one'}],
     items:[], identityEditor:true};
