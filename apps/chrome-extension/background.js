@@ -684,7 +684,7 @@ async function usualPasswordScope(selection, enabledIds) {
   return vaultIds.length ? {accountId, vaultIds} : null;
 }
 
-async function sendNative(command, backgroundMatch = false, usualPassword = false) {
+async function sendNative(command, backgroundMatch = false, usualPassword = false, signup = false) {
   const recoverySave = command.cmd === "save" && Array.isArray(command.recovery_codes) && command.account_id;
   if (!scopedCommands.has(command.cmd) && !recoverySave) return queueNative(command);
   const generation = scopeGeneration;
@@ -754,6 +754,16 @@ async function sendNative(command, backgroundMatch = false, usualPassword = fals
          answer.item_id !== command.item_id || answer.kind !== "identity")) return empty;
     if (usualPassword && Array.isArray(answer?.identities)) {
       answer.usual_account_id = accountId;
+    }
+    // Keep contact-only identities from other accounts available. Only the active
+    // account can offer a combined signup, and reveal checks that scope again.
+    if (signup && Array.isArray(answer?.identities) && answer.identities.some(row => row.has_usual_password)) {
+      const scope = await usualPasswordScope(selection, ids);
+      if (stale() || lock !== lockGeneration) return empty;
+      for (const row of answer.identities) {
+        if (row.has_usual_password === true && scope?.vaultIds?.includes(row.vault_id) &&
+            (!row.account_id || row.account_id === scope.accountId)) row.signupAccountId = scope.accountId;
+      }
     }
     if (command.cmd === "matches" && Array.isArray(answer?.matches)) {
       if (!command.include_login_email) {
@@ -2342,7 +2352,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     const backgroundMatch = message.cmd === "matches" && !popup && sender.tab?.active === false;
     const usualPassword = message.usualPassword === true && ["autofill_profiles", "reveal"].includes(command.cmd);
-    const response = await sendNative(command, backgroundMatch, usualPassword);
+    const signup = command.cmd === "autofill_profiles" && message.signup === true;
+    const response = await sendNative(command, backgroundMatch, usualPassword, signup);
     if (discardStaleMatches()) return;
     if (message.cmd === "unlock_via_app" && response && response.ok !== false && response.pending && response.request_id) {
       watchAppUnlock(String(response.request_id), !message.fromPage).catch(() => {});

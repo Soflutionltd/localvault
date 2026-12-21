@@ -3166,6 +3166,120 @@ test('Reddit-style slotted login: field badges, inline selection and the toolbar
   }
 });
 
+async function openPersonalSignup({fixture, set, page, run}, {usual = true, extra = ''} = {}) {
+  const profile = fixture.items[0];
+  if (!usual) profile.custom_fields = profile.custom_fields.slice(0, 1);
+  fixture.profiles[0].has_usual_password = usual;
+  profile.custom_fields.push({name:'E-mail',kind:'text',value:'demo@example.org'},
+    {name:'Nom',kind:'text',value:'Martin'}, {name:'Prénom',kind:'text',value:'Camille'});
+  await set();
+  await page.evaluate(`document.body.innerHTML =
+    '<h1>Créer un compte personnel</h1><form>' +
+    '<label>Adresse électronique<input id="first"></label>' +
+    '<label>Confirmation de l’adresse électronique<input id="copy"></label>' +
+    '<label>Mot de passe<input type="password" id="primary"></label>' +
+    '<label>Confirmation du mot de passe<input type="password" id="repeat"></label>' +
+    '<label>Nom de naissance<input id="surname"></label><label>Prénom<input id="firstName"></label>' +
+    '${extra}</form><form><input type="password" autocomplete="new-password"></form>';
+    document.getElementById("first").focus();`);
+  for (let i=0;i<60 && !/Camille/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+  const menu = await run('return fieldMenu.text()');
+  assert.match(menu,/Camille/);
+  return menu;
+}
+
+test('personal signup explicitly offers the identity password and fills both pairs on selection', async () => {
+  await withPasswordChoices(async context => {
+    const {run,values,fixture} = context;
+    fixture.trackScope = true;
+    const menu = await openPersonalSignup(context);
+    assert.match(menu,/With usual password|Avec le mot de passe habituel/);
+    assert.doesNotMatch(menu,/Test secret/);
+    assert.deepEqual(await values(), Array(7).fill(''));
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','demo@example.org',' Test secret 5 ',' Test secret 5 ','Martin','Camille','']);
+    assert.equal(await control.evaluate("return chrome.storage.session.get('revealScope').then(s=>s.revealScope)"), 'one');
+    assert.equal(await run('return fieldMenu.hasInlineSave()'),false);
+  });
+});
+
+test('personal signup without a usual password never generates one on identity selection', async () => {
+  await withPasswordChoices(async context => {
+    const {run,values,page} = context;
+    const menu = await openPersonalSignup(context,{usual:false});
+    assert.doesNotMatch(menu,/With usual password|Avec le mot de passe habituel/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','demo@example.org','','','Martin','Camille','']);
+    assert.equal(await run('return fieldMenu.hasInlineSave()'),false);
+    await page.evaluate('document.getElementById("primary").focus()');
+    for (let i=0;i<60 && !/Générer/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    await run('fieldMenu.pickPassword(0)');
+    const filled = await values();
+    assert.equal(filled[2].length,20);
+    assert.equal(filled[2],filled[3]);
+  });
+});
+
+test('personal signup does not reveal the usual password from another account', async () => {
+  await withPasswordChoices(async context => {
+    const {fixture,run,values} = context;
+    fixture.accounts.push({id:'two',name:'Other',unlocked:true});
+    fixture.vaults.push({id:'w',name:'Second',account_id:'two'});
+    fixture.activeAccount = 'two';
+    const menu = await openPersonalSignup(context);
+    assert.doesNotMatch(menu,/With usual password|Avec le mot de passe habituel/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual((await values()).slice(2,4), ['','']);
+  });
+});
+
+test('personal signup refuses a current password and synthetic selection', async () => {
+  await withPasswordChoices(async context => {
+    const {run,values,page} = context;
+    const menu = await openPersonalSignup(context,{extra:'<input type="password" autocomplete="current-password">'});
+    assert.doesNotMatch(menu,/With usual password|Avec le mot de passe habituel/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual((await values()).slice(2,4), ['','']);
+    await openPersonalSignup(context);
+    await page.evaluate('document.getElementById("first").dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true}))');
+    await wait(125);
+    assert.deepEqual(await values(), Array(7).fill(''));
+  });
+});
+
+test('a registered user heading and a signup link do not authorize a password', async () => {
+  await withPasswordChoices(async ({run,values,fixture,set,page}) => {
+    fixture.items[0].username = 'demo@example.org';
+    await set();
+    await page.evaluate(`document.body.innerHTML =
+      '<h1>Registered users</h1><form><input type="email"><input type="password">' +
+      '<a href="/register">Create an account</a><button>Continue</button></form>';
+      document.querySelector('input').focus();`);
+    for (let i=0;i<60 && !/Camille/.test(await run('return fieldMenu.text()'));i++) await wait(25);
+    const menu = await run('return fieldMenu.text()');
+    assert.match(menu,/Camille/);
+    assert.doesNotMatch(menu,/With usual password|Avec le mot de passe habituel/);
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual(await values(), ['demo@example.org','']);
+  });
+});
+
+test('personal signup leaves a password typed after the menu opened intact', async () => {
+  await withPasswordChoices(async context => {
+    const {run,values,page} = context;
+    await openPersonalSignup(context);
+    await page.evaluate('document.getElementById("primary").value="typed"');
+    await run('fieldMenu.choose()');
+    for (let i=0;i<60 && !(await values())[0];i++) await wait(25);
+    assert.deepEqual((await values()).slice(2,4), ['typed','']);
+  });
+});
+
 test('new password stays within a composed form and requires a separate choice from the identity', async () => {
   await withPasswordChoices(async ({run,values,openNew,fixture,set,page}) => {
     fixture.items[0].username='new@example.org';
