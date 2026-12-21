@@ -1204,3 +1204,32 @@ test("localhost suggestions require a matching project, including the default po
   assert.equal(detect.localProject("http://localhost:80"), detect.localProject("http://localhost"));
   assert.equal(detect.localProject("https://example.org:5173"), "");
 });
+
+test("localized personal fields stay distinct from business identifiers", () => {
+  for (const language of ["en", "fr", "es", "it", "de", "pt"]) {
+    const presets = detect.fieldPresets(language);
+    const field = (key, value) => {
+      const { label: name, kind } = presets.find(preset => preset.key === key);
+      return { name, kind, value };
+    };
+    const custom_fields = [
+      field("Apple Team ID", "TEAM"), field("Company name", "Example"),
+      field("First name", "Camille"), field("Last name", "Martin"),
+      field("Date of birth", "2000-02-29"), field("D-U-N-S", "001234567"),
+    ];
+    const identity = detect.parseIdentityRecord({ custom_fields });
+    assert.equal(identity.username, "");
+    assert.equal(identity.organization, "Example");
+    assert.equal(identity["full-name"], "Camille Martin");
+    assert.equal(identity["bday-year"], "2000");
+    assert.equal(custom_fields.at(-1).kind, "text");
+    assert.equal(detect.parseIdentityRecord({custom_fields: [{kind:"password", name:"Nom", value:"example"}]})["family-name"], "");
+  }
+});
+
+test("typed contact addresses survive translated and renamed email labels", () => {
+  for (const name of ["Correo electrónico", "Bureau"]) {
+    const custom_fields = [{name, value:"contact@example.org", kind:"email"}];
+    assert.equal(detect.parseIdentityRecord({custom_fields}).email, "contact@example.org");
+  }
+});

@@ -816,8 +816,44 @@
     return field?.kind === "password" && /^(mot de passe habituel|usual password)$/.test(norm(field.name));
   }
 
+  // The field's editable label is persisted, so recognize it even after a language change.
+  const presetLabels = {
+    "First name": ["First name", "Prénom", "Nombre", "Nome", "Vorname", "Nome"],
+    "Last name": ["Last name", "Nom", "Apellidos", "Cognome", "Nachname", "Apelido"],
+    "Date of birth": ["Date of birth", "Date de naissance", "Fecha de nacimiento", "Data di nascita", "Geburtsdatum", "Data de nascimento"],
+    "Phone number": ["Phone number", "Téléphone", "Teléfono", "Telefono", "Telefon", "Telefone"],
+    "Street address": ["Street address", "Adresse", "Dirección", "Indirizzo", "Straße und Hausnummer", "Endereço"],
+    "Company name": ["Company name", "Raison sociale", "Razón social", "Ragione sociale", "Firmenname", "Denominação social"],
+    "SIRET": ["SIRET", "SIRET", "SIRET", "SIRET", "SIRET", "SIRET"],
+    "SIREN": ["SIREN", "SIREN", "SIREN", "SIREN", "SIREN", "SIREN"],
+    "D-U-N-S": ["D-U-N-S", "D-U-N-S", "D-U-N-S", "D-U-N-S", "D-U-N-S", "D-U-N-S"],
+    "VAT number": ["VAT number", "Numéro de TVA intracommunautaire", "Número de IVA", "Partita IVA", "USt-IdNr.", "Número de IVA"],
+    "Apple Team ID": ["Apple Team ID", "Identifiant d’équipe Apple", "ID de equipo de Apple", "ID team Apple", "Apple-Team-ID", "ID da equipa Apple"],
+    "Username": ["Username", "Identifiant", "Nombre de usuario", "Nome utente", "Benutzername", "Nome de utilizador"],
+    "Customer number": ["Customer number", "Numéro client", "Número de cliente", "Numero cliente", "Kundennummer", "Número de cliente"],
+    "Date": ["Date", "Date", "Fecha", "Data", "Datum", "Data"],
+    "Website": ["Website", "Site web", "Sitio web", "Sito web", "Website", "Site web"],
+  };
+
+  function fieldPresets(language) {
+    const index = Math.max(0, ["en", "fr", "es", "it", "de", "pt"].indexOf(language));
+    return Object.entries(presetLabels).map(([key, labels]) => ({
+      key, label: labels[index],
+      kind: ({ "Date of birth": "date", Date: "date", Website: "url", "Phone number": "phone" })[key] || "text",
+    }));
+  }
+
+  const identityLabel = new Map(Object.entries(presetLabels).flatMap(([key, labels]) =>
+    labels.map(label => [norm(label), key])));
+
   function parseIdentityRecord(item) {
-    const fields = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
+    const original = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
+    // Resolve localized labels before fuzzy matching (e.g. Apple Team ID is not a username).
+    const fields = original.filter(field => field && ["", "text", "email", "date", "phone", "tel"].includes(field.kind || ""))
+      .map(field => {
+        const name = identityLabel.get(norm(field.name));
+        return name ? { ...field, name } : field;
+      });
     let firstName = findCustomField(fields, ["prenom", "first name", "given name", "firstname"], []);
     let lastName = findCustomField(
       fields,
@@ -856,7 +892,8 @@
       return /^[^\s@\u200B]+@[^\s@\u200B]+$/.test(address) ? address : "";
     };
     const contactFields = fields.filter(f => f && (!f.kind || f.kind === "text" || f.kind === "email") && contactAddress(f.value));
-    const emailFromFields = findCustomField(contactFields, ["e-mail", "email", "courriel", "mail"], []);
+    const emailFromFields = findCustomField(contactFields, ["e-mail", "email", "courriel", "mail", "correo electronico"], []) ||
+      contactFields.find(field => field.kind === "email")?.value;
     const email = contactAddress(emailFromFields) || contactAddress(rawItemUsername);
     const username =
       explicitUsername || (!rawItemUsername.includes("@") ? rawItemUsername : "");
@@ -891,7 +928,7 @@
     // The password this person signs up with, kept on the identity: its secret field named
     // "Mot de passe habituel". Any other secret of the sheet (a PIN, a passport number) is not one.
     // Never trimmed: a password is used as typed.
-    const usualPasswordField = fields.find(field => isUsualPasswordField(field) && field.value);
+    const usualPasswordField = original.find(field => isUsualPasswordField(field) && field.value);
     const password = usualPasswordField ? String(usualPasswordField.value) : "";
 
     return {
@@ -2349,6 +2386,7 @@
     pickLoginPairForField,
     parseBirthDate,
     isUsualPasswordField,
+    fieldPresets,
     parseIdentityRecord,
     parseCardRecord,
     formatCardValueForField,
