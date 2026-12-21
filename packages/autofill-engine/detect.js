@@ -810,6 +810,10 @@
     return { day: "", month: "", year: "" };
   }
 
+  function isUsualPasswordField(field) {
+    return field?.kind === "password" && /^(mot de passe habituel|usual password)$/.test(norm(field.name));
+  }
+
   function parseIdentityRecord(item) {
     const fields = Array.isArray(item?.custom_fields) ? item.custom_fields : [];
     let firstName = findCustomField(fields, ["prenom", "first name", "given name", "firstname"], []);
@@ -885,9 +889,7 @@
     // The password this person signs up with, kept on the identity: its secret field named
     // "Mot de passe habituel". Any other secret of the sheet (a PIN, a passport number) is not one.
     // Never trimmed: a password is used as typed.
-    const usualPasswordField = fields.find(
-      (f) => f && f.value && f.kind === "password" && /^(mot de passe habituel|usual password)$/.test(norm(f.name)),
-    );
+    const usualPasswordField = fields.find(field => isUsualPasswordField(field) && field.value);
     const password = usualPasswordField ? String(usualPasswordField.value) : "";
 
     return {
@@ -2332,6 +2334,7 @@
     pickStructuredFields,
     pickLoginPairForField,
     parseBirthDate,
+    isUsualPasswordField,
     parseIdentityRecord,
     parseCardRecord,
     formatCardValueForField,

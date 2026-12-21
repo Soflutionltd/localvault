@@ -146,6 +146,15 @@ before(async () => {
         if (command.cmd === "passkey_sign") return {ok:true, credential_id_b64:command.credential_id,
           client_data_json_b64:'Ag', authenticator_data_b64:'BA', signature_b64:'BQ', user_handle_b64:'Bg'};
         if (command.cmd === "save") {
+          if (fixture.identityEditor) {
+            const fields = command.custom_fields || [];
+            const secrets = fields.filter(f => f.kind === "password" && /^(Usual password|Mot de passe habituel)$/.test(f.name));
+            await chrome.storage.session.set({identitySave:{
+              count:secrets.length, exact:secrets[0]?.value === " synthetic value ",
+              kind:command.kind || "edit", loginPassword:!!command.password,
+            }});
+            return {ok:true};
+          }
           if (fixture.recovery) {
             if (command.totp_uri) return {ok:true, item_id:command.item_id, account_id:'one', vault_id:'v'};
             const {writes = 0} = await chrome.storage.session.get("writes");
@@ -834,6 +843,61 @@ test('the browser favicon appears in suggestions and the detail without a remote
     await popup('view.close()');
     await page.close();
     await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
+test('identity editor masks the optional usual password and keeps it out of browser drafts', async () => {
+  const fixture = {accounts:[{id:'one',name:'Demo',unlocked:true}],vaults:[{id:'v',name:'Personal',account_id:'one'}],
+    items:[], identityEditor:true};
+  try {
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    for (const mode of ['create','edit','existing','empty']) {
+      await open('open');
+      await popup("view.chrome.i18n.getUILanguage = () => 'fr-FR', true");
+      if (mode === 'create' || mode === 'empty') {
+        await popup("view.enterCreateMode('identity')");
+      } else {
+        const fields = mode === 'existing' ? [{kind:'password',name:'Mot de passe habituel',value:'before'}] : [];
+        await popup(`(() => {
+          const pane = view.document.querySelector('#right-pane');
+          pane.replaceChildren();
+          view.renderEditItemPane(pane,{kind:'identity',id:'example',title:'Demo',custom_fields:${JSON.stringify(fields)}});
+        })()`);
+      }
+      const state = await popup(`(() => {
+        const form = view.document.querySelector('.form-stack');
+        const passwords = form.querySelectorAll('input[type=password]');
+        const password = passwords[0];
+        const title = form.querySelector('input');
+        title.value = 'Demo';
+        title.dispatchEvent(new view.Event('input'));
+        const filled = !!password?.value;
+        if (password && '${mode}' !== 'empty') {
+          password.value = ' synthetic value ';
+          password.dispatchEvent(new view.Event('input'));
+        }
+        return [passwords.length,filled,form.innerText.includes('Mot de passe habituel'),
+          form.scrollWidth <= form.clientWidth];
+      })()`);
+      assert.deepEqual(state,[1,mode === 'existing',true,true]);
+      if (mode === 'create') {
+        await wait(200);
+        const keys = await control.evaluate("return chrome.storage.session.get('lvCreateDraft').then(store=>Object.keys(store.lvCreateDraft.fields))");
+        assert.deepEqual(keys,['title']);
+      }
+      await popup("view.document.querySelector('.form-stack button[type=submit]').click()");
+      let saved;
+      for (let i=0;i<70 && !saved;i++) {
+        await wait(25);
+        saved = await control.evaluate("return chrome.storage.session.get('identitySave').then(s=>s.identitySave)");
+      }
+      assert.deepEqual(saved,{count:mode === 'empty' ? 0 : 1, exact:mode !== 'empty',
+        kind:mode === 'create' || mode === 'empty' ? 'identity' : 'edit', loginPassword:false});
+    }
+  } finally {
+    await popup('view.close()');
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+    await control.evaluate('return chrome.storage.session.clear()');
   }
 });
 
