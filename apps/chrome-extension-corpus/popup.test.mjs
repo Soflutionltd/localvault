@@ -853,6 +853,7 @@ test('identity editor masks the optional usual password and keeps it out of brow
     await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
     for (const mode of ['create','edit','existing','empty']) {
       await open('open');
+      await until("view.document.querySelector('#right-pane')");
       await popup("view.chrome.i18n.getUILanguage = () => 'fr-FR', true");
       if (mode === 'create' || mode === 'empty') {
         await popup("view.enterCreateMode('identity')");
