@@ -1629,9 +1629,21 @@
     return JSON.stringify(parseRecoveryCodes(entries));
   }
 
+  function isRecoveryCodesPage(url) {
+    if (!url) return false;
+    const page = new URL(url);
+    const route = /(?:^|\/)(?:recovery|backup)-codes(?:\/|\?|$)/i;
+    return route.test(page.pathname) || route.test(page.hash.slice(1));
+  }
+
   function hasRecoveryContext(pageText) {
-    const t = norm(pageText || "");
+    const t = norm(pageText || "").replace(/\s+/g, " ");
+    // A one-time code by itself can be a sign-in challenge. Require the
+    // separate instruction to save the batch of two-factor codes as well.
     return (
+      (t.includes("codes a usage unique") &&
+        /enregistrez (?:vos|les) codes d['’]authentification a (?:2|deux) facteurs/.test(t)) ||
+      (t.includes("one-time codes") && /save your (?:two-factor authentication|2fa) codes/.test(t)) ||
       t.includes("codes de secours") ||
       t.includes("code de secours") ||
       t.includes("codes de recuperation") ||
@@ -2330,6 +2342,7 @@
     partitionOtpAccounts,
     parseRecoveryCodes,
     serializeRecoveryCodes,
+    isRecoveryCodesPage,
     hasRecoveryContext,
     extractRecoveryCodesFromCandidates,
     evaluatePasswordStrength,
