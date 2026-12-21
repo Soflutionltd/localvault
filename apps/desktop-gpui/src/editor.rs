@@ -22,6 +22,7 @@ use crate::ui::{
 };
 
 mod logos;
+mod organize;
 
 const SWITCH_ON: u32 = 0x34c759;
 const STRICT_KIND: &str = "strict_host_match";
@@ -408,6 +409,7 @@ struct FieldDraft {
     kind: String,
     section: Option<usize>,
     shown: bool,
+    existing: bool,
 }
 
 impl FieldDraft {
@@ -469,6 +471,7 @@ pub struct ItemEditor {
     totp: Entity<InputState>,
     show_totp: bool,
     fields: Vec<FieldDraft>,
+    organized: bool,
     sections: Vec<SectionDraft>,
     created_sections: usize,
     notes: Entity<TextareaState>,
@@ -488,17 +491,29 @@ pub struct ItemEditor {
 impl EventEmitter<EditorEvent> for ItemEditor {}
 
 /// `FIELD_TYPES`: kind, label in the menu, name given to the field, placeholder.
-const FIELD_TYPES: [(&str, &str, &str, &str); 11] = [
-    ("text", "Texte", "Champ texte", "Saisir une valeur"),
-    ("password", "Clé API ou jeton", "Clé API ou jeton", "Collez la clé ou le jeton"),
-    ("url", "URL", "Site web", "https://exemple.fr"),
-    ("email", "E-mail", "E-mail", "nom@exemple.fr"),
-    ("date", "Date", "Date", "JJ / MM / AAAA"),
-    ("totp", "Mot de passe à usage unique", "Code 2FA (TOTP)", "otpauth://totp/…"),
-    (CODES_KIND, "Codes de secours (2FA)", "Codes de secours 2FA", "Collez vos codes de secours (un par ligne)…"),
-    ("password", "Mot de passe", "Mot de passe", "Secret masqué"),
-    ("phone", "Téléphone", "Téléphone", "+33 6 00 00 00 00"),
-    ("security", "Questions de sécurité", "Question de sécurité", "Réponse secrète"),
+const FIELD_TYPES: [(&str, &str, &str, &str); 23] = [
+    ("text", "Text", "Text field", ""),
+    ("password", "API key or token", "API key or token", ""),
+    ("url", "URL", "Website", "https://example.com"),
+    ("email", "Email", "Email", "name@example.com"),
+    ("date", "Date", "Date", ""),
+    ("totp", "One-time password", "", ""),
+    (CODES_KIND, "Recovery codes (2FA)", "Recovery codes (2FA)", ""),
+    ("password", "Password", "Password", ""),
+    ("phone", "Phone number", "Phone number", ""),
+    ("security", "Security questions", "Security questions", ""),
+    ("text", "First name", "First name", ""),
+    ("text", "Last name", "Last name", ""),
+    ("date", "Date of birth", "Date of birth", ""),
+    ("text", "Street address", "Street address", ""),
+    ("text", "Company name", "Company name", ""),
+    ("text", "SIRET", "SIRET", ""),
+    ("text", "SIREN", "SIREN", ""),
+    ("text", "D-U-N-S", "D-U-N-S", ""),
+    ("text", "VAT number", "VAT number", ""),
+    ("text", "Apple Team ID", "Apple Team ID", ""),
+    ("text", "Username", "Username", ""),
+    ("text", "Customer number", "Customer number", ""),
     ("section", "Section", "", ""),
 ];
 
@@ -609,7 +624,7 @@ fn default_fields(kind: ItemKind) -> &'static [(&'static str, &'static str, &'st
 }
 
 fn is_secret(kind: &str) -> bool {
-    matches!(kind, "password" | "security")
+    matches!(kind, "password" | "security" | "concealed")
 }
 
 fn truthy(value: &str) -> bool {
@@ -688,6 +703,7 @@ impl ItemEditor {
             }),
             totp,
             fields: Vec::new(),
+            organized: false,
             sections: Vec::new(),
             created_sections: 0,
             notes,
@@ -722,6 +738,10 @@ impl ItemEditor {
                     let seed = FieldSeed { name: &field.name, fixed_name, value: &field.value, kind, placeholder: "" };
                     let section = editor.section_key(&field.section, window, cx);
                     editor.push_field(seed, section, window, cx);
+                    if let Some(row) = editor.fields.last_mut() {
+                        row.existing = true;
+                        row.kind.clone_from(&field.kind);
+                    }
                 }
             }
             None => {
@@ -812,7 +832,7 @@ impl ItemEditor {
         let value = if kind == CODES_KIND {
             let codes = parse_recovery_codes(value);
             let text = codes.iter().map(|entry| entry.code.as_str()).collect::<Vec<_>>().join("\n");
-            let placeholder = if placeholder.is_empty() { FIELD_TYPES[6].3 } else { placeholder }.to_string();
+            let placeholder = if placeholder.is_empty() { tr("Recovery codes (2FA)") } else { placeholder }.to_string();
             let area = cx.new(|cx| TextareaState::new(window, cx).rows(4).placeholder(placeholder).default_value(text));
             FieldValue::Codes {
                 used: codes.into_iter().filter(|entry| entry.used).map(|entry| entry.code).collect(),
@@ -821,13 +841,13 @@ impl ItemEditor {
                 area,
             }
         } else {
-            let placeholder = if placeholder.is_empty() { "Saisir une valeur" } else { placeholder };
+            let placeholder = if placeholder.is_empty() { tr("Enter a value") } else { placeholder };
             FieldValue::Line(self.kept.line(value, placeholder, is_secret(kind), window, cx))
         };
         let name = if fixed_name {
             DraftName::Label(name.to_owned().into())
         } else {
-            DraftName::Custom(self.kept.line(name, "Nom du champ", false, window, cx))
+            DraftName::Custom(self.kept.line(name, tr("Field name"), false, window, cx))
         };
         self.fields.push(FieldDraft {
             key,
@@ -836,6 +856,7 @@ impl ItemEditor {
             kind: kind.to_string(),
             section,
             shown: false,
+            existing: false,
         });
     }
 
@@ -862,9 +883,8 @@ impl ItemEditor {
                 self.push_field(seed, Some(key), window, cx);
             }
             _ => {
-                self.push_field(FieldSeed { name, fixed_name: false, value: "", kind, placeholder }, section, window, cx);
+                self.push_field(FieldSeed { name: tr(name), fixed_name: false, value: "", kind, placeholder }, section, window, cx);
                 if let Some(field) = self.fields.last()
-                    && field.slot(cx) != FieldSlot::Other
                     && let FieldValue::Line(input) = &field.value
                 {
                     input.update(cx, |state, cx| state.focus(window, cx));
@@ -967,14 +987,14 @@ impl ItemEditor {
         let mut custom_fields: Vec<_> = self.template.marker().into_iter().collect();
         for field in &self.fields {
             let value = match &field.value {
-                FieldValue::Line(state) if self.template == Template::Native(ItemKind::Identity) && field.kind == "password" => text(state),
+                FieldValue::Line(state) if field.existing || is_secret(&field.kind) => text(state),
                 FieldValue::Line(state) => text(state).trim().to_string(),
                 FieldValue::Codes { area, used, opened_with, stored } => {
                     let now = area.read(cx).value();
-                    if now == *opened_with { stored.trim().to_string() } else { recovery_codes_json(&now, used) }
+                    if now == *opened_with { stored.to_string() } else { recovery_codes_json(&now, used) }
                 }
             };
-            if value.is_empty() {
+            if value.is_empty() && !field.existing {
                 continue;
             }
             let name = field.name.stored(&self.kept, cx);
@@ -982,12 +1002,12 @@ impl ItemEditor {
                 .section
                 .and_then(|key| self.sections.iter().find(|section| section.key == key))
                 .map(|section| {
-                    let name = section.name.stored(&self.kept, cx).trim().to_string();
+                    let name = section.name.stored(&self.kept, cx);
                     if name.is_empty() { "Section".to_string() } else { name }
                 })
                 .unwrap_or_default();
             custom_fields.push(CustomField {
-                name: if name.is_empty() { "Champ".to_string() } else { name.trim().to_string() },
+                name: if field.existing { name } else if name.trim().is_empty() { tr("Text field").to_string() } else { name.trim().to_string() },
                 value: Zeroizing::new(value),
                 kind: field.kind.clone(),
                 section,
@@ -1201,7 +1221,7 @@ impl ItemEditor {
         row
     }
 
-    fn login_card(&self, cx: &mut Context<Self>) -> Option<Div> {
+    fn main_card(&self, cx: &mut Context<Self>) -> Div {
         let login = self.template == Template::Native(ItemKind::Login) || self.urls.iter().any(|(_, u)| !u.read(cx).value().is_empty());
         let mut rows = Rows::default();
         for field in &self.fields {
@@ -1336,7 +1356,13 @@ impl ItemEditor {
                     ),
             );
         }
-        (!rows.0.is_empty()).then(|| rows.into_card(Self::card()))
+        for field in &self.fields {
+            if field.section.is_none() && field.slot(cx) == FieldSlot::Other {
+                rows.push(self.custom_row(field, cx));
+            }
+        }
+        let empty = rows.0.is_empty();
+        rows.into_card(Self::card()).child(self.add_field(MenuOwner::Root, empty, cx))
     }
 
     fn custom_row(&self, field: &FieldDraft, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1348,6 +1374,7 @@ impl ItemEditor {
             DraftName::Custom(input) => bare_input(input, 11.5, 16.7)
                 .font_weight(FontWeight::SEMIBOLD).text_color(rgb(accent_color())).into_any_element(),
         };
+        let move_buttons = self.move_buttons(field, cx);
         let remove = Self::remove_button(("remove-field", key)).on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
             this.fields.retain(|field| field.key != key);
@@ -1372,7 +1399,7 @@ impl ItemEditor {
                             cx,
                         ))
                     })
-                    .child(remove)
+                    .child(move_buttons).child(remove)
             }
             FieldValue::Codes { area, .. } => div()
                 .id(("field", key))
@@ -1382,7 +1409,7 @@ impl ItemEditor {
                 .py(px(9.))
                 .px(px(14.))
                 .child(Self::main_cell().child(name).child(bare_area(area, 14.).font_family(FONT_MONO)))
-                .child(remove),
+                .child(move_buttons).child(remove),
         }
     }
 
@@ -1412,7 +1439,7 @@ impl ItemEditor {
                     .shadow(shadow(1., 3., 0.05))
             })
             .when(!standalone, |button| button.border_t_1().border_color(neutral_tint(BORDER_ALPHA)).rounded_b(px(11.)))
-            .child("+ ajouter un autre champ")
+            .child(format!("+ {}", tr("Add another field")))
             .child(icon(paths::CHEVRON_DOWN, 14., accent_color()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1457,14 +1484,14 @@ impl ItemEditor {
                     .text_size(px(13.5))
                     .text_color(rgb(ink_color()))
                     .hover(|style| style.bg(rgb(accent_color())).text_color(rgb(0xffffff)))
-                    .child(*label)
+                    .child(tr(label))
                     .when(section, |option| {
                         option.child(
                             div()
                                 .text_size(px(11.5))
                                 .text_color(rgb(secondary_color()))
                                 .group_hover("field-type", |style| style.text_color(rgba_hex(0xffffff, 0.85)))
-                                .child("Regrouper plusieurs champs"),
+                                .child(tr("Group several fields")),
                         )
                     })
                     .on_click(cx.listener(move |this, _, window, cx| this.add_from_menu(choice, owner, window, cx))),
@@ -1747,20 +1774,15 @@ impl Render for ItemEditor {
             body = body.child(div().text_size(px(13.)).text_color(rgb(secondary_color()))
                 .child("Logo personnalisé prêt (enregistrez la fiche pour le conserver)."));
         }
-        if let Some(card) = self.login_card(cx) {
-            body = body.child(card);
+        if self.organized {
+            body = body.child(div().text_size(px(13.)).text_color(rgb(secondary_color()))
+                .child(tr("Review the changes before saving. Close without saving to keep the original fields.")));
+        } else if is_edit && self.organization_plan(cx).is_some() {
+            body = body.child(small_button("organize-import", tr("Organize imported fields"), ButtonTone::Secondary)
+                .debug_selector(|| "organize-import".to_string())
+                .on_click(cx.listener(|this, _, window, cx| this.organize_import(window, cx))));
         }
-
-        let root: Vec<&FieldDraft> = self.fields.iter().filter(|field| field.section.is_none() && field.slot(cx) == FieldSlot::Other).collect();
-        if root.is_empty() {
-            body = body.child(self.add_field(MenuOwner::Root, true, cx));
-        } else {
-            let mut rows = Rows::default();
-            for field in root {
-                rows.push(self.custom_row(field, cx));
-            }
-            body = body.child(rows.into_card(Self::card()).child(self.add_field(MenuOwner::Root, false, cx)));
-        }
+        body = body.child(self.main_card(cx));
         for section in &self.sections {
             let key = section.key;
             let mut rows = Rows::default();

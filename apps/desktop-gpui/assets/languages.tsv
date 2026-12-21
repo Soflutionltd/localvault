@@ -538,3 +538,30 @@ Passkeys not imported	Clés d’accès non importées	Llaves de acceso no import
 No unique editable login	Aucune fiche unique modifiable	No hay una coincidencia editable única	Nessuna corrispondenza modificabile univoca	Kein eindeutiger bearbeitbarer Eintrag	Sem correspondência editável única
 Destination unavailable	Destination indisponible	Destino no disponible	Destinazione non disponibile	Ziel nicht verfügbar	Destino indisponível
 Other transfer issues	Autres problèmes de transfert	Otros problemas de transferencia	Altri problemi di trasferimento	Andere Übertragungsprobleme	Outros problemas de transferência
+First name	Prénom	Nombre	Nome	Vorname	Nome
+Last name	Nom	Apellidos	Cognome	Nachname	Apelido
+Date of birth	Date de naissance	Fecha de nacimiento	Data di nascita	Geburtsdatum	Data de nascimento
+Phone number	Téléphone	Teléfono	Telefono	Telefon	Telefone
+Company name	Raison sociale	Razón social	Ragione sociale	Firmenname	Denominação social
+SIRET	SIRET	SIRET	SIRET	SIRET	SIRET
+SIREN	SIREN	SIREN	SIREN	SIREN	SIREN
+D-U-N-S	D-U-N-S	D-U-N-S	D-U-N-S	D-U-N-S	D-U-N-S
+VAT number	Numéro de TVA intracommunautaire	Número de IVA	Partita IVA	USt-IdNr.	Número de IVA
+Apple Team ID	Identifiant d’équipe Apple	ID de equipo de Apple	ID team Apple	Apple-Team-ID	ID da equipa Apple
+Customer number	Numéro client	Número de cliente	Numero cliente	Kundennummer	Número de cliente
+Date	Date	Fecha	Data	Datum	Data
+Organize imported fields	Réorganiser les champs importés	Organizar campos importados	Organizza campi importati	Importierte Felder ordnen	Organizar campos importados
+Review the changes before saving. Close without saving to keep the original fields.	Vérifiez les changements avant d’enregistrer. Fermez sans enregistrer pour conserver les champs d’origine.	Revisa los cambios antes de guardar. Cierra sin guardar para conservar los campos originales.	Controlla le modifiche prima di salvare. Chiudi senza salvare per conservare i campi originali.	Änderungen vor dem Speichern prüfen. Schließen Sie das Fenster ohne zu speichern, um die ursprünglichen Felder zu behalten.	Reveja as alterações antes de guardar. Feche sem guardar para manter os campos originais.
+Add another field	Ajouter un autre champ	Añadir otro campo	Aggiungi un altro campo	Weiteres Feld hinzufügen	Adicionar outro campo
+Text	Texte	Texto	Testo	Text	Texto
+Text field	Champ texte	Campo de texto	Campo di testo	Textfeld	Campo de texto
+API key or token	Clé API ou jeton	Clave de API o token	Chiave API o token	API-Schlüssel oder Token	Chave de API ou token
+Email	E-mail	Correo electrónico	E-mail	E-Mail	E-mail
+One-time password	Mot de passe à usage unique	Contraseña de un solo uso	Password monouso	Einmalpasswort	Palavra-passe de utilização única
+Recovery codes (2FA)	Codes de secours (2FA)	Códigos de recuperación (2FA)	Codici di recupero (2FA)	Wiederherstellungscodes (2FA)	Códigos de recuperação (2FA)
+Security questions	Questions de sécurité	Preguntas de seguridad	Domande di sicurezza	Sicherheitsfragen	Perguntas de segurança
+Section	Section	Sección	Sezione	Abschnitt	Secção
+Group several fields	Regrouper plusieurs champs	Agrupar varios campos	Raggruppa più campi	Mehrere Felder gruppieren	Agrupar vários campos
+Enter a value	Saisir une valeur	Introduce un valor	Inserisci un valore	Wert eingeben	Introduza um valor
+Field name	Nom du champ	Nombre del campo	Nome del campo	Feldname	Nome do campo
+URL	URL	URL	URL	URL	URL

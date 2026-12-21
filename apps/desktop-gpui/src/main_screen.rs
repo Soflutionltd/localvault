@@ -3260,7 +3260,7 @@ impl MainScreen {
             if field.kind == MARKER || field.kind == "strict_host_match" || (field.name.is_empty() && field.value.is_empty()) {
                 continue;
             }
-            let secret = matches!(field.kind.as_str(), "password" | "security" | "recovery_codes");
+            let secret = matches!(field.kind.as_str(), "password" | "security" | "concealed" | "recovery_codes");
             let name = if field.name.is_empty() { "Champ" } else { field.name.as_str() };
             let row = self.value_row(
                 ("field", index),
