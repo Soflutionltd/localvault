@@ -196,7 +196,7 @@ before(async () => {
             return {ok:true, username:item.username, totp:'000000', totp_seconds:1};
           }
           return {ok:true, username:item.username, login_email:command.include_login_email ? item.login_email : undefined,
-            password:item.password, has_passkey:item.has_passkey, totp:'123456'};
+            password:item.password, has_passkey:item.has_passkey, totp:fixture.testCodes?.[item.id] || '123456'};
         }
         if (command.cmd === "reveal" && fixture.preview) {
           if (fixture.trackScope) await chrome.storage.session.set({revealScope:command.scope_account_id || null});
@@ -362,6 +362,8 @@ before(async () => {
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
       fillCombined() { revealAndFillLogin('login', document.getElementById('password'), false); },
       clickCode() { quickShadow.querySelector('[data-quick-wrap] button').click(); },
+      chooseCode(id) { revealAndFillLogin(id, document.getElementById('otp'), true); scheduleLoginFlowCheck(); },
+      staleSetup() { lastLinkedItemId = 'admin'; lastLinkedAt = Date.now(); },
       rememberLogin() { remembered = detect.remember('login', Date.now()); },
       banner() { return quickShadow.textContent; },
       hasBanner() { return quickHost.isConnected; },
@@ -1530,6 +1532,120 @@ test('quick sign-in keeps the primary login in place and hides technical entries
     await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });
+
+async function withCodeAccounts(callback, initial = '22-admin-icon.html') {
+  const items = ['admin','owner'].map(id => ({
+    id, kind:'login', username:id+'@example.org', title:'Workspace '+id, urls:[session.origin+'/admin/login'],
+    password:'example', has_password:true, has_totp:true,
+  }));
+  const fixture = {accounts:[], vaults:[], items, testCodes:{admin:'222222',owner:'333333'}};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open(initial);
+  const run = code => page.inExtension('LocalVault',code,8000);
+  const challenge = async (rejected, selectOwner = true, beforeChallenge) => {
+    await page.evaluate(`history.replaceState(null, '', '/admin/login');
+      document.querySelector('form').onsubmit = event => event.preventDefault();`);
+    await run('fieldMenu.startLogin()');
+    await waitForCodeBanner(run, true);
+    if (selectOwner) {
+      await run("fieldMenu.quickSelect('owner')");
+      for (let i=0; i<60 && !(await run('return fieldMenu.flowActive()')); i++) await wait(35);
+      assert.equal(await page.evaluate('document.querySelector("[name=email]").value'), 'owner@example.org');
+      assert.ok(await run('return fieldMenu.flowActive()'));
+    }
+    if (beforeChallenge) await beforeChallenge();
+    await page.evaluate(`history.replaceState(null, '', '/admin/verify');
+      document.body.innerHTML = '<main><p>Enter your authenticator code</p>' +
+        '${rejected ? '<p role="alert">Invalid code</p>' : ''}' +
+        '<form><input id="otp" autocomplete="one-time-code" inputmode="numeric"><button>Verify</button></form></main>';
+      document.querySelector('form').onsubmit = event => event.preventDefault();`);
+  };
+  try { await callback(page,run,challenge); }
+  finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+}
+
+test('code account on /admin/verify follows the selected owner even after rejection', () => withCodeAccounts(async (page,run,challenge) => {
+  await challenge(true);
+  await run('fieldMenu.open()');
+  await waitForCodeBanner(run, true);
+  await wait(350);
+  const first = await run('return fieldMenu.addresses()[0]');
+  await run('fieldMenu.clickCode()');
+  await wait(350);
+  assert.deepEqual([first,await page.evaluate('document.getElementById("otp").value')],['owner@example.org','333333']);
+}));
+
+test('code account on focus cannot be replaced by an earlier QR setup', () => withCodeAccounts(async (page,run,challenge) => {
+  await challenge(false);
+  await run('fieldMenu.staleSetup(); document.getElementById("otp").focus()');
+  await wait(700);
+  assert.equal(await page.evaluate('document.getElementById("otp").value'),'333333');
+}));
+
+test('code account survives a full navigation in its own tab only', () => withCodeAccounts(async (page,run,challenge) => {
+  await challenge(true);
+  await run("setTimeout(() => location.replace('/35-authenticator.html'), 10)");
+  for (let i=0; i<60 && !page.url().endsWith('/35-authenticator.html'); i++) await wait(35);
+  assert.ok(page.url().endsWith('/35-authenticator.html'));
+  await waitForCodeBanner(run,true);
+  assert.match(await run('return fieldMenu.banner()'),/owner@example.org/);
+  const other = await session.open('35-authenticator.html');
+  try {
+    const otherRun = code => other.inExtension('LocalVault',code,8000);
+    await waitForCodeBanner(otherRun,true);
+    assert.doesNotMatch(await otherRun('return fieldMenu.banner()'),/@example.org/);
+    await otherRun('fieldMenu.clickCode()');
+    assert.match(await otherRun('return fieldMenu.banner()'),/owner@example.org/);
+  } finally { await other.close(); }
+}));
+
+test('code account cannot follow a password step to a sibling origin', () => withCodeAccounts(async (page,run) => {
+  await run('return fieldMenu.returnToPassword(false)');
+  assert.equal(await run('return fieldMenu.flowActive()'), true);
+  await run("setTimeout(() => location.replace('35-authenticator.html?lv-check'), 10)");
+  for (let i=0; i<60 && !page.url().endsWith('?lv-check'); i++) await wait(35);
+  assert.ok(page.url().endsWith('?lv-check'));
+  assert.equal(await run('return fieldMenu.flowActive()'), false);
+}, '22-admin-icon.html?lv-start'));
+
+test('code account chosen manually wins over a delayed automatic lookup', () => withCodeAccounts(async (page,run,challenge) => {
+  await challenge(false,true,async () => {
+    await control.evaluate("const {fixture} = await chrome.storage.local.get('fixture'); return chrome.storage.local.set({fixture:{...fixture,fillDelay:420}})");
+  });
+  await run("fieldMenu.chooseCode('admin')");
+  await wait(950);
+  assert.equal(await page.evaluate('document.getElementById("otp").value'),'222222');
+}));
+
+test('code account is forgotten when the user changes the sign-in address', () => withCodeAccounts(async (page,run,challenge) => {
+  await challenge(false, true, async () => {
+    await page.evaluate(`const email = document.querySelector('[name=email]');
+      email.value = 'admin@example.org';
+      email.dispatchEvent(new Event('input',{bubbles:true}));`);
+    assert.equal(await run('return fieldMenu.flowActive()'),false);
+  });
+  await run('document.getElementById("otp").focus()');
+  await waitForCodeBanner(run,true);
+  await wait(450);
+  assert.equal(await page.evaluate('document.getElementById("otp").value'),'');
+  assert.equal(await run('return fieldMenu.enterConsumed()'),false);
+}));
+
+test('code account is an explicit choice without a login or displayed address', () => withCodeAccounts(async (page,run,challenge) => {
+  await challenge(false,false);
+  await run('fieldMenu.open()');
+  await waitForCodeBanner(run,true);
+  await wait(400);
+  assert.deepEqual(await run('return fieldMenu.addresses().sort()'),['admin@example.org','owner@example.org']);
+  assert.equal(await run('return fieldMenu.enterConsumed()'),false);
+  await run('fieldMenu.clickCode()');
+  await wait(350);
+  assert.equal(await page.evaluate('document.getElementById("otp").value'),'');
+  assert.match(await run('return fieldMenu.banner()'),/owner@example.org/);
+}));
 
 async function withAuthenticator(callback, expiringCode = false) {
   const items = [

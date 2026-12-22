@@ -363,7 +363,7 @@ const MAX_RECENT_DOMAINS = 200;
  * A sign-in that spans several pages, per tab: which item, for which account, and the steps
  * already filled. A step is filled once: when the site asks for it again, the password or code
  * was refused, or the site switched to another account, and the flow stops.
- * @type {Map<number, { itemId: string, host: string, username: string, autoSubmit: boolean, autoSubmitTotp: boolean, passwordDone: boolean, totpDone: boolean, expiresAt: number }>}
+ * @type {Map<number, { itemId: string, host: string, origin: string, completed?: boolean, username: string, autoSubmit: boolean, autoSubmitTotp: boolean, passwordDone: boolean, totpDone: boolean, expiresAt: number }>}
  */
 const loginFlows = new Map();
 /** @type {Map<number, { username: string, host: string, expiresAt: number }>} */
@@ -1870,10 +1870,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.cmd === "set-login-flow") {
     const tabId = sender.tab?.id;
     const host = baseHost(sender.tab?.url || message.url || "");
-    if (tabId && message.itemId && host) {
+    if (tabId && message.itemId && host && sender.origin && sender.origin !== "null") {
       loginFlows.set(tabId, {
         itemId: message.itemId,
         host,
+        origin: sender.origin,
         username: String(message.username || ""),
         autoSubmit: Boolean(message.autoSubmit),
         autoSubmitTotp: Boolean(message.autoSubmitTotp),
@@ -1888,8 +1889,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.cmd === "login-flow-step") {
     const flow = sender.tab?.id ? loginFlows.get(sender.tab.id) : null;
-    if (flow && message.step === "password") flow.passwordDone = true;
-    if (flow && message.step === "totp") flow.totpDone = true;
+    if (flow && flow.origin === sender.origin && flow.itemId === message.itemId) {
+      if (message.step === "password") flow.passwordDone = true;
+      if (message.step === "totp") flow.totpDone = true;
+    }
     sendResponse({ ok: true });
     return false;
   }
@@ -1898,17 +1901,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = sender.tab?.id;
     const flow = tabId ? loginFlows.get(tabId) : null;
     const host = baseHost(sender.tab?.url || message.url || "");
-    if (flow && flow.expiresAt > Date.now() && flow.host && flow.host === host) {
-      sendResponse({ ok: true, flow });
+    if (flow && flow.expiresAt > Date.now() && flow.host === host && flow.origin === sender.origin) {
+      // A completed step can guide the picker but must never trigger another fill.
+      sendResponse({ ok: true, flow: flow.completed ? null : flow });
     } else {
-      if (tabId) loginFlows.delete(tabId);
+      if (tabId && sender.frameId === 0) loginFlows.delete(tabId);
       sendResponse({ ok: true, flow: null });
     }
     return false;
   }
 
   if (message.cmd === "clear-login-flow") {
-    if (sender.tab?.id) loginFlows.delete(sender.tab.id);
+    const tabId = sender.tab?.id;
+    const flow = loginFlows.get(tabId);
+    if (flow && message.completedItemId === flow.itemId && flow.origin === sender.origin) {
+      flow.completed = true;
+    } else if (flow && flow.origin === sender.origin) {
+      loginFlows.delete(tabId);
+    }
     sendResponse({ ok: true });
     return false;
   }
@@ -2442,7 +2452,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sender.origin === new URL(sender.tab.url).origin && (continuation || sender.origin === new URL(frameUrl).origin)) {
         saveCheck = await compareSavedLogin(matches, candidate, checkPassword, current);
       }
-      if (!discardStaleMatches()) sendResponse({ ...response, matches, excludedLoginExists, saveCheck });
+      // Never use a domain-wide recent item as proof of which account signed
+      // in. Only return the ID if this tab and origin can already see that login.
+      const flow = loginFlows.get(tabId);
+      const codeAccountId = flow && flow.expiresAt > Date.now() && flow.origin === sender.origin &&
+        matches.some(item => item.id === flow.itemId && item.has_totp) ? flow.itemId : null;
+      if (!discardStaleMatches()) sendResponse({ ...response, matches, codeAccountId, excludedLoginExists, saveCheck });
       return;
     }
     if (

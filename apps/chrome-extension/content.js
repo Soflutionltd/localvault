@@ -311,6 +311,8 @@ function isForeignFrame(rulesText = "") {
           JSON.stringify(changes.lv_prefs?.newValue?.enabledVaultIds)) {
         if (activePasskeyReqId) replyPasskey(activePasskeyReqId, {action:"cancel"});
         suggestionGeneration++;
+        codeRequest++;
+        remembered = null;
         lastLinkedItemId = null;
         pendingOtpConfirmation = null;
         closeRecoveryOffer();
@@ -1021,6 +1023,7 @@ function isForeignFrame(rulesText = "") {
   };
   const emailLabel = key => emailText[key][Math.max(0, cardLocale)];
   const quickText = {
+    chooseCodeAccount: ["Choose an account", "Choisir un compte", "Elegir una cuenta", "Scegli un account", "Konto auswählen", "Escolher uma conta"],
     fillCode: ["Fill code", "Remplir le code", "Rellenar código", "Inserisci codice", "Code einfügen", "Preencher código"],
     signIn: ["Sign in", "Connexion", "Iniciar sesión", "Accedi", "Anmelden", "Iniciar sessão"],
     showAll: ["Show all", "Voir tout", "Ver todo", "Mostra tutto", "Alle anzeigen", "Ver tudo"],
@@ -1224,17 +1227,13 @@ function isForeignFrame(rulesText = "") {
       const onSetupPage = hasOtpSetupOnPage();
       // On a 2FA setup page (QR / manual key visible), never auto-fill an older remembered
       // account's TOTP code — only allow a secret just linked on this page.
-      const pending = onSetupPage
-        ? recentLinked
-        : recentLinked || detect.readRemembered(remembered, Date.now());
-      if (pending) {
-        const wasEmpty = target instanceof HTMLInputElement && !target.value;
-        revealAndFillLogin(pending, target, true, {
-          automaticCode: true,
-          respectAutosubmitOnTotp: wasEmpty && !onSetupPage,
-        });
+      if (onSetupPage && recentLinked) {
+        revealAndFillLogin(recentLinked, target, true, { automaticCode: true });
         return;
       }
+      // Focus and navigation must consult the same tab-bound login. A prior
+      // QR setup or an old page-local selection cannot override it.
+      if (!onSetupPage && detect.readRemembered(remembered, Date.now())) scheduleLoginFlowCheck();
     }
 
     if (!userAsked && suggestionDismissedKey === `${location.origin}${location.pathname}`) {
@@ -1479,14 +1478,14 @@ function isForeignFrame(rulesText = "") {
       if (list.length > 0 && !quickHost.isConnected) scheduleQuickSignInCheck(response, emailOnly);
       const loginSuggestions = loginsForField(list, emailOnly)
         .filter((item) => group !== "totp" || item.has_totp)
-        .map((item) => ({ ...item, _type: "login" }));
+        .map((item) => ({ ...item, _type: "login", codeAccount: group === "totp" && item.id === response.codeAccountId }));
 
       const finalizeLoginPopup = (combinedSuggestions, mayQuickFill = true, preserveSelection = false) => {
         if (!active()) return;
         const selected = preserveSelection && getFilteredPopupSuggestions()[activeIndex];
         suggestions = combinedSuggestions;
         const visible = getFilteredPopupSuggestions();
-        activeIndex = selected ? Math.max(0, visible.indexOf(selected)) : 0;
+        activeIndex = selected ? Math.max(0, visible.indexOf(selected)) : initialSuggestionIndex(visible);
         if (mayQuickFill && quickFillIfSingle && visible.length === 1) {
           chooseSuggestion(visible[0]);
           return;
@@ -1610,7 +1609,7 @@ function isForeignFrame(rulesText = "") {
       return;
     }
     if (popupAccountEmail !== detectDisplayedAccountEmail(currentField)) {
-      activeIndex = 0;
+      activeIndex = initialSuggestionIndex(getFilteredPopupSuggestions());
       paintPopup();
     }
   });
@@ -1874,6 +1873,10 @@ function isForeignFrame(rulesText = "") {
     });
   }
 
+  function initialSuggestionIndex(items) {
+    return currentGroup === "totp" && items.length > 1 && !items[0].codeAccount ? -1 : 0;
+  }
+
   function getFilteredPopupSuggestions() {
     if (emailPicker) {
       const term = popupSearchQuery.trim().toLowerCase();
@@ -1906,6 +1909,9 @@ function isForeignFrame(rulesText = "") {
       location.href,
       currentGroup === "login" ? (accountStep ? detectLoginPageContext()?.usernameField : currentField)?.placeholder : "",
     );
+    if (currentGroup === "totp") {
+      rankedLogins.sort((a, b) => Number(b.codeAccount) - Number(a.codeAccount));
+    }
     if (currentDetailedKind === "password") {
       const withPassword = rankedLogins.filter((item) => item.has_password !== false);
       const withoutPassword = rankedLogins.filter((item) => item.has_password === false);
@@ -2278,7 +2284,7 @@ function isForeignFrame(rulesText = "") {
       ].join(";");
       searchInput.addEventListener("input", () => {
         popupSearchQuery = searchInput.value;
-        activeIndex = 0;
+        activeIndex = initialSuggestionIndex(getFilteredPopupSuggestions());
         listBody.scrollTop = 0;
         paintPopup();
       });
@@ -2859,6 +2865,17 @@ function isForeignFrame(rulesText = "") {
     if (!options.fromFlow) closePopup();
     const requestedAt = inputRevision;
     const request = ++codeRequest;
+    // Cancel automatic continuation before waiting for a manual selection.
+    if (totpStep && !options.fromFlow && !options.automaticCode) {
+      pendingOtpConfirmation = null;
+      sendRuntimeMessage({ cmd: "clear-login-flow", completedItemId: itemId });
+    }
+    if (options.startFlow) {
+      pendingOtpConfirmation = null;
+      lastLinkedItemId = null;
+      completedFlowSteps.clear();
+      sendRuntimeMessage({ cmd: "clear-login-flow" });
+    }
     // Some forms remove their error as soon as an input event fires.
     let rejectedCode = totpStep && (options.rejectedCode || hasCodeError(field));
     const url = location.href;
@@ -2874,7 +2891,7 @@ function isForeignFrame(rulesText = "") {
     const includeLoginEmail = emailStep || loginNeedsEmail(resolveLoginContext(field).login.username?.element);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId, includeLoginEmail }, (reply) => {
       if (options.fromFlow && !totpStep) pendingPasswordFields.delete(field);
-      if (requestedAt !== inputRevision || !field?.isConnected) return;
+      if (request !== codeRequest || requestedAt !== inputRevision || !field?.isConnected) return;
       if (totpStep && !codeTargetActive(field)) return;
       const loginCtx = resolveLoginContext(field);
       const emailOnly = loginNeedsEmail(loginCtx.login.username?.element);
@@ -2998,7 +3015,7 @@ function isForeignFrame(rulesText = "") {
         }
       }
 
-      if (options.startFlow && !totpStep) {
+      if (!totpStep && (options.startFlow || options.fromFlow)) {
         const needsNextStep = !filledPassword || Boolean(item.totp && !filledTotp);
         if (needsNextStep) {
           sendRuntimeMessage({
@@ -3009,9 +3026,11 @@ function isForeignFrame(rulesText = "") {
             passwordDone: filledPassword,
             autoSubmit: Boolean(options.forceSubmit || isAutofillOnly),
           });
+        } else {
+          sendRuntimeMessage({ cmd: "clear-login-flow" });
         }
-      } else if (filledTotp || (options.fromFlow && filledPassword && !item.totp)) {
-        sendRuntimeMessage({ cmd: "clear-login-flow" });
+      } else if (filledTotp) {
+        sendRuntimeMessage({ cmd: "clear-login-flow", completedItemId: itemId });
       }
 
       filledAt = Date.now();
@@ -5416,6 +5435,7 @@ function isForeignFrame(rulesText = "") {
       pending.inFlight = true;
       scanAndPlaceIcons();
       sendRuntimeMessage({ cmd: "autofill_fill", itemId: pending.itemId }, (item) => {
+        if (pending !== pendingOtpConfirmation) return;
         const freshCode = (item && item.ok !== false && item.totp) || pending.fallbackCode || "";
         pendingOtpConfirmation = null;
         sendRuntimeMessage({ cmd: "clear-login-flow" });
@@ -5798,7 +5818,7 @@ function isForeignFrame(rulesText = "") {
       : "";
     quickPreferredUsername = preferredUsername;
     const ranked = detect.rankLoginMatchesForQuery(quickMatches, typed, preferredUsername, location.href, ctx.usernameField?.placeholder);
-    const top = ranked[0] || null;
+    const top = ctx.totpField && ranked.length > 1 ? ranked.find(item => item.codeAccount) : ranked[0];
     const alternatives = quickMatches.filter((item) => item.id !== top?.id);
     const globalSearch = !hostStatus.browser_autofill_only && ctx?.usernameField && quickAccountEmail === "";
     const siteIds = new Set(quickMatches.map(item => item.id));
@@ -5834,6 +5854,9 @@ function isForeignFrame(rulesText = "") {
     if (top) {
       title.textContent = top.title || location.hostname;
       user.textContent = top.username || "Identifiant enregistré";
+    } else if (ctx.totpField) {
+      title.textContent = quickLabel("chooseCodeAccount");
+      user.textContent = location.hostname;
     } else {
       title.textContent = `Aucun compte pour « ${typed} »`;
       user.textContent = `${quickMatches.length} identifiant${quickMatches.length > 1 ? "s" : ""} sur ce site`;
@@ -5864,7 +5887,7 @@ function isForeignFrame(rulesText = "") {
       } else {
         quickExpanded = true;
         quickSearchQuery = "";
-        quickActiveIndex = 0;
+        quickActiveIndex = ctx.totpField ? -1 : 0;
         paintQuickSignIn();
       }
     });
@@ -5927,7 +5950,7 @@ function isForeignFrame(rulesText = "") {
         event.stopPropagation();
         quickExpanded = !quickExpanded;
         quickSearchQuery = "";
-        quickActiveIndex = 0;
+        quickActiveIndex = ctx.totpField && !top ? -1 : 0;
         paintQuickSignIn();
       });
       wrap.append(moreTab);
@@ -6098,7 +6121,7 @@ function isForeignFrame(rulesText = "") {
 
     const onQuickInput = () => {
       quickSearchQuery = searchInput.value;
-      quickActiveIndex = 0;
+      quickActiveIndex = ctx.totpField && !top && getFilteredQuickMatches().length > 1 ? -1 : 0;
       listEl.scrollTop = 0;
       clearTimeout(searchTimer);
       const request = ++lookup;
@@ -6217,6 +6240,7 @@ function isForeignFrame(rulesText = "") {
         const list = Array.isArray(response?.matches)
           ? loginsForField(response.matches, loginNeedsEmail(live.usernameField))
               .filter((item) => (!live.totpField || item.has_totp) && accountMatches(fixedAccount, item.username))
+              .map(item => live.totpField ? { ...item, codeAccount: item.id === response.codeAccountId } : item)
           : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);
@@ -6238,7 +6262,8 @@ function isForeignFrame(rulesText = "") {
           quickTypedQuery === nextTyped &&
           quickPreferredUsername === nextPreferred &&
           quickMatches.length === list.length &&
-          quickMatches.every((previous, i) => previous.id === list[i].id && previous.username === list[i].username);
+          quickMatches.every((previous, i) => previous.id === list[i].id && previous.username === list[i].username &&
+            previous.codeAccount === list[i].codeAccount);
         quickMatches = list;
         quickTypedQuery = nextTyped;
         quickPreferredUsername = nextPreferred;
@@ -6292,8 +6317,9 @@ function isForeignFrame(rulesText = "") {
     flowCheckTimer = setTimeout(() => {
       flowCheckTimer = null;
       const requestedAt = inputRevision;
+      const request = codeRequest;
       sendRuntimeMessage({ cmd: "get-login-flow", url: location.href }, (res) => {
-        if (requestedAt !== inputRevision) return;
+        if (request !== codeRequest || requestedAt !== inputRevision) return;
         const flow = res && res.flow ? res.flow : null;
         if (!flow || !flow.itemId) return;
 
@@ -6326,7 +6352,7 @@ function isForeignFrame(rulesText = "") {
             stopLoginFlow(`LocalVault n'a rien rempli : cette page est pour ${shownEmail}, pas pour ${flowUser}.`);
             return;
           }
-          sendRuntimeMessage({ cmd: "login-flow-step", step: "password" });
+          sendRuntimeMessage({ cmd: "login-flow-step", itemId: flow.itemId, step: "password" });
           revealAndFillLogin(flow.itemId, pwEl, false, {
             forceSubmit: Boolean(flow.autoSubmit),
             fromFlow: true,
@@ -6336,7 +6362,12 @@ function isForeignFrame(rulesText = "") {
         }
         if (totpEl && !hasEnteredCode(structured.login)) {
           if (pendingOtpConfirmation || hasOtpSetupOnPage()) return;
-          if (hasCodeError(totpEl) || isRecoveryField(totpEl) ||
+          if (flow.origin !== location.origin) return;
+          if (hasCodeError(totpEl)) {
+            sendRuntimeMessage({ cmd: "clear-login-flow", completedItemId: flow.itemId });
+            return;
+          }
+          if (isRecoveryField(totpEl) ||
               !accountMatches(detectDisplayedAccountEmail(totpEl), flow.username)) {
             sendRuntimeMessage({ cmd: "clear-login-flow" });
             return;
@@ -6348,7 +6379,7 @@ function isForeignFrame(rulesText = "") {
               stopLoginFlow("LocalVault s'est arrêté : le site redemande le code 2FA. Saisissez-le ou choisissez-le dans la liste.");
               return;
             }
-            sendRuntimeMessage({ cmd: "login-flow-step", step: "totp" });
+            sendRuntimeMessage({ cmd: "login-flow-step", itemId: flow.itemId, step: "totp" });
             revealAndFillLogin(flow.itemId, totpEl, true, {
               forceSubmit: false,
               fromFlow: true,
@@ -6394,6 +6425,7 @@ function isForeignFrame(rulesText = "") {
         if (!password && ["username", "email"].includes(kind)) {
           remembered = null;
           lastLinkedItemId = null;
+          pendingOtpConfirmation = null;
           lastFilledLogin = null;
           sendRuntimeMessage({ cmd: "clear-login-flow" });
         }
