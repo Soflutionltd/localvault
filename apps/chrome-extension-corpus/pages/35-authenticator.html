@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<title>Vérification en deux étapes</title>
+<style>main { max-width: 380px; margin: 100px auto; font: 16px system-ui; } input { display: block; padding: 14px; }</style>
+<main>
+  <h1>Vérification en deux étapes</h1>
+  <p>Saisissez le code à 6 chiffres de votre application d’authentification.</p>
+  <p role="alert">Code invalide. Réessayez.</p>
+  <form>
+    <label for="otp">Code à 6 chiffres</label>
+    <input id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" value="111111" data-lv-group="totp" required>
+    <button>Vérifier</button>
+  </form>
+  <button>Code de secours</button>
+  <p>Le secours par e-mail n’est pas configuré sur ce site.</p>
+</main>
+</html>

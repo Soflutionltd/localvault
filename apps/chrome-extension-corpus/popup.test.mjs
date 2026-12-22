@@ -191,6 +191,10 @@ before(async () => {
         if (command.cmd === "autofill_fill") {
           if (fixture.fillDelay) await new Promise(resolve => setTimeout(resolve, fixture.fillDelay));
           const item = items.find(row => row.id === command.item_id);
+          if (fixture.expiringCode) {
+            await chrome.storage.local.set({fixture:{...fixture,expiringCode:false}});
+            return {ok:true, username:item.username, totp:'000000', totp_seconds:1};
+          }
           return {ok:true, username:item.username, login_email:command.include_login_email ? item.login_email : undefined,
             password:item.password, has_passkey:item.has_passkey, totp:'123456'};
         }
@@ -356,6 +360,9 @@ before(async () => {
       text() { return popupShadow.textContent; },
       addresses() { return [...popupShadow.querySelectorAll('span')].map(node => node.textContent).filter(text => text.endsWith('@example.org')); },
       password() { openSuggestionsForField(document.querySelector('#password'), {userAsked:true, forceOpen:true}); scheduleQuickSignInCheck(); },
+      fillCombined() { revealAndFillLogin('login', document.getElementById('password'), false); },
+      clickCode() { quickShadow.querySelector('[data-quick-wrap] button').click(); },
+      rememberLogin() { remembered = detect.remember('login', Date.now()); },
       banner() { return quickShadow.textContent; },
       hasBanner() { return quickHost.isConnected; },
       dismissMenu() { closePopup(); return quickHost.checkVisibility({visibilityProperty:true}) && !quickHost.inert; },
@@ -1524,6 +1531,123 @@ test('quick sign-in keeps the primary login in place and hides technical entries
   }
 });
 
+async function withAuthenticator(callback, expiringCode = false) {
+  const items = [
+    {id:'password', kind:'login', username:'other@example.org', has_password:true},
+    {id:'login', kind:'login', username:'member@example.org', password:'example', has_password:true, has_totp:true},
+  ];
+  const fixture = {accounts:[], vaults:[], items, expiringCode};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('35-authenticator.html?quick-fr');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`window.submissions = 0;
+      document.querySelector('form').onsubmit = event => { event.preventDefault(); window.submissions++; };`);
+    await run('return fieldMenu.badges()');
+    await callback(page,run);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+}
+
+async function waitForCodeBanner(run, visible) {
+  const shown = () => run('return !!fieldMenu.banner()');
+  for (let i=0; i<60 && (await shown()) !== visible; i++) await wait(35);
+  assert.equal(await shown(), visible);
+}
+
+test('authenticator banner returns when a masked code is rejected after verification', () => withAuthenticator(async (page,run) => {
+  await page.evaluate(`const field = document.querySelector('input');
+    field.type = 'password';
+    field.value = '';
+    document.querySelector('[role=alert]').remove();`);
+  await waitForCodeBanner(run, true);
+  await run('fieldMenu.clickCode()');
+  await wait(300);
+  await page.evaluate('document.querySelector("input").disabled = true');
+  await waitForCodeBanner(run, false);
+  await page.evaluate(`document.querySelector('input').disabled = false;
+    document.querySelector('form').insertAdjacentHTML('beforebegin','<p role="alert">Code invalide. Réessayez.</p>');`);
+  await waitForCodeBanner(run, true);
+  assert.match(await run('return fieldMenu.banner()'), /Remplir le code/);
+  assert.deepEqual(await page.evaluate('return [document.querySelector("input").value,window.submissions]'), ['123456',0]);
+}));
+
+test('authenticator banner offers only code-capable accounts and replaces a rejected code on request', () => withAuthenticator(async (page,run) => {
+  await waitForCodeBanner(run, true);
+  const banner = await run('return fieldMenu.banner()');
+  assert.match(banner, /Remplir le code/);
+  assert.match(banner, /member@example.org/);
+  assert.doesNotMatch(banner, /other@example.org/);
+  assert.equal(await page.evaluate('return document.querySelector("input").value'), '111111');
+  await run('fieldMenu.clickCode()');
+  await wait(650);
+  assert.deepEqual(await page.evaluate('return [document.querySelector("input").value,window.submissions]'), ['123456',0]);
+}));
+
+test('authenticator refusal prevents replay on focus and automatic submission', () => withAuthenticator(async (page,run) => {
+  await run('fieldMenu.rememberLogin()');
+  await page.evaluate('document.querySelector("input").value = ""; document.querySelector("input").focus()');
+  await wait(550);
+  assert.equal(await page.evaluate('return document.querySelector("input").value'), '');
+  await page.evaluate(`document.querySelector('input').addEventListener('input', () => document.querySelector('[role=alert]').remove())`);
+  await run('fieldMenu.fillCode()');
+  await wait(650);
+  assert.deepEqual(await page.evaluate('return [document.querySelector("input").value,window.submissions]'), ['123456',0]);
+}));
+
+test('authenticator expiry waits for a new code before filling', () => withAuthenticator(async (page,run) => {
+  await run('fieldMenu.fillCode()');
+  await wait(350);
+  assert.equal(await page.evaluate('return document.querySelector("input").value'), '111111');
+  await wait(1300);
+  assert.deepEqual(await page.evaluate('return [document.querySelector("input").value,window.submissions]'), ['123456',0]);
+}, true));
+
+test('authenticator expiry also waits on a combined password and code form', () => withAuthenticator(async (page,run) => {
+  await page.evaluate(`document.querySelector('input').value = '';
+    document.querySelector('form').insertAdjacentHTML('afterbegin','<input type="password" id="password">')`);
+  await run('fieldMenu.fillCombined()');
+  await wait(350);
+  assert.equal(await page.evaluate('return document.getElementById("otp").value'), '');
+  await wait(1300);
+  assert.equal(await page.evaluate('return document.getElementById("otp").value'), '123456');
+}, true));
+
+test('authenticator expiry respects manual edits while waiting', () => withAuthenticator(async (page,run) => {
+  await run('fieldMenu.fillCode()');
+  await wait(300);
+  await page.evaluate(`const field = document.querySelector('input');
+    field.value = '765432';
+    field.dispatchEvent(new InputEvent('input',{bubbles:true}));`);
+  await wait(1250);
+  assert.deepEqual(await page.evaluate('return [document.querySelector("input").value,window.submissions]'), ['765432',0]);
+}, true));
+
+test('authenticator banner tracks account changes and excludes recovery mode on the same form', () => withAuthenticator(async (page,run) => {
+  await waitForCodeBanner(run, true);
+  await page.evaluate(`document.querySelector('form').insertAdjacentHTML('beforebegin','<p data-email="other@example.org">other@example.org</p>')`);
+  await waitForCodeBanner(run, false);
+  await page.evaluate('document.querySelector("[data-email]").remove()');
+  await waitForCodeBanner(run, true);
+  await page.evaluate(`document.querySelector('label').textContent = 'Code de secours';
+    document.querySelector('input').placeholder = 'xxxx-xxxx';
+    document.querySelector('input').value = '';`);
+  await waitForCodeBanner(run, false);
+  await page.focus('#otp');
+  const toolbar = await control.evaluate(`const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
+    return chrome.tabs.sendMessage(tab.id, {cmd:'fill-totp-code', code:'123456'})`);
+  assert.equal(toolbar.filled, false);
+  assert.equal(await run('return fieldMenu.badges()'), 0);
+  await run('fieldMenu.fillCode()');
+  await wait(300);
+  assert.equal(await page.evaluate('return document.querySelector("input").value'), '');
+  await page.evaluate(`document.querySelector('label').outerHTML = '<a href="#backup">Use a recovery code</a>';
+    document.querySelector('input').placeholder = '000000';`);
+  await waitForCodeBanner(run, true);
+}));
+
 async function withCodeChallenge(callback, delay = 0) {
   const item = {id:'login', name:'Demo', kind:'login', username:'member@example.org', has_totp:true};
   const fixture = {accounts:[], vaults:[], items:[item], fillDelay:delay};
@@ -1545,6 +1669,7 @@ test('e-mail recovery never offers an authenticator code', () => withCodeChallen
   await run('fieldMenu.open()');
   await wait(450);
   assert.equal(await run('return fieldMenu.badges()'), 0);
+  assert.equal(await run('return fieldMenu.banner()'), '');
   assert.equal(await run('return fieldMenu.text()'), '');
 }));
 

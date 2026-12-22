@@ -212,6 +212,7 @@ function isForeignFrame(rulesText = "") {
   const autofilledLoginFields = new WeakSet();
   let fieldEdited = false;
   let inputRevision = 0;
+  let codeRequest = 0;
   let currentGroup = "login";
   let currentDetailedKind = "ignore";
   let activeIndex = 0;
@@ -493,11 +494,26 @@ function isForeignFrame(rulesText = "") {
     return { container, submitRoot, controls, login };
   }
 
+  // Some sites keep autocomplete="one-time-code" when switching to a
+  // printed recovery code. A link offering recovery is not the field label.
+  function isRecoveryField(element) {
+    const label = [element.labels?.[0]?.textContent, element.getAttribute("aria-label"), element.name, element.id]
+      .join(" ").replace(/[_-]/g, " ");
+    return /(?:backup|recovery) *code|code de (?:secours|récupération)|código de (?:respaldo|recuperación|recuperação)|codice di (?:backup|recupero)|wiederherstellungscode/i.test(label);
+  }
+
+  function fieldKindForSuggestions(field) {
+    const kind = detect.classifyDetailedField(field);
+    return (kind === "totp" || kind === "totp-digit") && isRecoveryField(field.element) ? "ignore" : kind;
+  }
+
   function getFieldContext(target) {
     const scope = credentialForm(target) || document;
     const controls = collectFormControls(scope);
-    const detailedKinds = controls.map((c) => detect.classifyDetailedField(c));
-    const detailedKind = detect.classifyDetailedField(describeElement(target));
+    const detailedKinds = controls.map(fieldKindForSuggestions);
+    const index = controls.findIndex(control => control.element === target);
+    const detailedKind = index >= 0 ? detailedKinds[index] :
+      fieldKindForSuggestions({ ...describeElement(target), element: target });
     const group = detect.detectFieldGroup(detailedKind, detailedKinds);
     return { detailedKind, group, controls };
   }
@@ -609,7 +625,7 @@ function isForeignFrame(rulesText = "") {
   /** What LocalVault makes of every visible field of the page: its kind and the menu it opens. */
   function analyzePageFields() {
     const controls = collectFormControls(document, domObserver);
-    const allKinds = controls.map((c) => detect.classifyDetailedField(c));
+    const allKinds = controls.map(fieldKindForSuggestions);
     return controls.map((desc, i) => ({
       element: desc.element,
       kind: allKinds[i],
@@ -1005,6 +1021,7 @@ function isForeignFrame(rulesText = "") {
   };
   const emailLabel = key => emailText[key][Math.max(0, cardLocale)];
   const quickText = {
+    fillCode: ["Fill code", "Remplir le code", "Rellenar código", "Inserisci codice", "Code einfügen", "Preencher código"],
     signIn: ["Sign in", "Connexion", "Iniciar sesión", "Accedi", "Anmelden", "Iniciar sessão"],
     showAll: ["Show all", "Voir tout", "Ver todo", "Mostra tutto", "Alle anzeigen", "Ver tudo"],
     alternative: ["Other login", "Autre identifiant", "Otro inicio de sesión", "Altro accesso",
@@ -1187,7 +1204,7 @@ function isForeignFrame(rulesText = "") {
     popupPreferIdentitiesFirst = false;
     newPasswordMenu = !foreign && isNewPasswordContext(target, detailedKind, controls);
 
-    if (!foreign && group === "totp" && !forceOpen) {
+    if (!foreign && group === "totp" && !forceOpen && !hasCodeError(target)) {
       const hasPendingConfirm = Boolean(
         pendingOtpConfirmation &&
           !pendingOtpConfirmation.inFlight &&
@@ -1213,6 +1230,7 @@ function isForeignFrame(rulesText = "") {
       if (pending) {
         const wasEmpty = target instanceof HTMLInputElement && !target.value;
         revealAndFillLogin(pending, target, true, {
+          automaticCode: true,
           respectAutosubmitOnTotp: wasEmpty && !onSetupPage,
         });
         return;
@@ -2840,13 +2858,24 @@ function isForeignFrame(rulesText = "") {
     if (foreign || isApiInput(field)) return;
     if (!options.fromFlow) closePopup();
     const requestedAt = inputRevision;
+    const request = ++codeRequest;
+    // Some forms remove their error as soon as an input event fires.
+    let rejectedCode = totpStep && (options.rejectedCode || hasCodeError(field));
+    const url = location.href;
+    const started = Date.now();
+    const codeTargetActive = (target) => {
+      if (request !== codeRequest || requestedAt !== inputRevision || location.href !== url ||
+          pageExcluded || !prefs.desktopIntegration || !field.isConnected || !target.isConnected ||
+          !isFieldVisible(target)) return false;
+      return ["totp", "totp-digit"].includes(detect.classifyDetailedField(describeElement(target))) && !isRecoveryField(target);
+    };
     if (options.fromFlow && !totpStep) pendingPasswordFields.add(field);
     const emailStep = options.fromFlow && options.flowUsername?.includes("@");
     const includeLoginEmail = emailStep || loginNeedsEmail(resolveLoginContext(field).login.username?.element);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId, includeLoginEmail }, (reply) => {
       if (options.fromFlow && !totpStep) pendingPasswordFields.delete(field);
       if (requestedAt !== inputRevision || !field?.isConnected) return;
-      if (totpStep && !["totp", "totp-digit"].includes(detect.classifyDetailedField(describeElement(field)))) return;
+      if (totpStep && !codeTargetActive(field)) return;
       const loginCtx = resolveLoginContext(field);
       const emailOnly = loginNeedsEmail(loginCtx.login.username?.element);
       const item = reply?.ok === false || !reply ? reply : loginForField(reply, emailOnly || emailStep);
@@ -2888,8 +2917,31 @@ function isForeignFrame(rulesText = "") {
       let filledPassword = false;
       let filledTotp = false;
 
+      const codeField = totpStep ? field : structured.login.totp?.element || structured.login.totpDigits[0]?.element;
+      if (codeField && (totpStep || item.totp)) {
+        rejectedCode ||= hasCodeError(codeField);
+        if (totpStep && (options.fromFlow || options.automaticCode) &&
+            (hasEnteredCode(structured.login) || rejectedCode)) return;
+        // A native lookup can outlast the remaining validity window. Fetch once
+        // after rollover, rechecking the target and account before writing.
+        const ttl = item.totp_seconds;
+        if (!item.totp || (Number.isFinite(ttl) && ttl * 1000 <= Date.now() - started + 3000)) {
+          if (item.totp && !options.refreshedCode) {
+            setTimeout(() => {
+              if (codeTargetActive(codeField)) {
+                revealAndFillLogin(itemId, field, totpStep, { ...options, rejectedCode, refreshedCode: true });
+              }
+            }, Math.max(0, ttl * 1000) + 100);
+          } else {
+            sendRuntimeMessage({ cmd: "clear-login-flow" });
+            openSuggestionsForField(field, { forceOpen: true, userAsked: true });
+          }
+          return;
+        }
+      }
+
       if (totpStep) {
-        filledTotp = fillTotpIntoStructured(structured, item.totp || "");
+        filledTotp = fillTotpIntoStructured(structured, item.totp);
       } else {
         const directPasswordField =
           field instanceof HTMLInputElement &&
@@ -2958,13 +3010,13 @@ function isForeignFrame(rulesText = "") {
             autoSubmit: Boolean(options.forceSubmit || isAutofillOnly),
           });
         }
-      } else if (options.fromFlow && (filledTotp || (filledPassword && !item.totp))) {
+      } else if (filledTotp || (options.fromFlow && filledPassword && !item.totp)) {
         sendRuntimeMessage({ cmd: "clear-login-flow" });
       }
 
       filledAt = Date.now();
       loginAutofilledAt = filledAt;
-      remembered = detect.remember(itemId, Date.now());
+      remembered = filledTotp ? null : detect.remember(itemId, Date.now());
       closePopup();
       closeQuickSignIn(false);
       if (!totpStep) {
@@ -2973,14 +3025,14 @@ function isForeignFrame(rulesText = "") {
           field ||
           structured.login.username?.element ||
           null;
-        if (submitTarget) {
+        if (submitTarget && !rejectedCode) {
           maybeSubmit(
             submitTarget,
             Boolean(options.forceSubmit || isAutofillOnly),
             loginCtx.submitRoot,
           );
         }
-      } else if (filledTotp && (options.autoAdvanceTotp || options.respectAutosubmitOnTotp)) {
+      } else if (filledTotp && !rejectedCode && !hasCodeError(field) && (options.autoAdvanceTotp || options.respectAutosubmitOnTotp)) {
         const totpTarget =
           structured.login.totp?.element ||
           structured.login.totpDigits[0]?.element ||
@@ -3005,11 +3057,13 @@ function isForeignFrame(rulesText = "") {
     const digits = String(code || "").replace(/\D/g, "");
     if (!digits) return false;
     if (structured.login.totp) {
+      if (isRecoveryField(structured.login.totp.element)) return false;
       setControlValue(structured.login.totp.element, digits);
       highlightFilledControl(structured.login.totp.element);
       return true;
     }
-    if (structured.login.totpDigits.length >= digits.length) {
+    if (structured.login.totpDigits.length >= digits.length &&
+        !structured.login.totpDigits.some(control => isRecoveryField(control.element))) {
       for (let i = 0; i < digits.length; i += 1) {
         setControlValue(structured.login.totpDigits[i].element, digits[i]);
         highlightFilledControl(structured.login.totpDigits[i].element);
@@ -3506,6 +3560,15 @@ function isForeignFrame(rulesText = "") {
   }
 
   const loginErrorSelector = '[role="alert"], [aria-live="assertive"], [aria-invalid="true"], [data-testid*="error" i], .error, [class*="error" i]';
+
+  function hasCodeError(field) {
+    if (field.getAttribute("aria-invalid") === "true") return true;
+    // The rejection may be a sibling of the form. Keep it separate from
+    // password failures so we don't discard a successful first step.
+    const rejected = /(?:code|otp|código|codice|pin).{0,40}(?:invalide?|incorrect|erron|expir|wrong|ungültig|abgelaufen|falsch|inválido|incorrecto|incorreto|scaduto|non valido)|(?:invalid|incorrect|wrong|expired|ungültiger|falscher).{0,30}(?:code|otp|pin)/i;
+    return [...document.querySelectorAll(loginErrorSelector)].some(el =>
+      isElementVisible(el) && rejected.test((el.textContent || "").slice(0, 320)));
+  }
 
   function hasVisibleLoginError(submittedUrl = "") {
     const errorPattern =
@@ -5313,7 +5376,7 @@ function isForeignFrame(rulesText = "") {
     const tryClick = () => {
       attempts += 1;
       if (root instanceof Element && !root.isConnected) return;
-      if (!totpEl.isConnected || requestedAt !== inputRevision) return;
+      if (!totpEl.isConnected || requestedAt !== inputRevision || hasCodeError(totpEl)) return;
       const btn = findTotpConfirmButton(root, { allowDisabled: false });
       if (btn instanceof HTMLElement && btn.isConnected) {
         btn.click();
@@ -5512,17 +5575,24 @@ function isForeignFrame(rulesText = "") {
     // A login may start below the fold. Observe it without fetching accounts.
     if (!quickTarget && controls.length !== inputs.length) {
       const { login } = detect.pickStructuredFields(inputs);
-      const candidate = login.password || login.username;
+      const candidate = login.password || login.username || login.totp || login.totpDigits[0];
       if (candidate && !inQuickViewport(candidate.rect)) watchQuickTarget(candidate.element, false);
     }
     if (!controls.length) return null;
     const structured = detect.pickStructuredFields(controls);
     const pw = structured.login.password?.element || null;
     const user = structured.login.username?.element || null;
-    if (!pw && !user) return null;
+    const code = pw || user ? null : structured.login.totp || structured.login.totpDigits[0];
+    const totpField = code?.element || null;
+    const primaryField = pw || user || totpField;
+    if (!primaryField) return null;
+    if (code && (pendingOtpConfirmation || isRecoveryField(totpField) || hasOtpSetupOnPage())) return null;
+    // A generic "Code" input alone is not enough for a page-wide suggestion.
+    if (code && !code.totpModalContext && !code.autocomplete.includes("one-time-code") &&
+        !/(?:^|[^a-z])(?:totp|otp|2fa|mfa)/i.test(code.name + " " + code.id) &&
+        !detect.hasTotpModalContext(credentialForm(primaryField)?.innerText)) return null;
 
     // Avoid triggering on signup / registration / reset password pages
-    const primaryField = pw || user;
     const form = credentialForm(primaryField);
     const root = activeModal || form || document.body;
     // Keep an explicit sign-in challenge available inside an account area.
@@ -5532,11 +5602,11 @@ function isForeignFrame(rulesText = "") {
     if (!pw && detect.isSignup(rootText)) return null;
 
     // If only username/email is visible (multi-step login), require a login/next submit control
-    if (!pw) {
+    if (!pw && !totpField) {
       const hasAdvance = Boolean(findLoginAdvanceButton(primaryField.form || document, true));
       if (!hasAdvance) return null;
     }
-    return { primaryField, usernameField: user, passwordField: pw };
+    return { primaryField, usernameField: user, passwordField: pw, totpField };
   }
 
   // A provider can switch accounts without navigating, even while the
@@ -5646,8 +5716,13 @@ function isForeignFrame(rulesText = "") {
     const ctx = detectLoginPageContext();
     const target = ctx?.primaryField;
     const switchField = ctx && item.username?.trim() ? quickSwitchField(ctx) : null;
-    if (!target || (ctx.passwordField && !accountMatches(detectDisplayedAccountEmail(ctx.passwordField, switchField), item.username))) {
+    if (!target || target !== quickTarget || (ctx.totpField && !item.has_totp) ||
+        ((ctx.passwordField || ctx.totpField) && !accountMatches(detectDisplayedAccountEmail(target, switchField), item.username))) {
       closeQuickSignIn(false);
+      return;
+    }
+    if (ctx.totpField) {
+      revealAndFillLogin(item.id, target, true);
       return;
     }
     revealAndFillLogin(item.id, target, false, {
@@ -5717,7 +5792,7 @@ function isForeignFrame(rulesText = "") {
     ].join(";");
 
     const typed = quickTypedQuery.trim();
-    const refField = currentField || ctx.passwordField || ctx.primaryField;
+    const refField = ctx.totpField || currentField || ctx.primaryField;
     const preferredUsername = !typed
       ? detectDisplayedPreferredUsername(refField, quickMatches)
       : "";
@@ -5770,7 +5845,7 @@ function isForeignFrame(rulesText = "") {
 
     const actionBtn = document.createElement("button");
     actionBtn.type = "button";
-    actionBtn.textContent = quickLabel(top ? "signIn" : "showAll");
+    actionBtn.textContent = quickLabel(top ? (ctx.totpField ? "fillCode" : "signIn") : "showAll");
     actionBtn.style.cssText = [
       "border:0",
       "border-radius:999px",
@@ -6111,6 +6186,7 @@ function isForeignFrame(rulesText = "") {
         return;
       }
       if (quickExpanded && quickHost.isConnected) return;
+      if (quickTarget !== ctx.primaryField) quickMatches = [];
       watchQuickTarget(ctx.primaryField);
       const lookupUrl = location.href;
       const emailOnly = loginNeedsEmail(ctx.usernameField);
@@ -6129,9 +6205,9 @@ function isForeignFrame(rulesText = "") {
         }
         if (isApiInput(live.primaryField)) return closeQuickSignIn(false);
         const nextTyped = live.usernameField?.value.trim() || "";
-        const email = live.passwordField ? detectDisplayedAccountEmail(live.passwordField) : "";
         quickAccountObserver.disconnect();
-        quickAccountField = live.passwordField;
+        quickAccountField = live.passwordField || live.totpField;
+        const email = quickAccountField ? detectDisplayedAccountEmail(quickAccountField) : "";
         quickAccountEmail = email;
         if (quickAccountField) quickAccountObserver.observe(accountPanel(quickAccountField), {
           ...accountChanges, attributeFilter: [...accountChanges.attributeFilter, "readonly", "disabled"],
@@ -6140,7 +6216,7 @@ function isForeignFrame(rulesText = "") {
         const fixedAccount = switchField ? detectDisplayedAccountEmail(live.passwordField, switchField) : email;
         const list = Array.isArray(response?.matches)
           ? loginsForField(response.matches, loginNeedsEmail(live.usernameField))
-              .filter((item) => accountMatches(fixedAccount, item.username))
+              .filter((item) => (!live.totpField || item.has_totp) && accountMatches(fixedAccount, item.username))
           : [];
         if (!list.length) {
           if (quickHost.isConnected) closeQuickSignIn(false);
@@ -6153,7 +6229,7 @@ function isForeignFrame(rulesText = "") {
           return;
         }
         quickOpeningRetries = 0;
-        const refField = currentField || live.passwordField || live.primaryField;
+        const refField = live.totpField || currentField || live.primaryField;
         const nextPreferred = !nextTyped
           ? detectDisplayedPreferredUsername(refField, list)
           : "";
@@ -6260,7 +6336,8 @@ function isForeignFrame(rulesText = "") {
         }
         if (totpEl && !hasEnteredCode(structured.login)) {
           if (pendingOtpConfirmation || hasOtpSetupOnPage()) return;
-          if (!accountMatches(detectDisplayedAccountEmail(totpEl), flow.username)) {
+          if (hasCodeError(totpEl) || isRecoveryField(totpEl) ||
+              !accountMatches(detectDisplayedAccountEmail(totpEl), flow.username)) {
             sendRuntimeMessage({ cmd: "clear-login-flow" });
             return;
           }
@@ -6812,9 +6889,10 @@ function isForeignFrame(rulesText = "") {
       const digits = String(message.code || "").replace(/\D/g, "");
       let targetEl = digits ? fillTotpOnPageAndGetTarget(digits) : null;
 
-      // With a CAPTCHA present, only an identified OTP field is a safe target.
-      // Dropping the CAPTCHA from the fallback list could leave a lone username.
-      if (!targetEl && digits && !collectFormControls(document).some(field => detect.isCaptchaField(field))) {
+      // With a CAPTCHA or recovery field present, only an identified OTP
+      // field is safe. Filtering these out could leave a lone username.
+      if (!targetEl && digits && !collectFormControls(document).some(field =>
+        detect.isCaptchaField(field) || isRecoveryField(field.element))) {
         const isPlainCodeInput = (el) => {
           if (!(el instanceof HTMLInputElement) || !isFieldVisible(el)) return false;
           const field = describeElement(el);
