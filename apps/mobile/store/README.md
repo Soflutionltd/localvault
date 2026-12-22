@@ -16,7 +16,7 @@ Privacy policy: https://github.com/Soflutionltd/localvault/blob/main/PRIVACY.md 
 
 ## Google Play listing
 
-The app interface is in French, so the default language is French (fr-FR), with an English (en-US) translation of the listing.
+The default listing is French (fr-FR), with an English (en-US) translation. The welcome screen and demo support both languages.
 
 ### fr-FR
 
@@ -62,7 +62,7 @@ LocalVault keeps your passwords on your devices, not in someone else's cloud.
 
 No online account or subscription required. Your vault is encrypted on your phone with your master password, and only you can open it.
 
-The app interface is currently in French.
+The welcome screen and demo are available in English and French. Some other screens are in French.
 
 EVERYTHING IN ONE PLACE
 • Logins, cards, identities, secure notes, Wi-Fi networks, API keys and more, in 11 categories
@@ -93,9 +93,23 @@ Free, with no ads and no data collection.
 
 These are legal statements: the account owner confirms them.
 
-- **Data collected / shared:** none. No account, no analytics, no ads, no crash reporting. All vault data stays on the device, encrypted. Optional sync is device to device, end-to-end encrypted.
+- **Data collected / shared:** none. No hosted account, no analytics, no ads, no crash reporting. All vault data stays on the device, encrypted. Optional sync is device to device, end-to-end encrypted.
 - **Data encrypted in transit:** yes. **Users can delete their data:** yes (delete the vault in the app or uninstall).
 - **Ads:** no. **In-app purchases:** no. **Target audience:** 18 and over (general utility, not for children).
 - **Content rating (IARC):** utility, no violence, no user-generated content shared between users, no location sharing, no purchases. Expected rating: Everyone / PEGI 3.
-- **Government app / news app / health app / financial features:** no. **Sign-in required:** no, so no review account.
+- **Government app / news app / health app / financial features:** no. **App access:** personal vaults require local authentication. Provide the review instructions below for builds that include the demo.
 - **Encryption:** standard, published algorithms (Argon2id, XChaCha20-Poly1305, HKDF-SHA-256, TLS 1.3 over QUIC) from open-source libraries, no proprietary cryptography. Exempt as a mass-market product under U.S. EAR Category 5 Part 2. Distribution in France on the App Store needs a French (ANSSI) encryption declaration uploaded in App Store Connect.
+
+## Google Play app access
+
+Use only with a package verified to include the demo. Version code 33 does not have this option.
+
+**Instruction name**: Explore a sample vault offline
+
+**Review instructions**
+
+1. Open LocalVault and tap **Try LocalVault** on the welcome or lock screen. No account, password, QR code, or verification code is needed for the demo.
+2. Search for Nova Mail, open it and use the eye icon. Edit the sample and tap **Save in demo**. From the list, tap + to add a fictional login. You can also view a sample card and identity.
+3. Close the demo with X. Reopen it to reset the examples.
+
+The demo is temporary. Real vaults, device linking, backups and system autofill require personal setup and are isolated from the demo.

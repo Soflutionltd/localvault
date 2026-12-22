@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mobile/screens/add_account_sheet.dart';
+import 'package:mobile/screens/demo_vault_screen.dart';
 import 'package:mobile/screens/onboarding_steps.dart';
 import 'package:mobile/screens/qr_scanner_screen.dart';
 import 'package:mobile/services/biometric_store.dart';
@@ -58,6 +59,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   bool _autoPromptedBio = false;
   bool _autoPromptScheduled = false;
   bool _authInFlight = false;
+  bool _demoOpen = false;
   int _autoPromptRetries = 0;
   AppLifecycleState _appLifecycleState = AppLifecycleState.resumed;
 
@@ -94,7 +96,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
   }
 
   void _maybeAutoPromptBiometric() {
-    if (_loading || _busy || _authInFlight || _flow != _GateFlow.unlock) return;
+    if (_loading || _demoOpen || _busy || _authInFlight || _flow != _GateFlow.unlock) return;
     if (!_biometricSaved || _autoPromptedBio || _autoPromptScheduled) return;
     if (_appLifecycleState != AppLifecycleState.resumed) return;
     _autoPromptScheduled = true;
@@ -104,6 +106,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
         if (!mounted ||
             _busy ||
             _authInFlight ||
+            _demoOpen ||
             _autoPromptedBio ||
             _flow != _GateFlow.unlock ||
             _appLifecycleState != AppLifecycleState.resumed) {
@@ -114,6 +117,25 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
       });
     });
   }
+
+  Future<void> _openDemo() async {
+    if (_busy || _authInFlight || _demoOpen) return;
+    _demoOpen = true;
+    _passwordCtrl.clear();
+    FocusScope.of(context).unfocus();
+    try {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(builder: (_) => const DemoVaultScreen()),
+      );
+    } finally {
+      _demoOpen = false;
+    }
+  }
+
+  Widget _demoButton() => TextButton(
+    onPressed: _busy ? null : _openDemo,
+    child: Text(_text('Try LocalVault', 'Essayer LocalVault')),
+  );
 
   Future<void> _bootstrap() async {
     final exists = await vaultExists(path: widget.vaultPath);
@@ -851,60 +873,62 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                           onPageChanged: (i) => setState(() => _slideIndex = i),
                           itemBuilder: (_, idx) {
                             final s = slides[idx];
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 32),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Container(
-                                    width: 92,
-                                    height: 92,
-                                    decoration: BoxDecoration(
-                                      color: s.badgeColor,
-                                      borderRadius: BorderRadius.circular(26),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(alpha: 0.25),
-                                          blurRadius: 24,
-                                          offset: const Offset(0, 10),
-                                        ),
-                                      ],
+                            return Center(
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 8),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Container(
+                                      width: 92,
+                                      height: 92,
+                                      decoration: BoxDecoration(
+                                        color: s.badgeColor,
+                                        borderRadius: BorderRadius.circular(26),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(alpha: 0.25),
+                                            blurRadius: 24,
+                                            offset: const Offset(0, 10),
+                                          ),
+                                        ],
+                                      ),
+                                      child: Icon(s.icon, size: 48, color: s.iconColor),
                                     ),
-                                    child: Icon(s.icon, size: 48, color: s.iconColor),
-                                  ),
-                                  const SizedBox(height: 28),
-                                  if (s.overline.isNotEmpty) ...[
+                                    const SizedBox(height: 28),
+                                    if (s.overline.isNotEmpty) ...[
+                                      Text(
+                                        s.overline,
+                                        style: const TextStyle(
+                                          color: Colors.white70,
+                                          fontSize: 17,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 6),
+                                    ],
                                     Text(
-                                      s.overline,
+                                      s.title,
+                                      textAlign: TextAlign.center,
                                       style: const TextStyle(
-                                        color: Colors.white70,
-                                        fontSize: 17,
-                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                        fontSize: 30,
+                                        fontWeight: FontWeight.w800,
+                                        height: 1.15,
                                       ),
                                     ),
-                                    const SizedBox(height: 6),
+                                    const SizedBox(height: 14),
+                                    Text(
+                                      s.subtitle,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 15.5,
+                                        height: 1.4,
+                                      ),
+                                    ),
                                   ],
-                                  Text(
-                                    s.title,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 30,
-                                      fontWeight: FontWeight.w800,
-                                      height: 1.15,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  Text(
-                                    s.subtitle,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(
-                                      color: Colors.white70,
-                                      fontSize: 15.5,
-                                      height: 1.4,
-                                    ),
-                                  ),
-                                ],
+                                ),
                               ),
                             );
                           },
@@ -975,12 +999,15 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  TextButton(
-                    onPressed: _busy ? null : _openRestoreSheet,
-                    child: Text(
-                      _text('Restore my vaults', 'Récupérer mes coffres'),
-                      textAlign: TextAlign.center,
-                    ),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    children: [
+                      _demoButton(),
+                      TextButton(
+                        onPressed: _busy ? null : _openRestoreSheet,
+                        child: Text(_text('Restore my vaults', 'Récupérer mes coffres')),
+                      ),
+                    ],
                   ),
                 ],
               ),
@@ -1188,6 +1215,7 @@ class _GateScreenState extends State<GateScreen> with WidgetsBindingObserver {
                     onPressed: _busy ? null : _openRestoreSheet,
                     child: const Text('Restaurer une sauvegarde (.lvbk ou proche gardien)'),
                   ),
+                  _demoButton(),
                 ],
               ),
             ),
