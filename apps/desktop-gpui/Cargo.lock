@@ -5857,7 +5857,7 @@ checksum = "23ab4b951e96ffb2da6e25cec3d038d0e2930f4c406d1ec194b5120ae41ec6d3"
 
 [[package]]
 name = "localvault-gpui"
-version = "0.1.26"
+version = "0.1.27"
 dependencies = [
  "async-channel",
  "auto-launch",
