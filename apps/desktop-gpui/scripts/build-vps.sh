@@ -27,7 +27,8 @@ windows)
         unzip -jo "$pkg.zip" 'c/bin/10.0.28000.0/x64/fxc.exe' 'c/bin/10.0.28000.0/x64/d3dcompiler_47.dll'
         xvfb-run -a bash -se <<'COMPILE'
 cd "$GPUI_SHADERS_DIR"
-cp "$CARGO_HOME"/registry/src/*/gpui_renderer_d3d11-0.3.0/src/shaders.hlsl .
+# Out-of-gamut channels can be negative. Clamp before the fractional gamma powers.
+sed 's/return pow(color, float3(/return pow(max(color, 0.0), float3(/' "$CARGO_HOME"/registry/src/*/gpui_renderer_d3d11-0.3.0/src/shaders.hlsl > shaders.hlsl
 export WINEPREFIX="$CARGO_TARGET_DIR/fxc-wine" WINEDEBUG=-all WINEDLLOVERRIDES='d3dcompiler_47=n;mscoree,mshtml='
 mkdir -p "$WINEPREFIX"
 /usr/lib/wine/wineserver -p90
@@ -36,7 +37,7 @@ for module in quad opaque_quad shadow path_tile underline monochrome_sprite subp
         entry=vertex
         if [[ "$stage" = ps ]]; then entry=fragment; fi
         out="${module}_$stage.cso"
-        /usr/lib/wine/wine64 fxc.exe /nologo /T "${stage}_4_1" /E "${module}_$entry" /Fo "$out" /O3 shaders.hlsl
+        /usr/lib/wine/wine64 fxc.exe /nologo /WX /T "${stage}_4_1" /E "${module}_$entry" /Fo "$out" /O3 shaders.hlsl
         test "$(head -c4 "$out")" = DXBC
     done
 done
