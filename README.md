@@ -4,15 +4,15 @@
 
 ### Download LocalVault
 
-Windows and Linux 0.1.27 · [macOS 0.1.26](https://github.com/Soflutionltd/localvault/releases/tag/v0.1.26)
+macOS, Windows and Linux 0.1.27
 
 Upgrading from the earlier Tauri desktop app? Back up your vault first and install the new desktop app manually. The update feed below is for the GPUI desktop app.
 
-<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.26/LocalVault-GPUI-0.1.26-darwin-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/LocalVault-GPUI-0.1.27-darwin-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
 <a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/LocalVault-GPUI-0.1.27-windows-x86_64.exe"><img src="docs/assets/download-windows.svg" width="212" alt="Download for Windows, 64-bit x64, EXE installer"></a>
 <a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/LocalVault-GPUI-0.1.27-linux-x86_64.AppImage"><img src="docs/assets/download-linux.svg" width="212" alt="Download for Linux, 64-bit x64, AppImage"></a>
 
-[Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/LocalVault-GPUI-0.1.27-windows-x86_64.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/LocalVault-GPUI-0.1.27-linux-x86_64.deb) &nbsp; · &nbsp; [Windows, Linux and browser checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
+[Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/LocalVault-GPUI-0.1.27-windows-x86_64.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/LocalVault-GPUI-0.1.27-linux-x86_64.deb) &nbsp; · &nbsp; [SHA-256 checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.27/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
 
 **A free, local-first password manager. No cloud account. No subscription.**
 
