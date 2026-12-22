@@ -14,6 +14,7 @@ struct AutofillEntry: Identifiable, Codable {
     var favorite: Bool?
     var updatedMs: Int64?
 
+    var canFillPassword: Bool { !password.isEmpty }
     var isFavorite: Bool { favorite ?? false }
     var updatedAtMs: Int64 { updatedMs ?? 0 }
 
@@ -21,6 +22,73 @@ struct AutofillEntry: Identifiable, Codable {
         case id, title, domain, username, password, favorite
         case totpSecret = "totp_secret"
         case updatedMs = "updated_ms"
+    }
+}
+
+// Keep the credential type attached to the displayed row, even during search.
+enum AutofillPickerSection {
+    case suggested([AutofillEntry])
+    case passkeys([AutofillPasskey])
+    case entries([AutofillEntry])
+
+    static func sections(suggestions: [AutofillEntry], entries: [AutofillEntry],
+                         passkeys: [AutofillPasskey]) -> [Self] {
+        var seen = Set<String>()
+        let suggested = suggestions.filter { seen.insert($0.id).inserted }
+        let remaining = entries.filter { seen.insert($0.id).inserted }
+        var sections: [Self] = []
+        if !suggested.isEmpty { sections.append(.suggested(suggested)) }
+        if !passkeys.isEmpty { sections.append(.passkeys(passkeys)) }
+        if !remaining.isEmpty { sections.append(.entries(remaining)) }
+        return sections
+    }
+
+    var count: Int {
+        switch self {
+        case .suggested(let entries), .entries(let entries): return entries.count
+        case .passkeys(let keys): return keys.count
+        }
+    }
+
+    enum Row {
+        case entry(AutofillEntry, suggested: Bool)
+        case passkey(AutofillPasskey)
+    }
+
+    func row(at index: Int) -> Row? {
+        guard (0..<count).contains(index) else { return nil }
+        switch self {
+        case .suggested(let entries): return .entry(entries[index], suggested: true)
+        case .entries(let entries): return .entry(entries[index], suggested: false)
+        case .passkeys(let keys): return .passkey(keys[index])
+        }
+    }
+}
+
+enum AutofillTextField: CaseIterable {
+    case username, password, code
+
+    func value(in entry: AutofillEntry) -> String? {
+        switch self {
+        case .username: return entry.username.isEmpty ? nil : entry.username
+        case .password: return entry.password.isEmpty ? nil : entry.password
+        case .code: return entry.totpSecret.flatMap { TotpCode.current(uri: $0) }
+        }
+    }
+}
+
+extension AutofillEntry {
+    // A stale QuickType selection must never resolve to a different account.
+    static func resolve(_ entries: [Self], record: String?, user: String, host: String) -> Self? {
+        guard record != nil || !user.isEmpty else { return nil }
+        let candidates = entries.filter { entry in
+            if let record, record != entry.id { return false }
+            let label = entry.username.isEmpty ? entry.title : entry.username
+            return (user.isEmpty || label == user)
+                && AutofillDomainMatcher.domainsMatch(host, entry.domain)
+        }
+        guard let match = candidates.first, candidates.allSatisfy({ $0.id == match.id }) else { return nil }
+        return match
     }
 }
 
@@ -397,7 +465,7 @@ enum AutofillSharedStore {
         let usage = loadUsage()
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
 
-        let passwordEntries = entries.filter { !$0.password.isEmpty }
+        let passwordEntries = entries.filter(\.canFillPassword)
         let otpEntries = entries.filter {
             guard let s = $0.totpSecret else { return false }
             return !s.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
