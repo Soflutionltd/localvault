@@ -2419,6 +2419,49 @@ test('a handle alone cannot fill an email field and an email login can continue 
   });
 });
 
+test('login autofill avoids premature password validation while the site updates its model', async () => {
+  const item = {id:'login',kind:'login',username:'demo@example.org',password:'ExampleOnly!123',has_password:true};
+  const fixture = {accounts:[], vaults:[], items:[item]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('22-admin-icon.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`const password = document.querySelector('[name=password]');
+      const form = password.form;
+      form.onsubmit = event => event.preventDefault();
+      window.passwordEvents = [];
+      let model = '';
+      for (const type of ['focus','focusin','input','change','blur','focusout']) {
+        password.addEventListener(type, () => window.passwordEvents.push(type));
+      }
+      password.addEventListener('input', () => queueMicrotask(() => { model = password.value; }));
+      password.addEventListener('blur', () => {
+        password.setAttribute('aria-invalid', String(!model || model !== password.value));
+      });`);
+    await page.focus('[name=email]');
+    await waitForCodeBanner(run,true);
+    await run("fieldMenu.quickSelect('login')");
+    for (let i=0; i<60 && !await page.evaluate('window.passwordEvents.includes("change")'); i++) await wait(35);
+    const invalid = () => page.evaluate('document.querySelector("[name=password]").getAttribute("aria-invalid")');
+    assert.deepEqual(await page.evaluate('Array.from(document.querySelectorAll("input"), el => el.value)'), [item.username,item.password]);
+    assert.equal(await invalid(), null);
+    assert.deepEqual(await page.evaluate('window.passwordEvents'), ['input','change']);
+    assert.equal(await page.evaluate('document.activeElement.name'), 'email');
+    await page.focus('[name=password]');
+    await page.focus('[name=email]');
+    assert.equal(await invalid(), 'false');
+    await page.evaluate(`const field = document.querySelector('[name=password]');
+      field.value = '';
+      field.dispatchEvent(new Event('input',{bubbles:true}));`);
+    await page.focus('[name=password]');
+    await page.focus('[name=email]');
+    assert.equal(await invalid(), 'true', 'the site can still report a real error');
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+});
+
 test('selected login collapses immediately and stays closed when the site refocuses filled fields', async () => {
   const item = {id:'login', kind:'login', username:'demo@example.org', password:'fixture', has_password:true};
   const fixture = {accounts:[], vaults:[], items:[item], fillDelay:600};
