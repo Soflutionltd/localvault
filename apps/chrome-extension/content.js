@@ -2995,7 +2995,7 @@ function isForeignFrame(rulesText = "") {
           at: Date.now(),
         };
         if (passwordTarget && item.password) {
-          setControlValue(passwordTarget, item.password);
+          setControlValue(passwordTarget, item.password, "current-password");
           autofilledLoginFields.add(passwordTarget);
           highlightFilledControl(passwordTarget);
           filledPassword = true;
@@ -3531,8 +3531,13 @@ function isForeignFrame(rulesText = "") {
 
       const strValue = String(value);
       const prevValue = element.value;
-      element.dispatchEvent(new FocusEvent("focus", { bubbles: false }));
-      element.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      // Login validators may read the previous model on blur, before the
+      // framework has committed the input event. Leave focus to the browser.
+      const simulateFocus = fieldKind !== "current-password";
+      if (simulateFocus) {
+        element.dispatchEvent(new FocusEvent("focus", { bubbles: false }));
+        element.dispatchEvent(new FocusEvent("focusin", { bubbles: true }));
+      }
 
       const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
       if (proto && proto.set) proto.set.call(element, strValue);
@@ -3558,8 +3563,10 @@ function isForeignFrame(rulesText = "") {
         element.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
       }
       element.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
-      element.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
-      element.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      if (simulateFocus) {
+        element.dispatchEvent(new FocusEvent("blur", { bubbles: false }));
+        element.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      }
     } finally {
       isProgrammaticFill = false;
     }
