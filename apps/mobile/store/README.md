@@ -16,7 +16,7 @@ Privacy policy: https://github.com/Soflutionltd/localvault/blob/main/PRIVACY.md 
 
 ## Google Play listing
 
-The default listing is French (fr-FR), with an English (en-US) translation. The welcome screen and demo support both languages.
+The default listing is English (en-US), with a French (fr-FR) translation. The welcome screen and demo support both languages.
 
 ### fr-FR
 
@@ -104,12 +104,13 @@ These are legal statements: the account owner confirms them.
 
 Use only with a package verified to include the demo. Version code 33 does not have this option.
 
-**Instruction name**: Explore a sample vault offline
+**Instruction name**
+
+LocalVault offline demo and full local access
 
 **Review instructions**
 
-1. Open LocalVault and tap **Try LocalVault** on the welcome or lock screen. No account, password, QR code, or verification code is needed for the demo.
-2. Search for Nova Mail, open it and use the eye icon. Edit the sample and tap **Save in demo**. From the list, tap + to add a fictional login. You can also view a sample card and identity.
-3. Close the demo with X. Reopen it to reset the examples.
+Tap Try LocalVault on welcome or lock screen. No login or code. Open Nova Mail, edit, Save in demo. X resets samples.
+Full access on first use: Create an account, enter reviewer@example.com, choose and confirm a 10+ character password, tap Create my vault. No email check. If shown, turn biometrics off and continue. Keep lock defaults. Tap Copy setup key, add it to an authenticator, enter your password and its 6-digit code. Tap Enable. Save recovery code, tap I saved my code. Backups optional.
 
-The demo is temporary. Real vaults, device linking, backups and system autofill require personal setup and are isolated from the demo.
+The sample vault is temporary and isolated from real vaults. The example address is a local label. There is no shared password, remote account or static pairing code.
