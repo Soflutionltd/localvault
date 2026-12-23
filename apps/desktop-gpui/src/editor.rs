@@ -1450,6 +1450,22 @@ impl ItemEditor {
         self.vaults.iter().find(|vault| vault.id == self.vault_id)
     }
 
+    pub(crate) fn displayed_agent_rule(&self) -> Option<vault_core::AgentAccess> {
+        if matches!(self.kind, ItemKind::Api | ItemKind::Ssh) {
+            self.chosen_vault().map(|vault| vault.agents)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn refresh_agent_rule(&mut self, current: vault_core::AgentAccess, cx: &mut Context<Self>) {
+        if let Some(vault) = self.vaults.iter_mut().find(|vault| vault.id == self.vault_id) {
+            vault.agents = current;
+        }
+        let message = tr("Agent permissions changed. Review before saving again.").to_owned();
+        self.fail(format!("{message} ({})", agent_permission(current)), cx);
+    }
+
     fn moving(&self) -> bool {
         self.origin.is_some_and(|(id, _)| id != self.vault_id)
     }
@@ -1671,11 +1687,11 @@ impl Render for ItemEditor {
                 .debug_selector(|| "organize-import".to_string())
                 .on_click(cx.listener(|this, _, window, cx| this.organize_import(window, cx))));
         }
-        if matches!(self.kind, ItemKind::Api | ItemKind::Ssh) && let Some(vault) = self.chosen_vault() {
+        if let Some(rule) = self.displayed_agent_rule() {
             body = body.child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.5))
                 .child(icon(paths::SHIELD, 16., accent_color()))
                 .child(div().text_color(rgb(secondary_color())).child(tr("Vault agent rule")))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(agent_permission(vault.agents))));
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(agent_permission(rule))));
         }
         body = body.child(self.main_card(cx));
         for section in &self.sections {

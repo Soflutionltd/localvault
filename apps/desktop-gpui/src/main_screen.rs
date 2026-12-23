@@ -1491,9 +1491,20 @@ impl MainScreen {
         let moving = request.origin.is_some_and(|(id, _)| id != request.vault_id);
         let previous = request.draft.id.filter(|_| moving);
         let refresh_autofill = !request.removals.is_empty();
-        let outcome = self.with_store(source.as_ref(), |store| item_actions::save_draft(store, request));
+        let displayed = editor.read(cx).displayed_agent_rule();
+        // Compare and write under the same store lock, even when resuming an old draft.
+        let outcome = self.with_store(source.as_ref(), |store| {
+            if let Some(rule) = displayed {
+                let current = store.agent_access(request.vault_id)?;
+                if current != rule {
+                    return Ok(Err(current));
+                }
+            }
+            item_actions::save_draft(store, request).map(Ok)
+        });
         match outcome {
-            Ok(saved) => {
+            Ok(Err(current)) => editor.update(cx, |editor, cx| editor.refresh_agent_rule(current, cx)),
+            Ok(Ok(saved)) => {
                 self.close_modal(window, cx);
                 if self.category.is_some() && self.category != Some(Template::of(&saved)) {
                     self.category = Some(Template::of(&saved));
@@ -4901,11 +4912,25 @@ mod tests {
             form.submit(cx);
             assert!(form.shown_error().is_some());
         });
+        let destination = api.read_with(cx, |form, cx| form.request(cx).vault_id);
+        screen.update(cx, |s, _| {
+            s.vault.store().set_vault_access(destination, vault_core::VaultAccess {
+                agents: vault_core::AgentAccess::None, ..Default::default()
+            }).unwrap();
+        });
         let tomorrow = screen.read_with(cx, |s,_| s.today.succ_opt().unwrap());
         api.update_in(cx, |form,w,cx| {
             form.type_in(crate::language::tr("Expiration date"), &tomorrow.to_string(), w, cx);
             form.submit(cx);
         });
+        cx.run_until_parked();
+        api.read_with(cx, |form, _| {
+            assert_eq!(form.displayed_agent_rule(), Some(vault_core::AgentAccess::None));
+            assert!(form.shown_error().is_some());
+        });
+        screen.read_with(cx, |s,_| assert!(!s.vault.store().list_all_items().unwrap()
+            .iter().any(|i| i.title == "Temporary access")));
+        api.update(cx, |form,cx| form.submit(cx));
         cx.run_until_parked();
         assert_eq!(shown(cx, Nav::Quick(Quick::Upcoming)), 1);
         screen.read_with(cx, |s, cx| {
