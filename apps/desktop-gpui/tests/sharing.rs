@@ -30,6 +30,7 @@ fn vaults_are_created_changed_filled_by_an_import_and_deleted_through_the_backen
         "remote_relay_sync": false,
         "labs_lan_auto_sync": false,
         "active_account_id": "essai",
+        "agent_open_vaults": [{"account_id":"other","vault_id":"0e972849-5227-4b0d-9349-396741978a30","vault_name":"Demo"}],
         "accounts": [{ "id": "essai", "name": "Camille Martin", "email": "camille@exemple.fr", "color": "blue", "db_path": account.db_path, "sync_folder_path": "" }],
     });
     std::fs::write(home.join(".localvault").join("settings.json"), settings.to_string()).unwrap();
@@ -64,6 +65,33 @@ fn vaults_are_created_changed_filled_by_an_import_and_deleted_through_the_backen
     assert_eq!((house.icon.as_str(), house.description.as_str()), ("fluent:house", "Les comptes de la maison"));
     assert_eq!((house.access.desktop, house.access.mobile, house.access.browser, house.access.cli), (true, false, true, false));
     assert_eq!(house.access.agents, "read");
+
+    // A settings screen can only edit the selected permission in its own account.
+    let saved = backend(Command::GetSettings).unwrap()["agent_open_vaults"].clone();
+    assert_eq!(saved[0]["account_id"], "other");
+    engine.for_account(&account.id).run(Command::SetAgentOpenVault {
+        vault_id: saved[0]["vault_id"].as_str().unwrap().into(), open: false,
+    }).unwrap();
+    assert_eq!(backend(Command::GetSettings).unwrap()["agent_open_vaults"], saved);
+    let set_agents = |expected: &str, agents: &str| Command::SetVaultAgentAccess {
+        vault_id: id.clone(), expected: expected.into(), agents: agents.into(),
+    };
+    assert!(engine.for_account("another").run(set_agents("read", "write")).is_err());
+    assert!(backend(set_agents("read", "invalid")).is_err());
+    assert_eq!(vault_named("Maison").unwrap().access, house.access);
+    backend(set_agents("read", "none")).unwrap();
+    assert!(backend(set_agents("read", "write")).is_err());
+    backend(Command::SetVaultAppAccess { vault_id: id.clone(), app: "browser".into(), enabled: false }).unwrap();
+    let isolated = vault_named("Maison").unwrap().access;
+    assert!(!isolated.browser);
+    assert_eq!(isolated.agents, "none");
+    backend(set_agents("none", "write")).unwrap();
+    let changed = vault_named("Maison").unwrap().access;
+    assert_eq!((changed.desktop, changed.mobile, changed.browser, changed.cli), (true, false, false, false));
+    assert_eq!(changed.agents, "write");
+    backend(set_agents("write", "read")).unwrap();
+    backend(Command::SetVaultAppAccess { vault_id: id.clone(), app: "browser".into(), enabled: true }).unwrap();
+    assert_eq!(vault_named("Maison").unwrap().access, house.access);
 
     // The members: this device alone, and nothing waiting.
     let members = members_of(&backend(Command::ListMembers { vault_id: id.clone() }).unwrap());

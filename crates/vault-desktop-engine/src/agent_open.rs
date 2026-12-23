@@ -234,11 +234,15 @@ pub(crate) fn from_mcp_bridge(state: &AppState, request: &Value) -> bool {
 pub(crate) fn set_open(state: &AppState, vault_id: Uuid, open: bool) -> Result<Value, String> {
     let vault_key = vault_id.to_string();
     let mut next: Vec<AgentOpenVault> = entries(state);
+    let scope = super::SCREEN_ACCOUNT.try_with(Clone::clone).ok();
+    let matches_target = |entry: &AgentOpenVault| {
+        entry.vault_id == vault_key && scope.as_ref().is_none_or(|id| id == &entry.account_id)
+    };
     if !open {
-        for entry in next.iter().filter(|entry| entry.vault_id == vault_key) {
+        for entry in next.iter().filter(|entry| matches_target(entry)) {
             drop_secret(state, &key_name(&entry.account_id, &entry.vault_id));
         }
-        next.retain(|entry| entry.vault_id != vault_key);
+        next.retain(|entry| !matches_target(entry));
         save_entries(state, next)?;
         return Ok(json!({ "ok": true, "open": false }));
     }
@@ -255,7 +259,7 @@ pub(crate) fn set_open(state: &AppState, vault_id: Uuid, open: bool) -> Result<V
         return Err("Le coffre Personnel ne peut pas rester ouvert aux agents : choisissez un coffre dédié.".into());
     }
     let vault_name = store_keys(state, &account_id, vault_id).map_err(KeepError::message)?;
-    next.retain(|entry| entry.vault_id != vault_key);
+    next.retain(|entry| !matches_target(entry));
     next.push(AgentOpenVault {
         account_id,
         vault_id: vault_key,

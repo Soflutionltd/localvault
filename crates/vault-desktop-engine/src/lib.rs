@@ -692,6 +692,16 @@ pub enum Command {
     DeleteVault {
         vault_id: String,
     },
+    SetVaultAgentAccess {
+        vault_id: String,
+        expected: String,
+        agents: String,
+    },
+    SetVaultAppAccess {
+        vault_id: String,
+        app: String,
+        enabled: bool,
+    },
     SetVaultAccess {
         vault_id: String,
         desktop: bool,
@@ -2403,6 +2413,28 @@ pub async fn dispatch(
                 }
             }
             Ok(res)
+        }
+        Command::SetVaultAgentAccess { vault_id, expected, agents } => {
+            let rule = vault_core::AgentAccess::parse(&agents).ok_or("Invalid agent access")?;
+            patch_vault_access(state, &vault_id, |access| {
+                if access.agents.as_str() != expected {
+                    return Err("Agent permissions changed. Review before saving again.".into());
+                }
+                access.agents = rule;
+                Ok(())
+            })
+        }
+        Command::SetVaultAppAccess { vault_id, app, enabled } => {
+            patch_vault_access(state, &vault_id, |access| {
+                match app.as_str() {
+                    "desktop" => access.desktop = enabled,
+                    "mobile" => access.mobile = enabled,
+                    "browser" => access.browser = enabled,
+                    "cli" => access.cli = enabled,
+                    _ => return Err("Invalid app".into()),
+                }
+                Ok(())
+            })
         }
         Command::SetVaultAccess {
             vault_id,
@@ -7690,6 +7722,22 @@ fn copy_secret(state: &Arc<AppState>, text: String) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+// Both settings pages edit the same signed record. Never replay a stale copy of other rights.
+fn patch_vault_access(
+    state: &AppState,
+    vault_id: &str,
+    change: impl FnOnce(&mut vault_core::VaultAccess) -> Result<(), String>,
+) -> Result<Value, String> {
+    let id = parse_uuid(vault_id)?;
+    with_vault_store_mut(state, id, |store| {
+        let mut access = ui(store.list_vaults())?.into_iter()
+            .find(|vault| vault.id == id).ok_or("Vault unavailable")?.access;
+        change(&mut access)?;
+        ui(store.set_vault_access(id, access))?;
+        Ok(json!({ "id": id, "access": access_json(&access) }))
+    })
 }
 
 fn access_json(access: &vault_core::VaultAccess) -> Value {
