@@ -90,7 +90,7 @@ impl MainScreen {
             }
             MenuCommand::NewKind(kind) => {
                 if self.leave_pages(window, cx) {
-                    self.open_editor(*kind, None, window, cx);
+                    self.open_creation((*kind).into(), window, cx);
                 }
             }
             MenuCommand::NewVault => {
@@ -442,6 +442,7 @@ mod tests {
             created_at: 0,
             has_passkey: false,
             has_totp: false,
+            expiry: None,
         }
     }
 

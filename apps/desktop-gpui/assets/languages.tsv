@@ -565,3 +565,38 @@ Group several fields	Regrouper plusieurs champs	Agrupar varios campos	Raggruppa 
 Enter a value	Saisir une valeur	Introduce un valor	Inserisci un valore	Wert eingeben	Introduza um valor
 Field name	Nom du champ	Nombre del campo	Nome del campo	Feldname	Nome do campo
 URL	URL	URL	URL	URL	URL
+2FA codes	Codes 2FA	Códigos 2FA	Codici 2FA	2FA-Codes	Códigos 2FA
+Agent access	Accès des agents	Acceso de agentes	Accesso agenti	Agentenzugriff	Acesso de agentes
+Expiration	Échéances	Vencimientos	Scadenze	Ablaufdaten	Validades
+Expired items	Déjà expirés	Caducados	Scaduti	Abgelaufen	Expirados
+Next 30 days	Dans les 30 jours	Próximos 30 días	Prossimi 30 giorni	Nächste 30 Tage	Próximos 30 dias
+Expiration date	Date d’expiration	Fecha de caducidad	Data di scadenza	Ablaufdatum	Data de validade
+Expired	Expiré	Caducado	Scaduto	Abgelaufen	Expirado
+Today	Aujourd’hui	Hoy	Oggi	Heute	Hoje
+{days}d	{days} j	{days} d	{days} g	{days} T.	{days} d
+No matching items.	Aucune fiche correspondante.	No hay elementos coincidentes.	Nessun elemento corrispondente.	Keine passenden Einträge.	Nenhum item correspondente.
+Vault agent rule	Droits des agents dans ce coffre	Permisos de agentes en la bóveda	Permessi degli agenti nella cassaforte	Agentenrechte im Tresor	Permissões de agentes neste cofre
+No access	Aucun accès	Sin acceso	Nessun accesso	Kein Zugriff	Sem acesso
+Read and write	Lecture et écriture	Lectura y escritura	Lettura e scrittura	Lesen und Schreiben	Leitura e escrita
+Vault settings	Réglages du coffre	Ajustes de bóveda	Impostazioni cassaforte	Tresoreinstellungen	Definições do cofre
+Sign-in	Connexion	Inicio de sesión	Accesso	Anmeldung	Início de sessão
+Search categories	Rechercher une catégorie	Buscar categorías	Cerca categorie	Kategorien suchen	Pesquisar categorias
+No categories found.	Aucune catégorie trouvée.	No se encontraron categorías.	Nessuna categoria trovata.	Keine Kategorien gefunden.	Nenhuma categoria encontrada.
+Item name	Nom de la fiche	Nombre del elemento	Nome elemento	Name des Eintrags	Nome do item
+Environment	Environnement	Entorno	Ambiente	Umgebung	Ambiente
+Recovery codes	Codes de secours	Códigos de recuperación	Codici di recupero	Wiederherstellungscodes	Códigos de recuperação
+{count} unused	{count} disponibles	{count} disponibles	{count} disponibili	{count} verfügbar	{count} disponíveis
+Show	Afficher	Mostrar	Mostra	Anzeigen	Mostrar
+Hide	Masquer	Ocultar	Nascondi	Ausblenden	Ocultar
+Copy	Copier	Copiar	Copia	Kopieren	Copiar
+Used	Utilisé	Usado	Usato	Verwendet	Usado
+Items	Éléments	Elementos	Elementi	Einträge	Itens
+API key	Clé API	Clave API	Chiave API	API-Schlüssel	Chave API
+YYYY-MM-DD	AAAA-MM-JJ	AAAA-MM-DD	AAAA-MM-GG	JJJJ-MM-TT	AAAA-MM-DD
+Add to another vault…	Ajouter aussi à un coffre…	Añadir a otra bóveda…	Aggiungi anche a una cassaforte…	Auch zu einem anderen Tresor hinzufügen…	Adicionar a outro cofre…
+Use YYYY-MM-DD or MM/YYYY for the expiration date.	Indiquez une date d’expiration valide au format AAAA-MM-JJ ou MM/AAAA.	Usa AAAA-MM-DD o MM/AAAA para la fecha de caducidad.	Usa AAAA-MM-GG o MM/AAAA per la data di scadenza.	Verwenden Sie JJJJ-MM-TT oder MM/JJJJ für das Ablaufdatum.	Use AAAA-MM-DD ou MM/AAAA para a data de validade.
+1 unused	1 disponible	1 disponible	1 disponibile	1 verfügbar	1 disponível
+By expiration date	Par échéance	Por fecha de caducidad	Per scadenza	Nach Ablaufdatum	Por data de validade
+Access and expiration	Accès et échéances	Acceso y caducidad	Accesso e scadenza	Zugriff und Ablauf	Acesso e validade
+MCP is off on this device.	MCP désactivé sur cet appareil.	MCP desactivado en este dispositivo.	MCP disattivato su questo dispositivo.	MCP ist auf diesem Gerät deaktiviert.	MCP desativado neste dispositivo.
+Recovery	Récupération	Recuperación	Recupero	Wiederherstellung	Recuperação

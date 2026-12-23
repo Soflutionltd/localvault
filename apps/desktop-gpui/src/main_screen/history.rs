@@ -23,7 +23,7 @@ impl MainScreen {
     fn place(&self, cx: &App) -> Place {
         Place {
             tutorials: self.tutorials,
-            nav: self.nav.clone(), category: self.category, sort: self.sort, selected: self.selected,
+            nav: self.nav.clone(), category: self.category, sort: self.list_order(), selected: self.selected,
             search: self.search.read(cx).value(), filter: self.filter.read(cx).value(), filtered: self.filter_open,
         }
     }
@@ -53,7 +53,7 @@ impl MainScreen {
         };
         self.tutorials = place.tutorials;
         self.category = place.category;
-        self.sort = place.sort;
+        if self.dated_view() { self.date_sort = place.sort; self.dates_open = true; } else { self.sort = place.sort; }
         self.filter_open = place.filtered;
         self.search.update(cx, |s, cx| s.set_value(place.search, window, cx));
         self.filter.update(cx, |s, cx| s.set_value(place.filter, window, cx));

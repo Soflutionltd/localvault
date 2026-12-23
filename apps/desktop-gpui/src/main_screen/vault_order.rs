@@ -373,6 +373,7 @@ mod tests {
             personal: false,
             shared: false,
             writable: true,
+            agents: vault_core::AgentAccess::None,
         });
         order.reorder(&rows, vec![first, last, new], 2, 0);
         assert_eq!(order.ids, [new, closed, hidden, first, last]);

@@ -29,6 +29,7 @@ use crate::templates::{Template, ALL, MARKER, FieldSlot, field_slot};
 mod collections;
 mod entry_views;
 mod insights;
+mod shortcuts;
 mod icons;
 mod links;
 mod markdown;
@@ -79,6 +80,7 @@ enum Nav {
     All,
     General,
     Favorites,
+    Quick(shortcuts::Quick),
     /// The security page, then the entries one of its cards points at.
     Watchtower,
     Issue(Issue),
@@ -404,9 +406,10 @@ enum SortMode {
     TitleAsc,
     TitleDesc,
     FavoritesFirst,
+    Expiration,
 }
 
-const SORT_MODES: [(SortMode, &str); 7] = [
+const SORT_MODES: [(SortMode, &str); 8] = [
     (SortMode::UpdatedDesc, "Date de modification (récent → ancien)"),
     (SortMode::UpdatedAsc, "Date de modification (ancien → récent)"),
     (SortMode::CreatedDesc, "Date de création (récent → ancien)"),
@@ -414,11 +417,12 @@ const SORT_MODES: [(SortMode, &str); 7] = [
     (SortMode::TitleAsc, "Titre (A → Z)"),
     (SortMode::TitleDesc, "Titre (Z → A)"),
     (SortMode::FavoritesFirst, "Favoris en premier"),
+    (SortMode::Expiration, "Expiration date"),
 ];
 
 impl SortMode {
     fn groups_by_month(self) -> bool {
-        !matches!(self, Self::TitleAsc | Self::TitleDesc | Self::FavoritesFirst)
+        !matches!(self, Self::TitleAsc | Self::TitleDesc | Self::FavoritesFirst | Self::Expiration)
     }
 
     /// `itemTimestampForSort()`: the date this order reads, also the one of its month headers.
@@ -433,6 +437,7 @@ impl SortMode {
     fn compare(self, a: &ItemRow, b: &ItemRow) -> std::cmp::Ordering {
         let by_title = fold(&a.title).cmp(&fold(&b.title));
         match self {
+            Self::Expiration => (a.expiry.is_none(), a.expiry).cmp(&(b.expiry.is_none(), b.expiry)).then(by_title),
             Self::TitleAsc => by_title,
             Self::TitleDesc => by_title.reverse(),
             Self::FavoritesFirst => b.favorite.cmp(&a.favorite).then(by_title),
@@ -458,6 +463,7 @@ enum Popover {
 struct VaultRow {
     id: Uuid,
     writable: bool,
+    agents: vault_core::AgentAccess,
     name: SharedString,
     icon: Option<Arc<Image>>,
     personal: bool,
@@ -501,13 +507,20 @@ struct ItemRow {
     created_at: u64,
     has_passkey: bool,
     has_totp: bool,
+    expiry: Option<chrono::NaiveDate>,
+}
+
+/// Per-category drafts live only until the creation sheet closes.
+struct Creation {
+    picker: Entity<ItemPicker>,
+    drafts: HashMap<&'static str, Entity<ItemEditor>>,
+    _subscription: Subscription,
 }
 
 /// The window shown over the main screen to add or change an entry.
 enum Modal {
     Item(Box<item_actions::Dialog>),
     Media(Box<media::MediaImport>),
-    Picker(Entity<ItemPicker>),
     Editor(Entity<ItemEditor>),
     Transfer(Box<transfer::Transfer>),
 }
@@ -573,6 +586,7 @@ fn read_vaults(store: &Store) -> Result<Vec<VaultRow>, String> {
             VaultRow {
                 id: vault.id,
                 writable: writable.contains(&vault.id),
+                agents: vault.access.agents,
                 icon: vault_icon(&vault.icon, vault.id, personal),
                 name: vault.name.into(),
                 personal,
@@ -649,6 +663,7 @@ pub struct MainScreen {
     toast: Option<SharedString>,
     toast_generation: u64,
     modal: Option<Modal>,
+    creation: Option<Creation>,
     /// A text file of an entry, read over the screen.
     attachment_preview: Option<attachments::AttachmentPreview>,
     /// A secret shown in large type over the screen.
@@ -677,10 +692,13 @@ pub struct MainScreen {
     history: history::History,
     category: Option<Template>,
     sort: SortMode,
+    date_sort: SortMode,
     filter: Entity<InputState>,
     filter_open: bool,
     popover: Option<Popover>,
     tags_open: bool,
+    dates_open: bool,
+    today: chrono::NaiveDate,
     tags_hidden: bool,
     sidebar_position: Point<Pixels>,
     /// A window opens on the account that was just unlocked.
@@ -695,6 +713,7 @@ pub struct MainScreen {
     collections: collections::Collections,
     /// The setting that draws the notes as Markdown.
     markdown_notes: bool,
+    mcp_enabled: bool,
     _appearance: Subscription,
     _subscriptions: [Subscription; 2],
 }
@@ -712,8 +731,8 @@ impl MainScreen {
         let scope_name = collections.active().map_or(snapshot.account_name.clone(), |collection| collection.name.clone().into());
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(format!("{} {scope_name}", crate::language::tr("Search in"))));
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filtrer cette liste…"));
-        let subscriptions = [
-            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+        let subscriptions = [&search, &filter].map(|input| {
+            cx.subscribe(input, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.results_scroll.set_offset(point(px(0.), px(0.)));
                     if let Some(selected) = this.selected
@@ -722,9 +741,8 @@ impl MainScreen {
                     }
                 }
                 cx.notify();
-            }),
-            cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
-        ];
+            })
+        });
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         // The one-time codes and their countdown move every second.
@@ -732,7 +750,15 @@ impl MainScreen {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.detail.as_ref().is_some_and(|item| item.totp_uri.is_some()) {
+                    let today = Local::now().date_naive();
+                    if this.today != today {
+                        this.today = today;
+                        if matches!(this.nav, Nav::Quick(_)) && this.selected.is_some_and(|id|
+                            !this.visible_items(cx).iter().any(|row| row.id == id)) {
+                            this.close_entry(cx);
+                        }
+                        cx.notify();
+                    } else if this.detail.as_ref().is_some_and(|item| item.totp_uri.is_some()) {
                         cx.notify();
                     }
                 });
@@ -768,7 +794,14 @@ impl MainScreen {
                 window.focus(&this.focus, cx);
                 cx.notify();
             }
-            CenterEvent::Closed => { window.focus(&this.focus, cx); cx.notify(); }
+            CenterEvent::Closed => {
+                if let Some(Modal::Editor(form)) = &this.modal {
+                    form.update(cx, |editor, cx| editor.resume(window, cx));
+                } else {
+                    window.focus(&this.focus, cx);
+                }
+                cx.notify();
+            }
         });
         let mut screen = Self {
             icons: icons::Icons::default(),
@@ -777,6 +810,7 @@ impl MainScreen {
             items: snapshot.items.into_iter().filter(|item| collections.shows(item.vault_id)).collect(),
             collections,
             markdown_notes: settings.markdown_notes,
+            mcp_enabled: settings.mcp_enabled,
             audit: snapshot.audit,
             breached: HashMap::new(),
             checked_revisions: HashMap::new(),
@@ -807,6 +841,7 @@ impl MainScreen {
             large_type: None,
             wifi_qr: entry_views::WifiQr::Hidden,
             modal: None,
+            creation: None,
             engine: snapshot.engine,
             organization_account: snapshot.account_id.as_deref().is_some_and(|id| crate::settings::AccountType::load(id).is_organization()),
             settings: None,
@@ -827,10 +862,13 @@ impl MainScreen {
             history: history::History::default(),
             category: None,
             sort: SortMode::UpdatedDesc,
+            date_sort: SortMode::Expiration,
             filter,
             filter_open: false,
             popover: None,
             tags_open: false,
+            dates_open: true,
+            today: Local::now().date_naive(),
             all_accounts: false,
             look: crate::look::Look::of(&settings),
             sidebar_categories: settings.sidebar_categories.clone(),
@@ -868,7 +906,7 @@ impl MainScreen {
     }
 
     fn select_scope(&mut self, nav: Nav, shortcut: Option<Template>, window: &mut Window, cx: &mut Context<Self>) {
-        let reset = shortcut.is_some() || nav == Nav::All || (self.nav == Nav::All &&
+        let reset = matches!(nav, Nav::Quick(_)) || shortcut.is_some() || nav == Nav::All || (self.nav == Nav::All &&
             self.category.is_some_and(|kind| self.is_pinned(kind)));
         if self.tutorials.is_some() || self.nav != nav || !self.search.read(cx).value().is_empty()
             || (reset && (self.category != shortcut || !self.filter_query(cx).is_empty())) {
@@ -882,7 +920,7 @@ impl MainScreen {
         self.tutorials = None;
         self.popover = None;
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
-        if matches!(nav, Nav::General | Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
+        if matches!(nav, Nav::Quick(_) | Nav::General | Nav::Vault(_) | Nav::Tag(_) | Nav::Archived | Nav::Trash | Nav::Watchtower | Nav::Issue(_)) {
             self.close_entry(cx);
         }
         if nav == Nav::Watchtower {
@@ -890,7 +928,14 @@ impl MainScreen {
         } else if self.nav == Nav::Watchtower {
             self.watch.notice = None;
         }
+        if let Nav::Quick(view) = nav {
+            self.results_scroll.set_offset(point(px(0.), px(0.)));
+            if view.dated() { self.dates_open = true; }
+        }
         self.nav = nav;
+        if matches!(self.nav, Nav::Quick(_)) && let Some(id) = self.visible_items(cx).first().map(|row| row.id) {
+            self.select_item(id, cx);
+        }
         cx.notify();
     }
 
@@ -1023,8 +1068,8 @@ impl MainScreen {
     }
 
     fn choose_sort(&mut self, sort: SortMode, cx: &mut Context<Self>) {
-        if self.sort != sort { self.remember_place(cx) }
-        self.sort = sort;
+        if self.list_order() != sort { self.remember_place(cx) }
+        if self.dated_view() { self.date_sort = sort; } else { self.sort = sort; }
         self.popover = None;
         cx.notify();
     }
@@ -1165,6 +1210,7 @@ impl MainScreen {
             Ok((vaults, items, audit, origins)) => {
                 if let Some(settings) = settings {
                     self.collections.follow(settings);
+                    self.mcp_enabled = settings.mcp_enabled;
                 }
                 if self.selected.is_some_and(|id| self.origins.items.get(&id) != origins.items.get(&id)) {
                     self.close_entry(cx);
@@ -1204,8 +1250,19 @@ impl MainScreen {
         {
             self.nav = Nav::All;
         }
+        if matches!(self.nav, Nav::Quick(_)) && self.selected.is_some_and(|id|
+            !self.visible_items(cx).iter().any(|row| row.id == id)) {
+            self.close_entry(cx);
+        }
         self.journal = insights::Journal::Closed;
-        self.detail = self.selected.and_then(|id| self.with_item(id, |store| readable_item(store, id)).ok());
+        let next = self.selected.and_then(|id| self.with_item(id, |store| readable_item(store, id)).ok());
+        let revision = |item: &Item| (item.id, item.updated.ts, item.updated.counter, item.updated.actor);
+        if self.detail.as_ref().map(revision) != next.as_ref().map(revision) {
+            self.revealed.clear();
+            self.close_large_type(cx);
+            self.attachment_preview = None;
+        }
+        self.detail = next;
         self.load_timeline(cx);
         self.enforce_collection(cx);
         self.refresh_links(cx);
@@ -1310,27 +1367,52 @@ impl MainScreen {
 
     fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.modal = None;
+        self.creation = None;
         self._modal = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = self.category.filter(|kind| *kind != Template::Media).unwrap_or(Template::Native(ItemKind::Login));
+        self.open_creation(initial, window, cx);
+    }
+
+    fn open_creation(&mut self, initial: Template, window: &mut Window, cx: &mut Context<Self>) {
         self.popover = None;
-        let picker = cx.new(|cx| ItemPicker::new(window, cx));
-        self._modal = Some(cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
+        let picker = cx.new(|cx| ItemPicker::new(initial, window, cx));
+        let subscription = cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| {
             match event {
                 PickerEvent::Choose(Template::Media) => this.open_media(vec![], window, cx),
-                PickerEvent::Choose(kind) => this.open_editor(*kind, None, window, cx),
-                PickerEvent::Close => this.close_modal(window, cx),
-                PickerEvent::Import => {
-                    this.close_modal(window, cx);
-                    this.show_import(None, window, cx);
-                }
+                PickerEvent::Choose(kind) => this.choose_draft(*kind, window, cx),
+                PickerEvent::Import => this.show_import(None, window, cx),
             }
-        }));
-        self.modal = Some(Modal::Picker(picker));
-        cx.notify();
+        });
+        self.creation = Some(Creation { picker, drafts: HashMap::new(), _subscription: subscription });
+        self.choose_draft(initial, window, cx);
+        if !matches!(self.modal, Some(Modal::Editor(_))) { self.creation = None; }
+    }
+
+    fn choose_draft(&mut self, kind: Template, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(creation) = &self.creation else { return };
+        let picker = creation.picker.clone();
+        if let Some(editor) = creation.drafts.get(kind.key()).cloned() {
+            editor.update(cx, |draft,cx| draft.resume(window,cx));
+            self.present_editor(editor, window, cx);
+        } else {
+            let previous = self.modal.as_ref().and_then(|modal| match modal {
+                Modal::Editor(editor) => Some(editor.entity_id()),
+                _ => None,
+            });
+            self.open_editor(kind, None, window, cx);
+            let Some(Modal::Editor(editor)) = &self.modal else { return };
+            if Some(editor.entity_id()) == previous { return }
+            editor.update(cx, |editor,cx| { editor.rail = Some(picker.clone()); cx.notify(); });
+            if let Some(creation) = &mut self.creation {
+                creation.drafts.insert(kind.key(),editor.clone());
+            }
+        }
+        picker.update(cx, |rail,cx| { rail.selected = kind; cx.notify(); });
     }
 
     /// Start edits in the current vault. Switching vaults only takes effect on save.
@@ -1341,7 +1423,7 @@ impl MainScreen {
             return;
         }
         let selected_vault = match self.nav {
-            Nav::Vault(id) if self.all_accounts => Some(id),
+            Nav::Vault(id) => Some(id),
             _ => None,
         };
         let owner = existing.as_ref().and_then(|item| self.origins.items.get(&item.id));
@@ -1359,6 +1441,7 @@ impl MainScreen {
             .filter(|vault| existing.is_none() || self.origins.vaults.get(&vault.id) == owner)
             .map(|vault| EditorVault {
                 id: vault.id,
+                agents: vault.agents,
                 name: self.vault_label(vault),
                 vault_name: vault.name.clone(),
                 shared: vault.shared,
@@ -1377,6 +1460,10 @@ impl MainScreen {
             editor.set_icons(self.icons.cache.clone(), self.icons.enabled, existing.as_ref().map_or_else(|| self.engine.clone(), |i| self.item_engine(i.id)));
             editor
         });
+        self.present_editor(editor, window, cx);
+    }
+
+    fn present_editor(&mut self, editor: Entity<ItemEditor>, window: &mut Window, cx: &mut Context<Self>) {
         self._modal = Some(cx.subscribe_in(&editor, window, |this, editor, event: &EditorEvent, window, cx| {
             match event {
                 EditorEvent::Save => this.save_editor(editor.clone(), window, cx),
@@ -1615,6 +1702,7 @@ impl MainScreen {
         self.look = crate::look::Look::of(&settings);
         self.apply_shortcuts(settings.sidebar_categories.clone(), window, cx);
         self.markdown_notes = settings.markdown_notes;
+        self.mcp_enabled = settings.mcp_enabled;
         self.check_health = settings.check_password_health;
         self.load_icons(settings.show_website_icons, cx);
         self.configure_watch(&settings, cx);
@@ -1668,7 +1756,7 @@ impl MainScreen {
         let query = fold(self.search.read(cx).value().as_ref());
         // General, archive and trash keep their scope when searching.
         let scope = match &self.nav {
-            Nav::General | Nav::Archived | Nav::Trash => &self.nav,
+            Nav::General | Nav::Quick(_) | Nav::Archived | Nav::Trash => &self.nav,
             _ if !query.is_empty() => &Nav::All,
             other => other,
         };
@@ -1683,6 +1771,7 @@ impl MainScreen {
                     Nav::All => live,
                     Nav::General => live && self.in_general(item.vault_id),
                     Nav::Favorites => item.favorite && live,
+                    Nav::Quick(view) => live && self.quick_match(*view, item),
                     Nav::Watchtower => false,
                     Nav::Issue(issue) => live && self.audit.ids(*issue).contains(&item.id.to_string()),
                     Nav::Vault(vault) => item.vault_id == *vault && live,
@@ -1708,7 +1797,8 @@ impl MainScreen {
                 && (filter.is_empty() || item.filter_text.contains(&filter))
         });
         if query.is_empty() {
-            rows.sort_by(|a, b| self.sort.compare(a, b));
+            let order = self.list_order();
+            rows.sort_by(|a, b| order.compare(a, b));
         } else {
             rows.sort_by_cached_key(|row| (row.search.rank(&query), std::cmp::Reverse(row.updated_at)));
         }
@@ -1877,7 +1967,7 @@ impl MainScreen {
 
     fn sidebar(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = self.vault_layout(window, cx);
-        let is = |nav: Nav| (!searching || nav == Nav::General) && self.nav == nav;
+        let is = |nav: Nav| (!searching || nav == Nav::General || matches!(nav, Nav::Quick(_))) && self.nav == nav;
         let all = self.count(|_| true);
         let favorites = self.count(|item| item.favorite);
         let archived = self.items.iter().filter(|item| item.archived && !item.deleted).count();
@@ -1969,6 +2059,8 @@ impl MainScreen {
                 )
                 .child(Self::nav_count(favorites)),
             )
+            .child(self.quick_row(shortcuts::Quick::Codes, cx))
+            .child(self.quick_row(shortcuts::Quick::Agents, cx))
             .child(self.nav_item(
                 "nav-watchtower",
                 icon(paths::SHIELD, 15., 0x248a3d).into_any_element(),
@@ -2156,7 +2248,8 @@ impl MainScreen {
                     .flex()
                     .flex_col()
                     .gap(px(14.))
-                    .child(top)
+                    .child(top.flex_none())
+                    .child(self.deadlines(cx))
                     .child(vaults)
                     .child(tags)
                     .child(bottom),
@@ -2173,10 +2266,11 @@ impl MainScreen {
                     .items_center()
                     .justify_between()
                     .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(rgb(tertiary_color()))
-                            .child("Actif jusqu'au verrouillage"),
+                        div().id("lock-sidebar").flex().items_center().gap(px(7.)).px(px(7.)).py(px(6.))
+                            .rounded(px(7.)).hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                            .text_size(px(12.)).text_color(rgb(secondary_color()))
+                            .child(icon(paths::LOCK, 15., secondary_color())).child(crate::language::tr("Lock"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(MainEvent::Lock))),
                     )
                     .child(
                         icon_button("settings", paths::SETTINGS, 15., secondary_color())
@@ -2747,10 +2841,10 @@ impl MainScreen {
                         .child(tracked("TRIER PAR", 0.44)),
                 );
                 for (index, (mode, label)) in SORT_MODES.into_iter().enumerate() {
-                    let active = self.sort == mode;
+                    let active = self.list_order() == mode;
                     menu = menu.child(
                         Self::column_popover_item(("sort-mode", index))
-                            .child(div().flex_1().min_w_0().truncate().child(label))
+                            .child(div().flex_1().min_w_0().truncate().child(crate::language::tr(label)))
                             .when(active, |item| item.child(icon(paths::CHECK, 13., accent_color())))
                             .on_click(cx.listener(move |this, _, _, cx| this.choose_sort(mode, cx))),
                     );
@@ -2853,6 +2947,7 @@ impl MainScreen {
                     } else {
                         match &self.nav {
                             Nav::General => crate::language::tr("Items from your shared vaults appear here.").into(),
+                            Nav::Quick(_) => crate::language::tr("No matching items.").into(),
                             Nav::Favorites => "Aucun favori pour le moment.".into(),
                             Nav::Archived => "Aucun élément archivé.".into(),
                             Nav::Trash => "Aucun élément récemment supprimé.".into(),
@@ -2864,10 +2959,20 @@ impl MainScreen {
             );
         }
         let total = rows.len();
+        if total > 0 && !searching && self.list_order() == SortMode::Expiration {
+            list = list.child(div().flex_none().pt(px(8.)).px(px(10.)).pb(px(4.))
+                .child(section_heading(crate::language::tr("By expiration date"))));
+        }
         let mut last_month = None;
+        let mut last_favorite = None;
         for row in rows {
-            if !searching && self.sort.groups_by_month() {
-                let month = month_bucket(self.sort.date(row));
+            if !searching && self.list_order() == SortMode::FavoritesFirst && last_favorite != Some(row.favorite) {
+                let title = crate::language::tr(if row.favorite { "Favorites" } else { "Items" });
+                list = list.child(div().flex_none().pt(px(8.)).px(px(10.)).pb(px(4.)).child(section_heading(title)));
+                last_favorite = Some(row.favorite);
+            }
+            if !searching && self.list_order().groups_by_month() {
+                let month = month_bucket(self.list_order().date(row));
                 if last_month.as_ref() != Some(&month) {
                     list = list.child(
                         div()
@@ -3102,6 +3207,11 @@ impl MainScreen {
             trailing = trailing.child(crate::ui::passkey_glyph(17., if active { 0xffffff } else { passkeys::VIOLET }));
             has_trailing = true;
         }
+        if !row.deleted && !row.archived && let Some(date) = row.expiry
+            && let Some(badge) = self.expiry_badge(date, active) {
+            trailing = trailing.child(badge);
+            has_trailing = true;
+        }
         if row.has_totp && !in_trash {
             trailing = trailing.child(
                 div()
@@ -3114,7 +3224,7 @@ impl MainScreen {
                         if active {
                             badge.bg(rgba_hex(0xffffff, 0.22)).text_color(rgb(0xffffff))
                         } else {
-                            badge.bg(rgb(subtle_color())).text_color(rgb(secondary_color()))
+                            badge.bg(rgba_hex(0x20ae70, 0.13)).text_color(rgb(if crate::ui::is_dark() { 0x62da99 } else { 0x14734c }))
                         }
                     })
                     .child("2FA"),
@@ -3217,7 +3327,7 @@ impl MainScreen {
             .gap(px(18.))
             .when(item.deleted || item.archived, |inner| inner.child(self.status_banner(item, cx)))
             .child(self.detail_head(item, cx))
-            .children(self.journal_card())
+            .when(item.deleted || item.archived, |inner| inner.children(self.journal_card()))
             .when_some(self.linked_banner(cx), |column, banner| column.child(banner));
 
         let mut card = Card::default();
@@ -3240,6 +3350,9 @@ impl MainScreen {
         if !item.password.is_empty() {
             card.push(self.value_row("password", "Mot de passe", &item.password, RowKind::Password, cx));
         }
+        if let Some(uri) = &item.totp_uri {
+            card.push(self.totp_row(item.id, uri, cx));
+        }
         for (index, url) in item.urls.iter().filter(|url| !url.is_empty()).enumerate() {
             let label = if index == 0 { "Site web".to_string() } else { format!("Site web {}", index + 1) };
             card.push(self.value_row(("url", index), label, url, RowKind::Link, cx));
@@ -3252,13 +3365,25 @@ impl MainScreen {
         for passkey in &item.passkeys {
             card.push(passkeys::passkey_row(passkey, &item.tags));
         }
-        if let Some(uri) = &item.totp_uri {
-            card.push(self.totp_row(item.id, uri, cx));
-        }
+        let mut recovery = Card::default();
+        let mut access = Card::default();
         let mut sections: Vec<(&str, Card)> = Vec::new();
         for (index, field) in fields(FieldSlot::Other) {
             if field.kind == MARKER || field.kind == "strict_host_match" || (field.name.is_empty() && field.value.is_empty()) {
                 continue;
+            }
+            if field.section.trim().is_empty() && let Some(date) = crate::expiry::field_date(field) {
+                access.push(self.expiry_row(index, field, date, cx));
+                continue;
+            }
+            if field.kind == "recovery_codes" {
+                let codes = crate::editor::parse_recovery_codes(&field.value);
+                if !codes.is_empty() {
+                    let name = if field.name.is_empty() { crate::language::tr("Recovery codes") } else { &field.name };
+                    let title = if field.section.is_empty() { name.to_owned() } else { format!("{} · {name}", field.section) };
+                    recovery.push(self.recovery_row(item.id, index, title, codes, cx));
+                    continue;
+                }
             }
             let secret = matches!(field.kind.as_str(), "password" | "security" | "concealed" | "recovery_codes");
             let name = if field.name.is_empty() { "Champ" } else { field.name.as_str() };
@@ -3281,7 +3406,25 @@ impl MainScreen {
             }
         }
         if !card.is_empty() {
+            if matches!(item.kind, ItemKind::Login | ItemKind::Api) {
+                let title = if item.kind == ItemKind::Api { "API key" } else { "Sign-in" };
+                inner = inner.child(div().mb(px(-8.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+                    .child(crate::language::tr(title)));
+            }
             inner = inner.child(card.build());
+        }
+        if !recovery.is_empty() {
+            inner = inner.child(div().mb(px(-8.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+                .child(crate::language::tr("Recovery"))).child(recovery.build());
+        }
+        if !item.archived && !item.deleted && (matches!(item.kind, ItemKind::Api | ItemKind::Ssh)
+            || self.nav == Nav::Quick(shortcuts::Quick::Agents))
+            && let Some(vault) = self.vaults.iter().find(|v| v.id == item.vault_id) {
+            access.push(self.agent_rule(vault, cx));
+        }
+        if !access.is_empty() {
+            inner = inner.child(div().mb(px(-8.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
+                .child(crate::language::tr("Access and expiration"))).child(access.build());
         }
         for (name, section) in sections {
             inner = inner
@@ -3318,25 +3461,11 @@ impl MainScreen {
         if !matches!(template, Template::Document | Template::Media) && (!item.attachments.is_empty() || !item.deleted) {
             inner = inner.child(self.attachments_card(item, cx));
         }
-        if !item.tags.is_empty() && !item.deleted {
-            let mut tags = div().flex().flex_wrap().gap(px(6.)).py(px(2.));
-            for (index, tag) in item.tags.iter().enumerate() {
-                let chosen = SharedString::from(tag.clone());
-                tags = tags.child(
-                    div()
-                        .id(("detail-tag", index))
-                        .on_click(cx.listener(move |this, _, _, cx| this.show_tag(chosen.clone(), cx)))
-                        .py(px(4.))
-                        .px(px(10.))
-                        .rounded_full()
-                        .bg(rgba_hex(accent_color(), 0.13))
-                        .text_color(rgb(accent_color()))
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("# {tag}")),
-                );
-            }
-            inner = inner.child(tags);
+        if !item.deleted && !item.archived {
+            inner = inner.child(div().flex().flex_wrap().justify_between().gap(px(8.))
+                .child(small_button("link", crate::language::tr("Add to another vault…"), ButtonTone::Ghost)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::Copy, window, cx))))
+                .child(self.journal_button(cx))).children(self.journal_card());
         }
         column.child(inner.children(self.last_use_note()))
     }
@@ -3428,10 +3557,11 @@ impl MainScreen {
                     .text_color(rgb(secondary_color()))
                     .child(subtitle),
             );
+        let mut chips = div().flex().flex_wrap().items_center().gap(px(6.)).mt(px(3.));
         if let Some(vault) = vault {
-            identity_text = identity_text.child(
+            chips = chips.child(
                 div()
-                    .mt(px(4.))
+                    .my(px(2.))
                     .py(px(2.))
                     .px(px(8.))
                     .rounded_full()
@@ -3442,6 +3572,27 @@ impl MainScreen {
                     .child(self.vault_label(vault)),
             );
         }
+        if !item.tags.is_empty() && !item.deleted {
+            let mut tags = div().flex().flex_wrap().gap(px(6.)).py(px(2.));
+            for (index, tag) in item.tags.iter().enumerate() {
+                let chosen = SharedString::from(tag.clone());
+                tags = tags.child(
+                    div()
+                        .id(("detail-tag", index))
+                        .on_click(cx.listener(move |this, _, _, cx| this.show_tag(chosen.clone(), cx)))
+                        .py(px(2.))
+                        .px(px(8.))
+                        .rounded_full()
+                        .bg(rgba_hex(accent_color(), 0.13))
+                        .text_color(rgb(accent_color()))
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(tag.clone()),
+                );
+            }
+            chips = chips.child(tags);
+        }
+        identity_text = identity_text.child(chips);
         div()
             .flex()
             .flex_wrap()
@@ -3454,7 +3605,7 @@ impl MainScreen {
                     .items_center()
                     .gap(px(14.))
                     .min_w_0()
-                    .w_full()
+                    .flex_1().min_w(px(180.))
                     .child(self.badge(item.id, item.kind, &item.title, &crate::site_icons::hosts(&item.urls), BadgeSize::Large).unwrap_or_else(|| match list_line(item).card_network {
                         Some(network) => card_network_badge(network, BadgeSize::Large),
                         None => item_badge(Template::of(item), &item.title, &first_url, BadgeSize::Large),
@@ -3473,23 +3624,17 @@ impl MainScreen {
                             icon_button("favorite", paths::STAR, 16., if favorite { AMBER } else { secondary_color() })
                                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_favorite(id, !favorite, cx))),
                         )
-                        .child(small_button("edit", "Modifier", ButtonTone::Secondary).on_click(cx.listener(
+                        .child(small_button("edit", crate::language::tr("Edit item"), ButtonTone::Secondary).on_click(cx.listener(
                             move |this, _, window, cx| {
                                 let existing = this.detail.clone();
                                 this.open_editor(kind, existing, window, cx);
                             },
                         )))
-                        .child(self.journal_button(cx))
-                        .child(small_button("link", "Ajouter aussi à…", ButtonTone::Secondary)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::Copy, window, cx))))
-                        .child(
-                            small_button("archive", "Archiver", ButtonTone::Secondary)
-                                .on_click(cx.listener(move |this, _, _, cx| this.set_archived(id, true, cx))),
-                        )
-                        .child(
-                            small_button("delete", "Supprimer", ButtonTone::Danger)
-                                .on_click(cx.listener(move |this, _, _, cx| this.move_to_trash(id, cx))),
-                        ),
+                        .child(small_button("item-actions", "•••", ButtonTone::Ghost)
+                            .debug_selector(|| "detail-actions".into())
+                            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                                this.open_item_actions(id, event.position(), window, cx);
+                            }))),
                 )
             })
     }
@@ -3603,7 +3748,7 @@ impl MainScreen {
 
     /// `.totp-row`: the current code, the seconds it has left, and the copy button.
     fn totp_row(&self, id: Uuid, uri: &str, cx: &mut Context<Self>) -> Div {
-        let copy = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(row_label("Mot de passe à usage unique"));
+        let copy = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(row_label(crate::language::tr("Verification code")));
         let mut actions = div().flex_none().flex().items_center().gap(px(8.));
         let copy = match totp_now(uri) {
             Ok(code) => {
@@ -3614,7 +3759,7 @@ impl MainScreen {
                 } else if seconds <= 10 {
                     AMBER
                 } else {
-                    0x34c759
+                    accent_color()
                 };
                 actions = actions
                     .child(icon_button("totp-large", paths::LARGE_TYPE, 15., secondary_color())
@@ -3624,7 +3769,7 @@ impl MainScreen {
                             .on_click(cx.listener(|this, _, window, cx| this.open_transfer(transfer::Kind::MoveCode, window, cx))))
                     })
                     .child(
-                        small_button("totp-copy", "Copier", ButtonTone::Secondary).on_click(
+                        small_button("totp-copy", crate::language::tr("Copy"), ButtonTone::Secondary).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if let Some(code) = this.current_totp(id, cx) {
                                     this.copy("Code 2FA", code, cx);
@@ -3642,7 +3787,7 @@ impl MainScreen {
                                 .font_family(FONT_MONO)
                                 .text_size(px(18.))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(ink_color()))
+                                .text_color(rgb(accent_color()))
                                 .child(tracked(&format_totp(&code.code), 0.72)),
                         )
                         .child(
@@ -3755,7 +3900,6 @@ impl Render for MainScreen {
             .when_some(self.modal.as_ref(), |root, modal| match modal {
                 Modal::Item(dialog) => root.child(self.item_dialog(dialog, cx)),
                 Modal::Media(form) => root.child(self.media_layer(form, cx)),
-                Modal::Picker(picker) => root.child(picker.clone()),
                 Modal::Editor(editor) => root.child(editor.clone()),
                 Modal::Transfer(dialog) => root.child(self.transfer_layer(dialog, cx)),
             })
@@ -4100,7 +4244,8 @@ fn item_row(item: Item, created_at: Option<u64>) -> ItemRow {
         vault_id: item.vault_id,
         kind: item.kind,
         has_passkey: !item.passkeys.is_empty(),
-        has_totp: item.totp_uri.is_some(),
+        has_totp: item.totp_uri.as_ref().is_some_and(|uri| !uri.is_empty()),
+        expiry: crate::expiry::earliest(&item.custom_fields),
         title: item.title,
         first_url,
         search,
@@ -4564,6 +4709,42 @@ mod tests {
             })
         };
 
+        use super::shortcuts::Quick;
+        assert_eq!(shown(cx, Nav::Quick(Quick::Codes)), 2);
+        screen.read_with(cx, |s, cx| {
+            assert_eq!(s.selected, Some(s.visible_items(cx)[0].id));
+            assert!(s.detail.as_ref().unwrap().totp_uri.is_some());
+        });
+        screen.update_in(cx, |s, w, cx| {
+            s.search.update(cx, |state, cx| state.replace_all("Messagerie", w, cx));
+        });
+        cx.run_until_parked();
+        screen.read_with(cx, |s, cx| {
+            assert!(s.visible_items(cx).is_empty());
+            assert!(s.detail.is_none());
+        });
+        assert_eq!(shown(cx, Nav::Quick(Quick::Codes)), 2);
+        screen.update_in(cx, |s, w, cx| {
+            s.toggle_filter(w, cx);
+            s.filter.update(cx, |state, cx| state.replace_all("Messagerie", w, cx));
+        });
+        cx.run_until_parked();
+        screen.update_in(cx, |s, w, cx| {
+            assert!(s.visible_items(cx).is_empty() && s.detail.is_none());
+            s.close_filter(w, cx);
+        });
+        assert_eq!(shown(cx, Nav::All), 8);
+        screen.update_in(cx, |s, w, cx| {
+            for v in &mut s.vaults { v.agents = vault_core::AgentAccess::None; }
+            s.select_nav(Nav::Quick(Quick::Agents), w, cx);
+            assert!(s.visible_items(cx).is_empty());
+            let vault = s.items[0].vault_id;
+            s.vaults.iter_mut().find(|v| v.id == vault).unwrap().agents = vault_core::AgentAccess::Read;
+            assert!(!s.visible_items(cx).is_empty());
+            assert!(s.visible_items(cx).iter().all(|i| i.vault_id == vault));
+            s.reload(cx);
+            s.select_nav(Nav::All, w, cx);
+        });
         // The star.
         let mail = id_of(cx, "Messagerie");
         screen.update(cx, |screen, cx| {
@@ -4581,6 +4762,7 @@ mod tests {
         });
         assert_eq!(toast(cx), crate::language::tr("Item archived"));
         assert!(screen.read_with(cx, |screen, _| screen.detail.is_none()));
+        assert_eq!(shown(cx, Nav::Quick(Quick::Codes)), 1);
         assert_eq!((shown(cx, Nav::All), shown(cx, Nav::Archived)), (7, 1));
         screen.update(cx, |screen, cx| screen.set_archived(bank, false, cx));
         assert_eq!((shown(cx, Nav::Archived), shown(cx, Nav::All)), (0, 8));
@@ -4699,6 +4881,48 @@ mod tests {
             assert_eq!((saved.urls.clone(), saved.tags.clone()), (stored.urls.clone(), stored.tags.clone()));
         });
 
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("recovery-toggle-2").expect("recovery codes").center();
+        cx.simulate_click(toggle, gpui_kit::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(screen.read_with(cx, |s, _| s.revealed.len()), 1);
+        screen.update_in(cx, |s,w,cx| {
+            s.vault.store().set_favorite(stored.id, true).unwrap();
+            s.reload(cx);
+            assert!(s.revealed.is_empty(), "a different revision must never inherit revealed fields");
+            s.select_item(mail, cx);
+            assert!(s.revealed.is_empty());
+            s.open_editor(ItemKind::Api, None, w, cx);
+        });
+        let api = editor(cx);
+        api.update_in(cx, |form,w,cx| {
+            form.type_in("title", "Temporary access", w, cx);
+            form.type_in(crate::language::tr("Expiration date"), "2026-02-31", w, cx);
+            form.submit(cx);
+            assert!(form.shown_error().is_some());
+        });
+        let tomorrow = screen.read_with(cx, |s,_| s.today.succ_opt().unwrap());
+        api.update_in(cx, |form,w,cx| {
+            form.type_in(crate::language::tr("Expiration date"), &tomorrow.to_string(), w, cx);
+            form.submit(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(shown(cx, Nav::Quick(Quick::Upcoming)), 1);
+        screen.read_with(cx, |s, cx| {
+            assert_eq!(s.visible_items(cx)[0].expiry, Some(tomorrow));
+            assert_eq!(s.detail.as_ref().unwrap().title, "Temporary access");
+        });
+        screen.update_in(cx, |s,w,cx| {
+            s.today = tomorrow.succ_opt().unwrap();
+            s.reload(cx);
+            assert!(s.detail.is_none());
+            assert!(s.visible_items(cx).is_empty());
+            s.select_nav(Nav::Quick(Quick::Expired), w, cx);
+            assert!(s.visible_items(cx).iter().any(|i| i.title == "Temporary access"));
+            s.today = chrono::Local::now().date_naive();
+            s.select_nav(Nav::All,w,cx);
+        });
+
         // Escape also closes a new form, where the caret is in the title, and the choice of a kind.
         screen.update_in(cx, |screen, window, cx| screen.open_editor(ItemKind::Login, None, window, cx));
         cx.run_until_parked();
@@ -4711,10 +4935,30 @@ mod tests {
 
         // "Nouvel élément": the kind is chosen first; a card keeps its fields in their sections.
         screen.update_in(cx, |screen, window, cx| screen.open_picker(window, cx));
-        let picker = screen.read_with(cx, |screen, _| match &screen.modal {
-            Some(Modal::Picker(picker)) => picker.clone(),
-            _ => panic!("the choice of a kind is not open"),
+        let picker = screen.read_with(cx, |screen, cx| {
+            let rail = screen.creation.as_ref().expect("the category rail is open").picker.clone();
+            assert_eq!(rail.read(cx).selected, Template::Native(ItemKind::Login));
+            rail
         });
+        let login = editor(cx);
+        login.update_in(cx, |form, window,cx| form.type_in("title","Unsaved example",window,cx));
+        picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(ItemKind::Api.into())));
+        cx.run_until_parked();
+        assert_ne!(editor(cx).entity_id(), login.entity_id());
+        for kind in [Template::Outdoor, Template::Passport, Template::Native(ItemKind::License)] {
+            picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(kind)));
+            cx.run_until_parked();
+            editor(cx).read_with(cx, |form, cx| assert_eq!(form.expiry_count(cx), 1));
+        }
+        picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(ItemKind::Login.into())));
+        cx.run_until_parked();
+        assert_eq!(editor(cx).entity_id(), login.entity_id());
+        login.read_with(cx, |form,cx| assert_eq!(form.request(cx).draft.title, "Unsaved example"));
+        picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(Template::Media)));
+        cx.run_until_parked();
+        screen.update_in(cx, |s,w,cx| assert!(s.cancel_media(w, cx)));
+        cx.run_until_parked();
+        assert_eq!(editor(cx).entity_id(), login.entity_id());
         picker.update(cx, |_, cx| cx.emit(PickerEvent::Choose(ItemKind::Card.into())));
         cx.run_until_parked();
         let form = editor(cx);

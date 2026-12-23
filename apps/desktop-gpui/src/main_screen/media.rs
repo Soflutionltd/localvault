@@ -87,7 +87,12 @@ impl MainScreen {
         let visible: Vec<_> = writable.into_iter().filter(|v| self.collections.shows(v.id)).collect();
         let destination = visible.iter().find(|v| v.kind == VaultKind::Personal).map(|v| v.id);
         let destinations = visible.into_iter().map(|v| (v.id, v.name.into())).collect();
-        self.close_modal(window, cx);
+        if self.creation.is_some() {
+            self._modal = None;
+            window.focus(&self.focus, cx);
+        } else {
+            self.close_modal(window, cx);
+        }
         self.popover = None;
         self.modal = Some(Modal::Media(Box::new(MediaImport {
             lifetime: Arc::new(()), destinations, destination, paths, running: false, completed: 0, errors: vec![],
@@ -97,7 +102,14 @@ impl MainScreen {
 
     pub(super) fn cancel_media(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(Modal::Media(form)) = &self.modal else { return false };
-        if !form.running { self.close_modal(window, cx) }
+        if !form.running {
+            if let Some(creation) = &self.creation {
+                let selected = creation.picker.read(cx).selected;
+                self.choose_draft(selected, window, cx);
+            } else {
+                self.close_modal(window, cx);
+            }
+        }
         true
     }
 
@@ -227,7 +239,7 @@ impl MainScreen {
         if !form.running {
             let mut actions = div().flex_none().flex().justify_end().gap(px(10.))
                 .child(button("cancel-media", if form.errors.is_empty() { "Annuler" } else { "Fermer" }, ButtonTone::Secondary, false)
-                    .on_click(cx.listener(|this, _, w, cx| this.close_modal(w, cx))));
+                    .on_click(cx.listener(|this, _, w, cx| { this.cancel_media(w, cx); })));
             if !form.paths.is_empty() && form.destination.is_some() {
                 actions = actions.child(button("save-media", "Chiffrer et enregistrer", ButtonTone::Primary, false)
                     .on_click(cx.listener(|this, _, w, cx| this.secure_media(w, cx))));

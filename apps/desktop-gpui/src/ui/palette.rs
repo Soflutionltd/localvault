@@ -37,7 +37,7 @@ pub fn window_color() -> u32 { choose(0xf5f5f7, 0x161618) }
 pub fn surface_color() -> u32 { choose(0xffffff, 0x242426) }
 pub fn subtle_color() -> u32 { choose(0xf2f2f7, 0x2c2c2e) }
 pub fn detail_color() -> u32 { choose(0xfbfbfd, 0x161618) }
-pub fn sidebar_color() -> u32 { choose(0xefeff3, 0x202024) }
+pub fn sidebar_color() -> u32 { choose(0xeff2f9, 0x202024) }
 pub fn panel_color() -> u32 { choose(0xffffff, 0x1c1c1e) }
 pub fn ink_color() -> u32 { choose(0x1d1d1f, 0xf5f5f7) }
 pub fn secondary_color() -> u32 { choose(0x6e6e73, 0x98989d) }

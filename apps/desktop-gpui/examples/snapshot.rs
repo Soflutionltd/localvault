@@ -38,6 +38,7 @@ pub(super) fn run() {
     std::fs::create_dir_all(&folder).expect("the folder for the pictures");
     let vault = folder.join("snapshot-vault").join("vault.db");
     let mut store = demo::open_demo_vault(&vault, "snapshot").expect("the demo vault");
+    let overview = std::env::args().nth(2).as_deref() == Some("--overview");
     let insights = std::env::args().nth(2).as_deref() == Some("--insights");
     let dark = std::env::args().nth(2).as_deref() == Some("--dark");
     let logos = dark || std::env::args().nth(2).as_deref() == Some("--logos");
@@ -95,6 +96,33 @@ pub(super) fn run() {
     if insights || cards || shortcuts || item_menu || move_item || passkeys {
         localvault_gpui::language::apply("fr");
     }
+    if overview {
+        localvault_gpui::language::apply("fr");
+        let vault = store.list_vaults().unwrap()[0].id;
+        let demo_code = store.list_all_items().unwrap().into_iter().find_map(|i| i.totp_uri);
+        for (name, days) in [("Service", Some(-3)), ("API", Some(9)), ("MonApp", None)] {
+            let field = if let Some(days) = days {
+                let date = chrono::Local::now().date_naive() + chrono::Duration::days(days);
+                vault_core::CustomField {
+                    name: "Date d’expiration".into(), kind: "date".into(), section: String::new(),
+                    value: date.to_string().into(),
+                }
+            } else {
+                vault_core::CustomField {
+                    name: "Codes de secours".into(), kind: "recovery_codes".into(), section: String::new(),
+                    value: r#"[{"code":"DEMO-0001","used":false},{"code":"DEMO-0002","used":true}]"#.to_owned().into(),
+                }
+            };
+            store.put_item(vault, vault_core::ItemDraft {
+                id: None, kind: if days.is_some() { vault_core::ItemKind::Api } else { vault_core::ItemKind::Login },
+                title: name.into(), username: "camille@example.com".into(),
+                urls: vec!["https://monapp.example".into()], password: "example-only".to_owned().into(),
+                totp_uri: if days.is_none() { demo_code.clone() } else { None },
+                notes: String::new().into(), custom_fields: vec![field], tags: vec!["Développement".into()],
+                favorite: days.is_none(), attachments: Vec::new(), passkeys: Vec::new(),
+            }).unwrap();
+        }
+    }
     let snapshot = Snapshot::read(store).expect("the vault's lists");
 
     let mut cx = VisualTestAppContext::with_asset_source(
@@ -104,7 +132,7 @@ pub(super) fn run() {
     cx.update(gpui_kit::init);
     let mut snapshot = Some(snapshot);
     let window = cx
-        .open_offscreen_window(size(px(1140.), px(760.)), |window, cx| {
+        .open_offscreen_window(if overview { size(px(1290.), px(822.)) } else { size(px(1140.), px(760.)) }, |window, cx| {
             let screen = cx.new(|cx| MainScreen::new(snapshot.take().expect("one window"), window, cx));
             cx.new(|cx| Root::new(screen, window, cx))
         })
@@ -132,6 +160,24 @@ pub(super) fn run() {
         settle(cx);
     };
 
+    if overview {
+        settle(&mut cx);
+        click(&mut cx, 380., 156.);
+        shoot(&mut cx, "home.png");
+        click(&mut cx, 100., 262.);
+        shoot(&mut cx, "agents.png");
+        click(&mut cx, 100., 377.);
+        shoot(&mut cx, "expired.png");
+        click(&mut cx, 100., 413.);
+        shoot(&mut cx, "upcoming.png");
+        click(&mut cx, 100., 228.);
+        shoot(&mut cx, "codes.png");
+        click(&mut cx, 1200., 26.);
+        shoot(&mut cx, "create.png");
+        click(&mut cx, 320., 210.);
+        shoot(&mut cx, "api.png");
+        return;
+    }
     if passkeys {
         settle(&mut cx);
         click(&mut cx, 382., 159.);

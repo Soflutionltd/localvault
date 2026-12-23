@@ -1,6 +1,4 @@
-//! The two windows that add or change an entry, copied from the web build's `drawItemModal()`:
-//! the choice of a kind, then the form. Neither touches the vault: the form hands what was
-//! typed to the main screen, which saves it.
+//! The category rail and item form edit temporary drafts. Only the main screen writes to the vault.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -96,251 +94,96 @@ impl Kept {
     }
 }
 
-fn kind_badge(kind: Template) -> Img {
-    kind.art(34.)
-}
-
-// ---- Choice of a kind ----------------------------------------------------------------------
-
 pub enum PickerEvent {
     Choose(Template),
-    /// "Importer depuis un navigateur ou gestionnaire".
     Import,
-    Close,
 }
 
-/// "Que souhaitez-vous ajouter ?": the kinds of entry, six at first.
 pub struct ItemPicker {
     search: Entity<InputState>,
-    more: bool,
+    pub(crate) selected: Template,
     _subscription: Subscription,
 }
 
 impl EventEmitter<PickerEvent> for ItemPicker {}
 
 impl ItemPicker {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = line("", "Rechercher une catégorie…", false, window, cx);
-        let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                if let Some(kind) = this.shown(cx).first() {
-                    cx.emit(PickerEvent::Choose(*kind));
-                }
+    pub fn new(selected: Template, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = line("", tr("Search categories"), false, window, cx);
+        let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) && let Some(kind) = this.shown(cx).first() {
+                cx.emit(PickerEvent::Choose(*kind));
             }
-            _ => cx.notify(),
+            cx.notify();
         });
-        search.update(cx, |state, cx| state.focus(window, cx));
-        Self { search, more: false, _subscription: subscription }
+        Self { search, selected, _subscription: subscription }
     }
 
-    fn query(&self, cx: &App) -> String {
-        self.search.read(cx).value().trim().to_lowercase()
+    fn label(kind: Template) -> &'static str {
+        if kind == Template::Native(ItemKind::Api) { tr("API key") } else { kind.shortcut_label() }
     }
 
     fn shown(&self, cx: &App) -> Vec<Template> {
-        let query = self.query(cx);
-        ALL
-            .into_iter()
-            .filter(|kind| {
-                if query.is_empty() {
-                    return self.more || kind.primary();
-                }
-                kind.label().to_lowercase().contains(&query)
-                    || kind.plural().to_lowercase().contains(&query)
-                    || kind.key().contains(&query)
-                    || (*kind == Template::Native(ItemKind::Login) && "connexion".contains(&query))
-            })
-            .collect()
+        let query = crate::main_screen::fold(&self.search.read(cx).value());
+        let mut ordered = ALL;
+        ordered.sort_by_key(|kind| match kind {
+            Template::Native(ItemKind::Login) => 0,
+            Template::Native(ItemKind::Api) => 1,
+            _ => 2,
+        });
+        ordered.into_iter().filter(|kind| {
+            [Self::label(*kind), kind.label(), kind.plural(), kind.key(), crate::language::translated(kind.plural(), "en")]
+                .iter().any(|label| crate::main_screen::fold(label).contains(&query))
+                || (*kind == Template::Native(ItemKind::Login) && "connexion".contains(&query))
+        }).collect()
     }
 }
 
 impl Render for ItemPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let searching = !self.query(cx).is_empty();
         let kinds = self.shown(cx);
-        let mut grid = div().p(px(1.)).pt(px(2.)).pb(px(2.)).flex().flex_col().gap(px(10.9));
-        for (row_index, chunk) in kinds.chunks(3).enumerate() {
-            let mut row = div().flex().gap(px(10.9));
-            for (column, kind) in chunk.iter().copied().enumerate() {
-                row = row.child(
-                    div()
-                        .id(("kind", row_index * 3 + column))
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .items_start()
-                        .gap(px(12.))
-                        .p(px(14.))
-                        .rounded(px(12.))
-                        .border_1()
-                        .border_color(neutral_tint(BORDER_STRONG_ALPHA))
-                        .bg(rgb(surface_color()))
-                        .shadow(shadow(1., 3., 0.05))
-                        .hover(|style| style.border_color(rgb(accent_color())).bg(rgb(crate::ui::hover_color())))
-                        .child(kind_badge(kind))
-                        .child(
-                            div()
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(ink_color()))
-                                .child(kind.label()),
-                        )
-                        .on_click(cx.listener(move |_, _, _, cx| cx.emit(PickerEvent::Choose(kind)))),
-                );
-            }
-            for _ in chunk.len()..3 {
-                // An empty place as wide as a card, so the last row keeps the columns.
-                row = row.child(div().flex_1().min_w_0().p(px(14.)).border_1().border_color(neutral_tint(0.)));
-            }
-            grid = grid.child(row);
-        }
+        let mut list = div().id("picker-kinds").flex_1().min_h_0().overflow_y_scroll().px(px(8.));
         if kinds.is_empty() {
-            grid = grid.child(
-                div()
-                    .py(px(24.))
-                    .text_center()
-                    .text_size(px(13.))
-                    .text_color(rgb(secondary_color()))
-                    .child("Aucune catégorie trouvée."),
-            );
+            list = list.child(div().p(px(12.)).text_size(px(13.)).text_color(rgb(secondary_color())).child(tr("No categories found.")));
         }
-        let mut hidden = div().flex().gap(px(6.)).opacity(0.72);
-        for kind in ALL.into_iter().filter(|kind| !kind.primary()) {
-            hidden = hidden.child(kind.art(17.));
+        for kind in kinds {
+            let selected = self.selected == kind;
+            list = list.child(div().id((ElementId::from("create"), kind.key()))
+                .debug_selector(move || format!("create-{}", kind.key()))
+                .flex().items_center().gap(px(9.)).h(px(36.)).px(px(9.)).rounded(px(8.))
+                .text_size(px(13.)).text_color(rgb(ink_color()))
+                .when(selected, |row| row.bg(rgba_hex(accent_color(),0.13)).text_color(rgb(accent_color())).font_weight(FontWeight::SEMIBOLD))
+                .when(!selected, |row| row.hover(|s| s.bg(neutral_tint(HOVER_ALPHA))))
+                .child(kind.art(20.)).child(div().min_w_0().truncate().child(Self::label(kind)))
+                .on_click(cx.listener(move |_,_,_,cx| cx.emit(PickerEvent::Choose(kind)))));
         }
-        backdrop("picker-backdrop")
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(PickerEvent::Close)))
-            .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" {
-                    cx.emit(PickerEvent::Close);
-                }
-            }))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close)))
-            .child(
-                div()
-                    .occlude()
-                    .w(px(620.))
-                    .max_h(relative(0.86))
-                    .flex()
-                    .flex_col()
-                    .gap(px(18.))
-                    .pt(px(20.))
-                    .px(px(26.))
-                    .pb(px(24.))
-                    .rounded(px(16.))
-                    .bg(rgb(surface_color()))
-                    .shadow(modal_shadow())
-                    .child(
-                        div().flex_none().flex().justify_end().mb(px(-10.)).child(
-                            icon_button("picker-close", paths::CLOSE, 16., secondary_color())
-                                .on_click(cx.listener(|_, _, _, cx| cx.emit(PickerEvent::Close))),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_center()
-                            .text_size(px(20.))
-                            .line_height(px(29.))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(ink_color()))
-                            .child("Que souhaitez-vous ajouter ?"),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(420.))
-                            .h(px(38.))
-                            .mx_auto()
-                            .relative()
-                            .flex()
-                            .items_center()
-                            .pl(px(32.))
-                            .pr(px(10.))
-                            .rounded(px(11.))
-                            .border_1()
-                            .border_color(neutral_tint(BORDER_STRONG_ALPHA))
-                            .bg(rgb(surface_color()))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .left(px(10.))
-                                    .top(px(11.))
-                                    .child(icon(paths::SEARCH, 14., tertiary_color())),
-                            )
-                            .child(bare_input(&self.search, 14., 24.)),
-                    )
-                    .child(
-                        div()
-                            .id("picker-kinds")
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(grid),
-                    )
-                    .when(!searching && !self.more, |modal| {
-                        modal.child(
-                            div()
-                                .id("more-kinds")
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .py(px(13.))
-                                .px(px(16.))
-                                .rounded(px(12.))
-                                .border_1()
-                                .border_color(neutral_tint(BORDER_STRONG_ALPHA))
-                                .bg(rgb(surface_color()))
-                                .text_size(px(13.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(ink_color()))
-                                .hover(|style| style.border_color(rgb(accent_color())).bg(rgb(crate::ui::hover_color())))
-                                .child("Plus de catégories")
-                                .child(hidden)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.more = true;
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .pt(px(15.))
-                            .border_t_1()
-                            .border_color(neutral_tint(BORDER_ALPHA))
-                            .flex()
-                            .justify_center()
-                            .child(
-                                div()
-                                    .id("picker-import")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.))
-                                    .py(px(6.))
-                                    .px(px(12.))
-                                    .rounded(px(8.))
-                                    .hover(|style| style.bg(rgba_hex(accent_color(), 0.08)))
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(PickerEvent::Import);
-                                    }))
-                                    .text_size(px(13.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(accent_color()))
-                                    .child(icon(paths::IMPORT, 15., accent_color()))
-                                    .child("Importer depuis un navigateur ou gestionnaire"),
-                            ),
-                    ),
-            )
+        div().w(px(218.)).h_full().flex_none().flex().flex_col().bg(rgb(crate::ui::sidebar_color()))
+            .border_r_1().border_color(neutral_tint(BORDER_ALPHA))
+            .child(div().m(px(10.)).h(px(32.)).flex_none().flex().items_center().gap(px(6.)).px(px(8.))
+                .bg(rgb(surface_color())).rounded(px(8.)).border_1().border_color(neutral_tint(BORDER_ALPHA))
+                .child(icon(paths::SEARCH,14.,secondary_color())).child(bare_input(&self.search,12.,22.)))
+            .child(list)
+            .child(div().id("picker-import").flex_none().h(px(42.)).px(px(17.)).flex().gap(px(8.)).items_center()
+                .text_size(px(13.)).text_color(rgb(accent_color())).border_t_1().border_color(neutral_tint(BORDER_ALPHA))
+                .hover(|style| style.bg(neutral_tint(HOVER_ALPHA)))
+                .child(icon(paths::IMPORT,15.,accent_color())).child(tr("Import"))
+                .on_click(cx.listener(|_,_,_,cx| cx.emit(PickerEvent::Import))))
     }
 }
 
 // ---- Form ----------------------------------------------------------------------------------
 
+pub(crate) fn agent_permission(access: vault_core::AgentAccess) -> &'static str {
+    match access {
+        vault_core::AgentAccess::None => tr("No access"),
+        vault_core::AgentAccess::Read => tr("Read only"),
+        vault_core::AgentAccess::Write => tr("Read and write"),
+    }
+}
+
 /// A vault the entry can be saved in.
 pub struct EditorVault {
+    pub agents: vault_core::AgentAccess,
     pub id: Uuid,
     pub name: SharedString,
     pub icon: Option<Arc<Image>>,
@@ -410,6 +253,7 @@ struct FieldDraft {
     section: Option<usize>,
     shown: bool,
     existing: bool,
+    initial_expiry: Option<SharedString>,
 }
 
 impl FieldDraft {
@@ -450,6 +294,7 @@ struct PasskeyDraft {
 }
 
 pub struct ItemEditor {
+    pub(crate) rail: Option<Entity<ItemPicker>>,
     passkeys: Vec<PasskeyDraft>,
     confirming_key: Option<usize>,
     logo: logos::LogoEditor,
@@ -491,12 +336,13 @@ pub struct ItemEditor {
 impl EventEmitter<EditorEvent> for ItemEditor {}
 
 /// `FIELD_TYPES`: kind, label in the menu, name given to the field, placeholder.
-const FIELD_TYPES: [(&str, &str, &str, &str); 23] = [
+const FIELD_TYPES: [(&str, &str, &str, &str); 24] = [
     ("text", "Text", "Text field", ""),
     ("password", "API key or token", "API key or token", ""),
     ("url", "URL", "Website", "https://example.com"),
     ("email", "Email", "Email", "name@example.com"),
     ("date", "Date", "Date", ""),
+    ("date", "Expiration date", "Expiration date", "YYYY-MM-DD"),
     ("totp", "One-time password", "", ""),
     (CODES_KIND, "Recovery codes (2FA)", "Recovery codes (2FA)", ""),
     ("password", "Password", "Password", ""),
@@ -645,7 +491,7 @@ impl ItemEditor {
         let mut kept = Kept::default();
         let title = kept.line(
             existing.map_or("", |item| item.title.as_str()),
-            &format!("Titre ({})", template.label()),
+            tr("Item name"),
             false,
             window,
             cx,
@@ -673,6 +519,7 @@ impl ItemEditor {
         });
         let subscription = cx.observe(&title, |_, _, cx| cx.notify());
         let mut editor = Self {
+            rail: None,
             logo: logos::LogoEditor::default(),
             confirming_key: None,
             passkeys: existing.into_iter().flat_map(|item| item.passkeys.iter().map(|key| PasskeyDraft {
@@ -777,9 +624,21 @@ impl ItemEditor {
         }
         // A sparse saved record still offers every empty slot when edited again.
         for (name, kind) in template.fields() {
-            if existing.is_none_or(|item| !item.custom_fields.iter().any(|field| field.name == *name)) {
+            if !editor.fields.iter().any(|field| {
+                let current = field.name.value(cx);
+                current.as_ref() == *name || (crate::expiry::is_expiry(name) && crate::expiry::is_expiry(&current))
+            }) {
                 editor.push_field(FieldSeed { name, fixed_name: false, kind, value: "", placeholder: "" }, None, window, cx);
             }
+        }
+        if matches!(kind, ItemKind::Api | ItemKind::Ssh | ItemKind::License | ItemKind::Login)
+            && !editor.fields.iter().any(|field| crate::expiry::is_expiry(&field.name.value(cx))) {
+            editor.push_field(FieldSeed { name: tr("Expiration date"), fixed_name: false, value: "",
+                kind: "date", placeholder: tr("YYYY-MM-DD") }, None, window, cx);
+        }
+        if kind == ItemKind::Api && existing.is_none() {
+            editor.push_field(FieldSeed { name: tr("Environment"), fixed_name: false,
+                value: "", kind: "text", placeholder: "" }, None, window, cx);
         }
         if editor.urls.is_empty() {
             editor.push_url("", window, cx);
@@ -829,6 +688,8 @@ impl ItemEditor {
     fn push_field(&mut self, seed: FieldSeed, section: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let FieldSeed { name, fixed_name, value, kind, placeholder } = seed;
         let key = self.key();
+        let initial_expiry = (matches!(kind, "date" | "monthYear" | "text" | "") && crate::expiry::is_expiry(name))
+            .then(|| SharedString::from(value.to_owned()));
         let value = if kind == CODES_KIND {
             let codes = parse_recovery_codes(value);
             let text = codes.iter().map(|entry| entry.code.as_str()).collect::<Vec<_>>().join("\n");
@@ -857,6 +718,7 @@ impl ItemEditor {
             section,
             shown: false,
             existing: false,
+            initial_expiry,
         });
     }
 
@@ -883,7 +745,7 @@ impl ItemEditor {
                 self.push_field(seed, Some(key), window, cx);
             }
             _ => {
-                self.push_field(FieldSeed { name: tr(name), fixed_name: false, value: "", kind, placeholder }, section, window, cx);
+                self.push_field(FieldSeed { name: tr(name), fixed_name: false, value: "", kind, placeholder: tr(placeholder) }, section, window, cx);
                 if let Some(field) = self.fields.last()
                     && let FieldValue::Line(input) = &field.value
                 {
@@ -933,6 +795,20 @@ impl ItemEditor {
         if self.logo.loading {
             return;
         }
+        for field in &self.fields {
+            if matches!(field.kind.as_str(), "date" | "text" | "monthYear" | "")
+                && crate::expiry::is_expiry(&field.name.value(cx))
+                && let FieldValue::Line(state) = &field.value
+            {
+                let value = state.read(cx).value();
+                if !value.trim().is_empty() && field.initial_expiry.as_ref() != Some(&value)
+                    && crate::expiry::parse(&value).is_none() {
+                    self.error = Some(tr("Use YYYY-MM-DD or MM/YYYY for the expiration date.").into());
+                    cx.notify();
+                    return;
+                }
+            }
+        }
         self.commit_tag(cx);
         let has_site = self.urls.iter().any(|(_, url)| looks_like_a_site(url.read(cx).value().trim()));
         if self.template == Template::Native(ItemKind::Login) && !has_site && !self.unfillable_confirmed {
@@ -965,6 +841,12 @@ impl ItemEditor {
         } else {
             cx.emit(EditorEvent::Close);
         }
+        cx.notify();
+    }
+
+    pub(crate) fn resume(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menus(cx);
+        self.title.update(cx, |title,cx| title.focus(window,cx));
         cx.notify();
     }
 
@@ -1676,6 +1558,9 @@ impl ItemEditor {
             .border_color(neutral_tint(BORDER_ALPHA))
             .bg(rgb(surface_color()))
             .child(picker)
+            .when(self.rail.is_some(), |footer| footer.child(div().flex_1())
+                .child(small_button("cancel-new",tr("Cancel"),ButtonTone::Secondary)
+                    .on_click(cx.listener(|_,_,_,cx| cx.emit(EditorEvent::Close)))))
             .child(
                 div()
                     .id("save")
@@ -1718,6 +1603,10 @@ impl ItemEditor {
         state.update(cx, |state, cx| state.set_value(text.to_string(), window, cx));
     }
 
+    pub(crate) fn expiry_count(&self, cx: &App) -> usize {
+        self.fields.iter().filter(|field| crate::expiry::is_expiry(&field.name.value(cx))).count()
+    }
+
     pub(crate) fn shown_error(&self) -> Option<SharedString> {
         self.error.clone()
     }
@@ -1739,7 +1628,7 @@ impl Rows {
 }
 
 impl Render for ItemEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let is_edit = self.id.is_some();
         let title = self.title.read(cx).value().to_string();
         let first_url = self.urls.first().map(|(_, url)| url.read(cx).value().trim().to_string()).unwrap_or_default();
@@ -1781,6 +1670,12 @@ impl Render for ItemEditor {
             body = body.child(small_button("organize-import", tr("Organize imported fields"), ButtonTone::Secondary)
                 .debug_selector(|| "organize-import".to_string())
                 .on_click(cx.listener(|this, _, window, cx| this.organize_import(window, cx))));
+        }
+        if matches!(self.kind, ItemKind::Api | ItemKind::Ssh) && let Some(vault) = self.chosen_vault() {
+            body = body.child(div().flex().flex_wrap().items_center().gap(px(8.)).text_size(px(12.5))
+                .child(icon(paths::SHIELD, 16., accent_color()))
+                .child(div().text_color(rgb(secondary_color())).child(tr("Vault agent rule")))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(agent_permission(vault.agents))));
         }
         body = body.child(self.main_card(cx));
         for section in &self.sections {
@@ -1857,22 +1752,9 @@ impl Render for ItemEditor {
                         this.favorite = !this.favorite;
                         cx.notify();
                     })),
-            )
-            .when_some(self.error.clone(), |body, message| {
-                body.child(
-                    div()
-                        .py(px(10.))
-                        .px(px(12.))
-                        .rounded(px(10.))
-                        .bg(rgba_hex(danger_color(), 0.1))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(danger_color()))
-                        .child(message),
-                )
-            });
+            );
 
-        let back = if is_edit {
+        let back = if is_edit || self.rail.is_some() {
             div().size(px(30.)).flex_none().into_any_element()
         } else {
             icon_button("editor-back", paths::ARROW_LEFT, 16., secondary_color())
@@ -1892,8 +1774,8 @@ impl Render for ItemEditor {
             div()
                 .occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_menus(cx)))
-                .w(px(600.))
-                .max_h(relative(0.88))
+                .w(px(if self.rail.is_some() { 844. } else { 600. }).min(window.viewport_size().width - px(24.)))
+                .max_h(relative(0.91))
                 .flex()
                 .flex_col()
                 .rounded(px(16.))
@@ -1910,32 +1792,37 @@ impl Render for ItemEditor {
                         .rounded_t(px(16.))
                         .border_b_1()
                         .border_color(neutral_tint(BORDER_ALPHA))
-                        .child(back)
+                        .when(self.rail.is_none(), |row| row.child(back))
                         .child(
                             div()
                                 .flex_1()
-                                .text_center()
-                                .text_size(px(15.5))
+                                .when(self.rail.is_none(), |title| title.text_center())
+                                .text_size(px(16.))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(ink_color()))
-                                .child(if is_edit { "Modifier l'élément" } else { "Nouvel élément" }),
+                                .child(tr(if is_edit { "Edit item" } else { "New item" })),
                         )
                         .child(
                             icon_button("editor-close", paths::CLOSE, 16., secondary_color())
                                 .on_click(cx.listener(|_, _, _, cx| cx.emit(EditorEvent::Close))),
                         ),
                 )
-                .child(
-                    div()
+                .child(div().flex().min_h_0()
+                    .when_some(self.rail.clone(), |row, rail| row.h((window.viewport_size().height * 0.9 - px(116.)).min(px(610.))).child(rail))
+                    .child(div()
                         .id("editor-body")
-                        .min_h_0()
+                        .flex_1().min_w_0().min_h_0()
                         .overflow_y_scroll()
                         .bg(rgb(detail_color()))
                         .py(px(18.))
                         .pl(px(22.))
                         .pr(px(37.))
                         .child(body),
-                )
+                ))
+                .when_some(self.error.clone(), |panel, message| {
+                    panel.child(div().flex_none().px(px(20.)).py(px(9.)).bg(rgba_hex(danger_color(), 0.1))
+                        .text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(rgb(danger_color())).child(message))
+                })
                 .when(self.moving(), |panel| {
                     panel.child(
                         div().flex_none().px(px(20.)).py(px(8.)).text_size(px(12.))
@@ -1965,9 +1852,9 @@ fn looks_like_a_site(text: &str) -> bool {
     first > 0 && host[first..].strip_prefix('.').is_some_and(|rest| label(rest) > 0)
 }
 
-struct RecoveryCode {
-    code: String,
-    used: bool,
+pub(crate) struct RecoveryCode {
+    pub(crate) code: String,
+    pub(crate) used: bool,
 }
 
 fn unique_codes(entries: impl IntoIterator<Item = RecoveryCode>) -> Vec<RecoveryCode> {
@@ -1980,7 +1867,7 @@ fn unique_codes(entries: impl IntoIterator<Item = RecoveryCode>) -> Vec<Recovery
 }
 
 /// `parseDesktopRecoveryCodes()`: the stored list, or what was pasted, one code per entry.
-fn parse_recovery_codes(raw: &str) -> Vec<RecoveryCode> {
+pub(crate) fn parse_recovery_codes(raw: &str) -> Vec<RecoveryCode> {
     let text = raw.trim();
     if text.is_empty() {
         return Vec::new();
