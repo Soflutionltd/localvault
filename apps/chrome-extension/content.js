@@ -213,6 +213,21 @@ function isForeignFrame(rulesText = "") {
   let fieldEdited = false;
   let inputRevision = 0;
   let codeRequest = 0;
+  let advanceRevision = 0;
+  // A page may submit synchronously from an input handler, before the
+  // preference lookup or our first timer. Never follow it with another click.
+  const cancelAdvance = () => { advanceRevision++; };
+  window.addEventListener("submit", cancelAdvance, true);
+  window.addEventListener("pagehide", cancelAdvance, true);
+  window.addEventListener("keydown", event => {
+    if (event.key === "Enter") cancelAdvance();
+  }, true);
+  window.addEventListener("click", event => {
+    const target = event.composedPath()[0];
+    if (target instanceof Element && target.closest('button, input[type="submit"], input[type="button"], [role="button"]')) {
+      cancelAdvance();
+    }
+  }, true);
   let currentGroup = "login";
   let currentDetailedKind = "ignore";
   let activeIndex = 0;
@@ -312,6 +327,7 @@ function isForeignFrame(rulesText = "") {
         if (activePasskeyReqId) replyPasskey(activePasskeyReqId, {action:"cancel"});
         suggestionGeneration++;
         codeRequest++;
+        cancelAdvance();
         remembered = null;
         lastLinkedItemId = null;
         pendingOtpConfirmation = null;
@@ -328,6 +344,7 @@ function isForeignFrame(rulesText = "") {
           scheduleRecoveryScan();
         }
       }
+      if (changes.lv_prefs || changes["autosubmit:" + autoSubmitDomain()]) cancelAdvance();
       if (!changes.lv_prefs?.newValue) return;
       const next = changes.lv_prefs.newValue;
       prefs = {
@@ -474,26 +491,7 @@ function isForeignFrame(rulesText = "") {
 
     const login = detect.pickLoginPairForField(controls, targetField);
 
-    // Ensure submitRoot contains the login submit button (without escaping a modal).
-    let submitRoot = container;
-    if (
-      submitRoot instanceof Element &&
-      !findLoginAdvanceButton(submitRoot, true, { allowDisabled: true })
-    ) {
-      let cur = composedParent(submitRoot);
-      let depth = 0;
-      while (cur && depth < 6) {
-        if (findLoginAdvanceButton(cur, true, { allowDisabled: true })) {
-          submitRoot = cur;
-          break;
-        }
-        if (cur === stopRoot) break;
-        cur = composedParent(cur);
-        depth += 1;
-      }
-    }
-
-    return { container, submitRoot, controls, login };
+    return { container, controls, login };
   }
 
   // Some sites keep autocomplete="one-time-code" when switching to a
@@ -2865,6 +2863,7 @@ function isForeignFrame(rulesText = "") {
     if (!options.fromFlow) closePopup();
     const requestedAt = inputRevision;
     const request = ++codeRequest;
+    const advance = ++advanceRevision;
     // Cancel automatic continuation before waiting for a manual selection.
     if (totpStep && !options.fromFlow && !options.automaticCode) {
       pendingOtpConfirmation = null;
@@ -2891,7 +2890,8 @@ function isForeignFrame(rulesText = "") {
     const includeLoginEmail = emailStep || loginNeedsEmail(resolveLoginContext(field).login.username?.element);
     sendRuntimeMessage({ cmd: "autofill_fill", itemId, includeLoginEmail }, (reply) => {
       if (options.fromFlow && !totpStep) pendingPasswordFields.delete(field);
-      if (request !== codeRequest || requestedAt !== inputRevision || !field?.isConnected) return;
+      if (request !== codeRequest || requestedAt !== inputRevision || advance !== advanceRevision ||
+          location.href !== url || !field?.isConnected) return;
       if (totpStep && !codeTargetActive(field)) return;
       const loginCtx = resolveLoginContext(field);
       const emailOnly = loginNeedsEmail(loginCtx.login.username?.element);
@@ -2931,6 +2931,7 @@ function isForeignFrame(rulesText = "") {
       const structured = { login: loginCtx.login };
       const isAutofillOnly = Boolean(item.autofill_only || hostStatus.browser_autofill_only);
       const shouldHideEye = Boolean(item.hide_page_eye || hostStatus.browser_hide_page_eye);
+      let loginTarget = null;
       let filledPassword = false;
       let filledTotp = false;
 
@@ -2945,7 +2946,7 @@ function isForeignFrame(rulesText = "") {
         if (!item.totp || (Number.isFinite(ttl) && ttl * 1000 <= Date.now() - started + 3000)) {
           if (item.totp && !options.refreshedCode) {
             setTimeout(() => {
-              if (codeTargetActive(codeField)) {
+              if (advance === advanceRevision && codeTargetActive(codeField)) {
                 revealAndFillLogin(itemId, field, totpStep, { ...options, rejectedCode, refreshedCode: true });
               }
             }, Math.max(0, ttl * 1000) + 100);
@@ -2980,6 +2981,13 @@ function isForeignFrame(rulesText = "") {
         ) {
           fillEmailOrUsername(structured.login.username.element, item.username, loginCtx.controls);
           autofilledLoginFields.add(structured.login.username.element);
+          loginTarget = structured.login.username.element;
+          if (!loginTarget.isConnected || loginTarget.value.trim().toLowerCase() !== item.username.trim().toLowerCase()) {
+            sendRuntimeMessage({ cmd: "clear-login-flow" });
+            closeQuickSignIn(false);
+            scheduleQuickSignInCheck();
+            return;
+          }
         }
         // The site's input handlers may restore the previous address synchronously.
         if (switchField && (!field.isConnected || !switchField.isConnected ||
@@ -2999,6 +3007,7 @@ function isForeignFrame(rulesText = "") {
           autofilledLoginFields.add(passwordTarget);
           highlightFilledControl(passwordTarget);
           filledPassword = true;
+          loginTarget = passwordTarget;
           if (isAutofillOnly) {
             protectAutofillPasswordField(passwordTarget);
             if (shouldHideEye) hideAdjacentPasswordToggle(passwordTarget);
@@ -3010,13 +3019,18 @@ function isForeignFrame(rulesText = "") {
           closeQuickSignIn(true);
           return;
         }
+        if (loginTarget && structured.login.username?.element.value && item.username &&
+            structured.login.username.element.value.trim().toLowerCase() !== item.username.trim().toLowerCase()) {
+          sendRuntimeMessage({ cmd: "clear-login-flow" });
+          return;
+        }
         if (item.totp && requestedAt === inputRevision && !hasEnteredCode(structured.login)) {
           filledTotp = fillTotpIntoStructured(structured, item.totp);
         }
       }
 
       if (!totpStep && (options.startFlow || options.fromFlow)) {
-        const needsNextStep = !filledPassword || Boolean(item.totp && !filledTotp);
+        const needsNextStep = loginTarget && (!filledPassword || Boolean(item.totp && !filledTotp));
         if (needsNextStep) {
           sendRuntimeMessage({
             cmd: "set-login-flow",
@@ -3038,17 +3052,14 @@ function isForeignFrame(rulesText = "") {
       remembered = filledTotp ? null : detect.remember(itemId, Date.now());
       closePopup();
       closeQuickSignIn(false);
+      if (advance !== advanceRevision || requestedAt !== inputRevision || location.href !== url) return;
       if (!totpStep) {
-        const submitTarget =
-          structured.login.password?.element ||
-          field ||
-          structured.login.username?.element ||
-          null;
-        if (submitTarget && !rejectedCode) {
+        if (loginTarget && !rejectedCode && loginTarget.value === (filledPassword ? item.password : item.username)) {
           maybeSubmit(
-            submitTarget,
+            loginTarget,
             Boolean(options.forceSubmit || isAutofillOnly),
-            loginCtx.submitRoot,
+            loginCtx.container,
+            structured.login.username?.element,
           );
         }
       } else if (filledTotp && !rejectedCode && !hasCodeError(field) && (options.autoAdvanceTotp || options.respectAutosubmitOnTotp)) {
@@ -4947,13 +4958,14 @@ function isForeignFrame(rulesText = "") {
           remembered = detect.remember(savedItemId, Date.now());
         }
         scanAndPlaceIcons();
+        const advance = ++advanceRevision;
         const filledTarget = code ? fillTotpOnPageAndGetTarget(code) : null;
         statusLine.style.display = "block";
         statusLine.style.color = "#16a34a";
         const verb = replaceMode ? "2FA remplacée" : isNew ? "Identifiant + 2FA enregistrés" : "2FA liée";
         if (filledTarget) {
           pendingOtpConfirmation = null;
-          autoAdvanceTotpConfirmation(filledTarget);
+          if (advance === advanceRevision) autoAdvanceTotpConfirmation(filledTarget);
           statusLine.textContent = `${verb} · Code ${code.slice(0, 3)} ${code.slice(3)} rempli et validé.`;
         } else if (savedItemId) {
           pendingOtpConfirmation = {
@@ -5317,11 +5329,20 @@ function isForeignFrame(rulesText = "") {
     if (!bannerHost.isConnected) document.documentElement.append(bannerHost);
   }
 
+  function advanceControls(root) {
+    const selector = "button, input[type='submit'], input[type='button'], [role='button']";
+    const controls = [...queryOpen(root, selector)];
+    if (root instanceof HTMLFormElement) {
+      for (const control of root.elements) {
+        if (!root.contains(control) && control.matches(selector)) controls.push(control);
+      }
+    }
+    return controls.filter(control => control.type !== "reset" && !control.closest("a[href]"));
+  }
+
   function findTotpConfirmButton(root, { allowDisabled = false } = {}) {
     if (!root || typeof root.querySelectorAll !== "function") return null;
-    const candidates = [
-      ...queryOpen(root, "button, input[type='submit'], input[type='button'], [role='button']"),
-    ];
+    const candidates = advanceControls(root);
     for (const candidate of candidates) {
       if (!(candidate instanceof HTMLElement)) continue;
       if (candidate.closest('[aria-hidden="true"], [hidden], [inert]')) continue;
@@ -5353,34 +5374,30 @@ function isForeignFrame(rulesText = "") {
     return null;
   }
 
-  function resolveTotpConfirmRoot(totpEl) {
-    if (!(totpEl instanceof Element)) return document;
-    const modalRoot = totpEl.closest('dialog, [role="dialog"], [aria-modal="true"]');
-    if (modalRoot && findTotpConfirmButton(modalRoot, { allowDisabled: true })) {
-      return modalRoot;
-    }
-    if (totpEl.form && findTotpConfirmButton(totpEl.form, { allowDisabled: true })) {
-      return totpEl.form;
-    }
-    let cur = totpEl.parentElement;
-    let depth = 0;
-    while (cur && depth < 10) {
-      if (findTotpConfirmButton(cur, { allowDisabled: true })) return cur;
-      if (cur === modalRoot || cur === document.body) break;
-      cur = cur.parentElement;
-      depth += 1;
-    }
-    return modalRoot || totpEl.form || document;
+  // Never search the entire page or leave an unowned group to find a
+  // generic "Next" button. A native form may own an external submitter.
+  function advanceRoot(field, pairContainer) {
+    const owner = credentialForm(field) || findModalContainer(field);
+    if (owner) return owner;
+    const group = composedClosest(field, 'fieldset, [role="group"]');
+    const root = group || (pairContainer instanceof Element ? pairContainer : composedParent(field));
+    if (!root || root === document.body || root === document.documentElement) return null;
+    return root;
+  }
+
+  // Use the same host key as the site switch in the action popup.
+  function autoSubmitDomain() {
+    return detect.localProject(location.href) || location.hostname.toLowerCase().replace(/^www\./, "");
   }
 
   function maybeAutoAdvanceTotp(totpEl) {
     if (foreign || !(totpEl instanceof Element)) return;
-    const requestedAt = inputRevision;
-    const domain = detect.localProject(location.href) || (rules.length >= 1000
-      ? detect.registrableDomain(location.hostname, rules)
-      : location.hostname.toLowerCase().replace(/^www\./, ""));
+    const advance = advanceRevision;
+    const url = location.href;
+    const value = totpEl.value;
+    const domain = autoSubmitDomain();
     sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
-      if (enabled === true && requestedAt === inputRevision) {
+      if (enabled === true && advance === advanceRevision && url === location.href && value === totpEl.value) {
         autoAdvanceTotpConfirmation(totpEl);
       }
     });
@@ -5388,32 +5405,13 @@ function isForeignFrame(rulesText = "") {
 
   function autoAdvanceTotpConfirmation(totpEl) {
     if (foreign || !(totpEl instanceof Element)) return;
-    const requestedAt = inputRevision;
-    const root = resolveTotpConfirmRoot(totpEl);
-    const html = root instanceof HTMLElement ? root.innerHTML : "";
-    if (detect.hasCaptcha(html)) return;
-    const emptyRequired = [...root.querySelectorAll("input[required]")].some(
-      (input) => input instanceof HTMLInputElement && isFieldVisible(input) && !input.value.trim(),
-    );
-    if (emptyRequired) return;
+    const root = advanceRoot(totpEl);
+    if (!root || advanceBlocked(root)) return;
 
-    let attempts = 0;
-    const maxAttempts = 22;
-    const tryClick = () => {
-      attempts += 1;
-      if (root instanceof Element && !root.isConnected) return;
-      if (!totpEl.isConnected || requestedAt !== inputRevision || hasCodeError(totpEl)) return;
-      const btn = findTotpConfirmButton(root, { allowDisabled: false });
-      if (btn instanceof HTMLElement && btn.isConnected) {
-        btn.click();
-        return;
-      }
-      if (attempts < maxAttempts) {
-        setTimeout(tryClick, 65);
-      }
-    };
-    // Let React/SPA controlled inputs commit the 6-digit code and enable "Suivant".
-    setTimeout(tryClick, 70);
+    waitForAdvance(totpEl, root, advanceRevision, () => {
+      if (hasCodeError(totpEl)) return null;
+      return findTotpConfirmButton(root) || undefined;
+    });
   }
 
   function scheduleOtpConfirmationCheck() {
@@ -5456,20 +5454,19 @@ function isForeignFrame(rulesText = "") {
           null;
         if (!targetEl || hasEnteredCode(latestStructured.login)) return;
 
+        const advance = ++advanceRevision;
         if (fillTotpIntoStructured(latestStructured, freshCode)) {
           filledAt = Date.now();
           scanAndPlaceIcons();
           repositionAllBadges();
-          autoAdvanceTotpConfirmation(targetEl);
+          if (advance === advanceRevision) autoAdvanceTotpConfirmation(targetEl);
         }
       });
     }, 80);
   }
 
   function findLoginAdvanceButton(root, allowNext, { allowDisabled = false } = {}) {
-    const candidates = [
-      ...queryOpen(root, "button, input[type='submit'], input[type='button'], [role='button']"),
-    ];
+    const candidates = advanceControls(root);
     const nextPattern = /^(suivant|next|continuer|continue|poursuivre|valider)$/i;
     for (const candidate of candidates) {
       if (!(candidate instanceof HTMLElement)) continue;
@@ -5496,85 +5493,102 @@ function isForeignFrame(rulesText = "") {
         ""
       ).trim();
       if (!label) continue;
-      if (detect.isThirdPartySignInLabel(label)) continue;
-      if (detect.isSubmitLabel(label)) return candidate;
-      if (allowNext && nextPattern.test(label)) return candidate;
+      const action = label.replace(/[’‘]/g, "'").replace(/\s+/g, " ").replace(/\s*[→›»]+$/, "").trim();
+      if (detect.isThirdPartySignInLabel(action)) continue;
+      if (detect.isSubmitLabel(action)) return candidate;
+      if (allowNext && nextPattern.test(action)) return candidate;
     }
     return null;
   }
 
-  function maybeSubmit(field, forceSubmit = false, submitRoot = null) {
-    if (foreign) return;
-    const requestedAt = inputRevision;
+  function advanceBlocked(root) {
+    const scope = root instanceof HTMLElement ? root : document.body;
+    const required = queryOpen(scope, "input[required], select[required], textarea[required]");
+    return detect.hasCaptcha(scope.innerHTML) || required.some(input =>
+      input.willValidate && isElementVisible(input) && (!input.validity.valid || !input.value.trim()));
+  }
+
+  function sameLoginDestination(form, button) {
+    if (button.hasAttribute("formaction") && !button.formAction) return false;
+    const action = button.hasAttribute("formaction") ? button.formAction : form?.action;
+    if (!action) return true;
+    try {
+      const destination = new URL(action, location.href);
+      if (destination.protocol !== location.protocol) return false;
+      if (/^[\d.]+$/.test(location.hostname) || detect.localProject(location.href)) {
+        return destination.origin === location.origin;
+      }
+      const host = location.hostname.toLowerCase();
+      return destination.hostname === host || (rules.length >= 1000 &&
+        detect.registrableDomain(destination.hostname, rules) === detect.registrableDomain(host, rules));
+    } catch {
+      return false;
+    }
+  }
+
+  // Wait only for readiness. undefined means not ready, null stops the
+  // attempt. Consume the attempt before dispatching any page events.
+  function waitForAdvance(field, root, advance, findButton) {
+    const value = field.value;
+    const url = location.href;
     const form = field.form;
-    if (form && form.action) {
-      try {
-        const actionHost = new URL(form.action, location.href).hostname.toLowerCase();
-        const currentHost = location.hostname.toLowerCase();
-        if (rules.length >= 1000) {
-          const domain = detect.registrableDomain(currentHost, rules);
-          if (detect.registrableDomain(actionHost, rules) !== domain) return;
-        } else if (actionHost && actionHost !== currentHost) {
-          return;
-        }
-      } catch {
+    const deadline = performance.now() + 1500;
+    const check = () => {
+      if (advance !== advanceRevision || performance.now() > deadline || foreign || pageExcluded ||
+          !prefs.desktopIntegration || url !== location.href || !root.isConnected ||
+          !field.isConnected || field.form !== form || !value || field.value !== value ||
+          !isFieldVisible(field) || (root !== form && root instanceof Element && !composedContains(root, field))) return;
+      const button = findButton();
+      if (button === undefined) {
+        setTimeout(check, 75);
         return;
       }
-    }
-
-    const executeSubmit = (enabled) => {
-      if (enabled !== true) return;
-      // Give React/SPA controlled inputs one frame to commit filled values and enable the submit button.
-      setTimeout(() => {
-        if (requestedAt !== inputRevision || !field.isConnected) return;
-        const root = submitRoot || form || document;
-        if (root instanceof Element && !root.isConnected) return;
-        const text =
-          root instanceof HTMLElement ? root.innerText || "" : document.body?.innerText || "";
-        const html = root instanceof HTMLElement ? root.innerHTML : "";
-        const emptyRequired = [...root.querySelectorAll("input[required]")].some(
-          (input) => input instanceof HTMLInputElement && isFieldVisible(input) && !input.value,
-        );
-        const visiblePasswords = [...root.querySelectorAll('input[type="password"]')].filter(
-          isFieldVisible,
-        );
-        const emptyVisiblePassword = visiblePasswords.some((pw) => !pw.value);
-        const hasNewPassword = visiblePasswords.some(
-          (pw) => detect.classifyDetailedField(describeElement(pw)) === "new-password",
-        );
-        const button = findLoginAdvanceButton(root, true);
-        const signup = detect.isSignupContext({
-          text,
-          hasLoginSubmit: Boolean(button),
-          passwordCount: visiblePasswords.length,
-          hasNewPassword,
-        });
-        if (
-          !detect.shouldAutoSubmit({
-            enabled: true,
-            signup,
-            captcha: detect.hasCaptcha(html),
-            emptyRequired: emptyRequired || emptyVisiblePassword,
-          })
-        ) {
-          return;
-        }
-        if (button instanceof HTMLElement && button.isConnected) {
-          button.click();
-        }
-      }, 90);
+      if (!button?.isConnected || credentialForm(button) !== credentialForm(field) ||
+          findModalContainer(button) !== findModalContainer(field) || advanceBlocked(root) ||
+          (button.hasAttribute("form") && button.form !== form) ||
+          !sameLoginDestination(form, button) || button.matches(":disabled, [aria-disabled=true]") ||
+          getComputedStyle(button).pointerEvents === "none") return;
+      cancelAdvance();
+      button.click();
     };
+    setTimeout(check, 90);
+  }
 
+  function maybeSubmit(field, forceSubmit, submitRoot, username) {
+    if (foreign) return;
+    const advance = advanceRevision;
+    const root = advanceRoot(field, submitRoot);
+    if (!root) return;
+    const originalValue = field.value;
+    const originalUsername = username?.value;
+    const originalUrl = location.href;
+    const executeSubmit = (enabled) => {
+      if (enabled !== true || advance !== advanceRevision || location.href !== originalUrl ||
+          field.value !== originalValue) return;
+      waitForAdvance(field, root, advance, () => {
+        if (username && (!username.isConnected || username.value !== originalUsername)) return null;
+        if (hasVisibleLoginError() || field.getAttribute("aria-invalid") === "true") return null;
+        const button = findLoginAdvanceButton(root, true, { allowDisabled: true });
+        if (!button || button.matches(":disabled, [aria-disabled=true]") ||
+            getComputedStyle(button).pointerEvents === "none") return undefined;
+        const container = root instanceof HTMLElement ? root : document.body;
+        const passwords = queryOpen(root, 'input[type="password"]').filter(isFieldVisible);
+        const signup = hasSignupHeading(container, true) || detect.isSignupContext({
+          text: container.innerText || "",
+          hasLoginSubmit: true,
+          passwordCount: passwords.length,
+          hasNewPassword: passwords.some(pw => detect.classifyDetailedField(describeElement(pw)) === "new-password"),
+        });
+        if (signup || passwords.some(pw => !pw.value)) return null;
+        return button;
+      });
+    };
     if (forceSubmit) {
       executeSubmit(true);
       return;
     }
-    const domain = detect.localProject(location.href) || (rules.length >= 1000
-      ? detect.registrableDomain(location.hostname, rules)
-      : location.hostname.toLowerCase().replace(/^www\./, ""));
-    sendRuntimeMessage({ cmd: "autosubmit", domain }, (enabled) => {
-      executeSubmit(enabled === true);
-    });
+    const domain = autoSubmitDomain();
+    sendRuntimeMessage({ cmd: "autosubmit", domain }, executeSubmit);
   }
 
   function hasVisibleSignOut() {
@@ -5630,7 +5644,7 @@ function isForeignFrame(rulesText = "") {
 
     // If only username/email is visible (multi-step login), require a login/next submit control
     if (!pw && !totpField) {
-      const hasAdvance = Boolean(findLoginAdvanceButton(primaryField.form || document, true));
+      const hasAdvance = Boolean(findLoginAdvanceButton(primaryField.form || document, true, { allowDisabled: true }));
       if (!hasAdvance) return null;
     }
     return { primaryField, usernameField: user, passwordField: pw, totpField };
@@ -6341,7 +6355,7 @@ function isForeignFrame(rulesText = "") {
           if (pendingPasswordFields.has(pwEl)) return;
           // A reset or remounted field is not evidence that the site rejected
           // this account. End the attempt without retrying or covering its own error.
-          if (flow.passwordDone || !canContinuePasswordStep(pwEl, flow.username)) {
+          if (flow.passwordDone || hasVisibleLoginError() || !canContinuePasswordStep(pwEl, flow.username)) {
             sendRuntimeMessage({ cmd: "clear-login-flow" });
             return;
           }
@@ -6427,6 +6441,7 @@ function isForeignFrame(rulesText = "") {
       const password = isPasswordInput(target, kind);
       if (!isProgrammaticFill) {
         inputRevision++;
+        cancelAdvance();
         manuallyEdited.add(target);
         autofilledLoginFields.delete(target);
         if (!password && ["username", "email"].includes(kind)) {

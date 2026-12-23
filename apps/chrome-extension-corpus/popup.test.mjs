@@ -2062,6 +2062,163 @@ for (const scenario of ['empty', 'passkey', 'prefilled']) {
   });
 }
 
+async function withDelayedLogin(check) {
+  const item = {id:'login', kind:'login', username:'demo@example.org', password:'example', has_password:true};
+  const fixture = {accounts:[], vaults:[], items:[item]};
+  await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+  const page = await session.open('36-delayed-login.html');
+  const run = code => page.inExtension('LocalVault',code,8000);
+  try {
+    await page.evaluate(`window.submissions = 0;
+      const form = document.querySelector('form');
+      form.onsubmit = event => { event.preventDefault(); window.submissions++; };
+      form.querySelector('#password').addEventListener('input', () => {
+        setTimeout(() => { form.querySelector('button').disabled = false; }, 320);
+      });`);
+    await run('return fieldMenu.badges()');
+    await check(page, run);
+  } finally {
+    await page.close();
+    await control.evaluate("return chrome.storage.local.remove('fixture')");
+  }
+}
+
+test('one-shot inline choice waits for a delayed button and stops after rejection', () => withDelayedLogin(async (page,run) => {
+  await page.evaluate(`const form = document.querySelector('form');
+    form.addEventListener('submit', () => {
+      form.querySelector('#password').value = '';
+      form.insertAdjacentHTML('beforeend', '<p role="alert">Mot de passe incorrect</p>');
+      form.querySelector('#password').focus();
+    });`);
+  await run('fieldMenu.startLogin()');
+  for (let i=0; i<60 && !await run('return fieldMenu.addresses().length'); i++) await wait(35);
+  await run('fieldMenu.clickFirstLogin()');
+  await wait(1900);
+  assert.deepEqual(await page.evaluate('[window.submissions, document.querySelector("#password").value]'), [1,'']);
+}));
+
+test('one-shot quick sign-in waits for a delayed Valider button', () => withDelayedLogin(async (page,run) => {
+  await page.evaluate("document.querySelector('button').textContent = 'Valider'");
+  await waitForCodeBanner(run,true);
+  await run("fieldMenu.quickSelect('login')");
+  await wait(900);
+  assert.equal(await page.evaluate('window.submissions'), 1);
+}));
+
+test('one-shot sign-in respects a site that already submitted during fill', () => withDelayedLogin(async (page,run) => {
+  await page.evaluate(`const button = document.querySelector('button');
+    button.disabled = false;
+    button.textContent = 'Sign in';
+    document.querySelector('#password').oninput = () => button.form.requestSubmit();`);
+  await run("fieldMenu.fillLogin('password',{startFlow:true})");
+  await wait(700);
+  assert.equal(await page.evaluate('window.submissions'), 1);
+}));
+
+test('one-shot Enter advances once per distinct step, even if the password form returns', () => withDelayedLogin(async (page,run) => {
+  await page.evaluate(`const form = document.querySelector('form');
+    form.innerHTML = '<input name="username" autocomplete="username"><button disabled>Suivant →</button>';
+    form.querySelector('input').oninput = () => setTimeout(() => { form.querySelector('button').disabled = false; }, 250);
+    form.addEventListener('submit', () => {
+      form.innerHTML = '<p>demo@example.org</p><input type="password" id="password" autocomplete="current-password"><button>Se connecter</button>';
+    });`);
+  await run('fieldMenu.openUsername()');
+  for (let i=0; i<60 && !await run('return fieldMenu.addresses().length'); i++) await wait(35);
+  assert.equal(await run('return fieldMenu.enterConsumed()'),true);
+  for (let i=0; i<50 && await page.evaluate('window.submissions')<2; i++) await wait(50);
+  await wait(650);
+  assert.deepEqual(await page.evaluate('[window.submissions, document.querySelector("#password")?.value]'), [2,'']);
+  assert.equal(await run('return fieldMenu.flowActive()'),false);
+}));
+
+for (const [reason,change] of [
+  ['manual edit', "field.value = 'changed'; field.dispatchEvent(new Event('input',{bubbles:true}))"],
+  ['visible refusal', "form.insertAdjacentHTML('beforeend','<p role=alert>Invalid credentials</p>')"],
+  ['other destination', "form.querySelector('button').setAttribute('formaction','https://other.invalid/')"],
+  ['registration', "form.insertAdjacentHTML('afterbegin','<h1>Créer un compte</h1>')"],
+  ['captcha', "form.insertAdjacentHTML('beforeend','<div class=captcha></div>')"],
+  ['missing consent', "form.insertAdjacentHTML('beforeend','<input type=checkbox required>')"],
+  ['navigation', "history.replaceState(null,'','/different')"],
+]) {
+  test('one-shot cancels pending submission after ' + reason, () => withDelayedLogin(async (page,run) => {
+    await page.evaluate(`const field = document.getElementById('password');
+      const form = field.form;
+      field.addEventListener('input', () => setTimeout(() => { ${change} }, 160), {once:true});`);
+    await run("fieldMenu.fillLogin('password',{startFlow:true})");
+    await wait(720);
+    assert.ok(await page.evaluate('document.getElementById("password").value.length'));
+    assert.equal(await page.evaluate('window.submissions'),0);
+  }));
+}
+
+for (const inside of [false, true]) {
+  test('one-shot confines a formless login to its own group, inside=' + inside, () => withDelayedLogin(async (page,run) => {
+    await page.evaluate(`const form = document.querySelector('form');
+      const group = document.createElement('div');
+      group.append(...form.querySelectorAll('label'));
+      form.replaceWith(group);
+      const button = document.createElement('button');
+      button.textContent = 'Valider';
+      button.onclick = () => window.submissions++;
+      (${inside} ? group : document.body).append(button);`);
+    await run("fieldMenu.fillLogin('password',{startFlow:true})");
+    await wait(650);
+    assert.deepEqual(await page.evaluate('[document.getElementById("password").value,window.submissions]'),['example',Number(inside)]);
+  }));
+}
+
+test('one-shot never submits a restored account', () => withDelayedLogin(async (page,run) => {
+  await page.evaluate(`const user = document.querySelector('[name=username]');
+    user.oninput = () => { user.value = 'different@example.org'; };`);
+  await run("fieldMenu.fillLogin('password',{startFlow:true})");
+  await wait(720);
+  assert.deepEqual(await page.evaluate('[document.getElementById("password").value,window.submissions]'),['',0]);
+}));
+
+for (const [label,html] of [
+  ['external action','<button type="button">Valider</button>'],
+  ['navigation link','<a href="#unrelated" role="button">Valider</a>'],
+]) {
+  test('one-shot never follows an unrelated ' + label, () => withDelayedLogin(async (page,run) => {
+    await page.evaluate(`const form = document.querySelector('form');
+      form.querySelector('button').hidden = true;
+      form.insertAdjacentHTML('${label === 'external action' ? 'afterend' : 'beforeend'}','${html}');
+      document.querySelector('[type=button], [role=button]').onclick = e => { e.preventDefault(); window.submissions++; };`);
+    await run("fieldMenu.fillLogin('password',{startFlow:true})");
+    await wait(720);
+    assert.deepEqual(await page.evaluate('[document.getElementById("password").value,window.submissions]'),['example',0]);
+  }));
+}
+
+for (const captcha of [false,true]) {
+  test('one-shot waits for code verification with late captcha=' + captcha, () => withAuthenticator(async (page,run) => {
+    await page.evaluate(`document.querySelector('[role=alert]').remove();
+      const otp = document.getElementById('otp');
+      otp.value = '';
+      const button = otp.form.querySelector('button');
+      button.disabled = true;
+      otp.oninput = () => setTimeout(() => {
+        if (${captcha}) otp.form.insertAdjacentHTML('beforeend','<div class=captcha></div>');
+        button.disabled = false;
+      },320);`);
+    await run('fieldMenu.fillCode()');
+    await wait(800);
+    assert.deepEqual(await page.evaluate('[document.getElementById("otp").value,window.submissions]'),['123456',captcha ? 0 : 1]);
+  }));
+}
+
+test('one-shot respects the site opt-out', () => withDelayedLogin(async (page,run) => {
+  const key = 'autosubmit:127.0.0.1';
+  await control.evaluate(`return chrome.storage.local.set({'${key}':false})`);
+  try {
+    await run("fieldMenu.fillLogin('password',{startFlow:true})");
+    await wait(720);
+    assert.deepEqual(await page.evaluate('[window.submissions, document.getElementById("password").value]'),[0,'example']);
+  } finally {
+    await control.evaluate(`return chrome.storage.local.remove('${key}')`);
+  }
+}));
+
 test('a returned password field stops silently and still allows manual selection', async () => {
   const item = {id:'login', kind:'login', username:'demo@example.org', password:'example', has_password:true};
   const fixture = {accounts:[], vaults:[], items:[item]};
