@@ -2010,17 +2010,15 @@ fn parse_recovery_codes(raw: &str) -> Vec<RecoveryCode> {
     for piece in text.split(['\r', '\n', ',', ';', '\t']) {
         let piece = piece.trim();
         // A list marker ("1.", "-", "•") goes, when at least four letters or digits follow.
-        let characters: Vec<char> = piece.chars().collect();
-        let marker = characters
-            .iter()
-            .take_while(|c| c.is_ascii_digit() || c.is_whitespace() || matches!(c, '.' | ')' | '-' | '•' | '*'))
-            .count();
-        let skipped = (1..=marker)
-            .rev()
-            .find(|cut| characters.len() >= cut + 4 && characters[*cut..cut + 4].iter().all(char::is_ascii_alphanumeric))
-            .unwrap_or(0);
-        let cleaned: String = characters[skipped..].iter().collect();
-        let cleaned = cleaned.trim();
+        // A numeric code is not a list index. Require punctuation after the index.
+        let suffix = piece.trim_start_matches(|c: char| c.is_ascii_digit());
+        let cleaned = if let Some(rest) = piece.strip_prefix(['•', '-', '*']) {
+            rest.trim_start()
+        } else if suffix.len() < piece.len() {
+            suffix.strip_prefix(['.', ')']).map_or(piece, str::trim_start)
+        } else {
+            piece
+        };
         if cleaned.is_empty() {
             continue;
         }
@@ -2154,6 +2152,14 @@ mod tests {
         assert!(!looks_like_a_site("localhost"));
         assert!(!looks_like_a_site("https://intranet"));
         assert!(!looks_like_a_site(""));
+    }
+
+    #[test]
+    fn numeric_recovery_codes_keep_every_digit_including_leading_zeroes() {
+        let raw = "001234567\n2. 000123456\n• 1234-5678\n987654321";
+        let entries = parse_recovery_codes(raw);
+        assert_eq!(entries.iter().map(|e| e.code.as_str()).collect::<Vec<_>>(),
+            ["001234567", "000123456", "1234-5678", "987654321"]);
     }
 
     #[test]
