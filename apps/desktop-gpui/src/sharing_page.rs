@@ -31,7 +31,6 @@ use crate::vault_dialogs::{Proof, ProofDialog, ProofEvent, ProofRequest, vault_p
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
     People,
-    Integrations,
     Apps,
 }
 
@@ -822,26 +821,6 @@ impl SharingPage {
         self.ask("Accepter le coffre".into(), detail, &transfer.account_id, pending, window, cx);
     }
 
-    // ---- Access of a vault -----------------------------------------------------------------
-
-    /// `saveAccess()`: the apps the vault opens in and what agents may do, with one of them changed.
-    fn save_access(&mut self, change: impl FnOnce(&mut crate::share_data::Access), window: &mut Window, cx: &mut Context<Self>) {
-        let Some(vault) = self.vault().cloned() else {
-            return;
-        };
-        let mut access = vault.access;
-        change(&mut access);
-        let command = Command::SetVaultAccess {
-            vault_id: vault.id,
-            desktop: access.desktop,
-            mobile: access.mobile,
-            browser: access.browser,
-            cli: access.cli,
-            agents: access.agents,
-        };
-        self.act(command, "Accès du coffre mis à jour.", window, cx);
-    }
-
     // ---- Drawing ---------------------------------------------------------------------------
 
     fn close_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -1345,7 +1324,7 @@ impl SharingPage {
 
     fn tabs(&self, tab: Tab, cx: &mut Context<Self>) -> Div {
         let mut tabs = segmented().self_start();
-        for (index, (key, label)) in [(Tab::People, "Personnes"), (Tab::Integrations, "Intégrations"), (Tab::Apps, "Accès à l'application")].into_iter().enumerate() {
+        for (index, (key, label)) in [(Tab::People, "Personnes"), (Tab::Apps, "Accès à l'application")].into_iter().enumerate() {
             tabs = tabs.child(
                 segment(("vault-tab", index), label, tab == key).on_click(cx.listener(move |this, _, window, cx| this.switch_to(Mode::Vault(key), None, window, cx))),
             );
@@ -1355,55 +1334,6 @@ impl SharingPage {
 
     fn manager_note() -> Div {
         note("Seule une personne qui gère ce coffre peut changer ces réglages.")
-    }
-
-    fn integrations(&self, data: &Loaded, vault: &VaultInfo, cx: &mut Context<Self>) -> Vec<Div> {
-        let mut choices = segmented().self_start();
-        for (index, (value, label)) in [("none", "Aucun accès"), ("read", "Lecture seule"), ("write", "Lecture et écriture")].into_iter().enumerate() {
-            let chosen = vault.access.agents == value;
-            let choice = segment(("agents", index), label, chosen);
-            choices = choices.child(if vault.can_manage && !chosen {
-                choice.on_click(cx.listener(move |this, _, window, cx| this.save_access(|access| access.agents = value.to_string(), window, cx)))
-            } else {
-                choice.when(!vault.can_manage, |choice| choice.opacity(0.55))
-            });
-        }
-        let mut cards = vec![
-            section_card()
-                .child(card_title("Agents IA"))
-                .child(description("Ce que les agents IA (Claude, Cursor, ChatGPT…) peuvent faire dans ce coffre, pour tous ses membres."))
-                .child(choices)
-                .when(!data.status.mcp_enabled, |card| {
-                    card.child(note(
-                        "Les agents IA sont désactivés sur cet ordinateur : aucun agent ne voit ce coffre pour l'instant. Activez-les dans la section Développeur de la barre latérale.",
-                    ))
-                })
-                .when(!vault.can_manage, |card| card.child(Self::manager_note())),
-        ];
-        if !vault.personal && vault.access.agents != "none" {
-            let open = data.status.agent_open_vaults.contains(&vault.id);
-            let (vault_id, name) = (vault.id.clone(), vault.name.clone());
-            cards.push(
-                section_card().child(
-                    switch_row(
-                        "agents-open",
-                        "Lisible par les agents même quand LocalVault est verrouillé",
-                        "Sur cet ordinateur seulement. Les agents peuvent lire ce coffre (identifiants, mots de passe, codes 2FA) sans que vous le déverrouilliez ; vos autres coffres restent fermés. Pour modifier, il faut toujours déverrouiller. Chaque lecture est inscrite dans l'activité. Réservez-le aux comptes que vos agents doivent utiliser.",
-                        open,
-                        true,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let done = if open {
-                            format!("« {name} » se ferme aux agents avec le reste de LocalVault.")
-                        } else {
-                            format!("« {name} » reste lisible par les agents quand LocalVault est verrouillé.")
-                        };
-                        this.act(Command::SetAgentOpenVault { vault_id: vault_id.clone(), open: !open }, done, window, cx);
-                    })),
-                ),
-            );
-        }
-        cards
     }
 
     fn apps(&self, vault: &VaultInfo, cx: &mut Context<Self>) -> Div {
@@ -1420,16 +1350,12 @@ impl SharingPage {
             let row = switch_row(key, title, detail, on, vault.can_manage);
             card = card.child(if vault.can_manage {
                 row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.save_access(
-                        |access| match key {
-                            "desktop" => access.desktop = !on,
-                            "mobile" => access.mobile = !on,
-                            "browser" => access.browser = !on,
-                            _ => access.cli = !on,
-                        },
-                        window,
-                        cx,
-                    )
+                    if let Some(vault) = this.vault() {
+                        let command = Command::SetVaultAppAccess {
+                            vault_id: vault.id.clone(), app: key.into(), enabled: !on,
+                        };
+                        this.act(command, "Accès du coffre mis à jour.", window, cx);
+                    }
                 }))
             } else {
                 row
@@ -1468,7 +1394,6 @@ impl SharingPage {
                     .children(self.transfers_card(data, cx))
                     .child(self.more_button(cx));
             }
-            Tab::Integrations => content = content.children(self.integrations(data, vault, cx)),
             Tab::Apps => content = content.child(self.apps(vault, cx)),
         }
         content

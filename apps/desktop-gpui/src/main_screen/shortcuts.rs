@@ -303,11 +303,8 @@ impl MainScreen {
             )
     }
 
-    pub(super) fn agent_rule(&self, vault: &VaultRow, cx: &mut Context<Self>) -> Div {
-        let id = vault.id;
+    pub(super) fn agent_rule(&self, vault: &VaultRow) -> Div {
         let label = crate::editor::agent_permission(vault.agents);
-        // The sharing center belongs to the active account only.
-        let local = self.engine.is_some() && !self.origins.vaults.contains_key(&id);
         div()
             .flex()
             .items_center()
@@ -328,24 +325,6 @@ impl MainScreen {
                         column.child(row_label(tr("MCP is off on this device.")))
                     }),
             )
-            .when(local, |row| {
-                row.child(
-                    small_button(
-                        "agent-settings",
-                        tr("Vault settings"),
-                        ButtonTone::Secondary,
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if !this.origins.vaults.contains_key(&id)
-                            && this.detail.as_ref().is_some_and(|i| i.vault_id == id)
-                        {
-                            this.center.update(cx, |center, cx| {
-                                center.open_vault_page(id, Tab::Integrations, window, cx)
-                            });
-                        }
-                    })),
-                )
-            })
     }
 }
 

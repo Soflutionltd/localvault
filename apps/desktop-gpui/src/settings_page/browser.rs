@@ -3,7 +3,6 @@
 
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::json;
 use vault_desktop_engine::Command;
 use zeroize::Zeroizing;
 
@@ -319,7 +318,7 @@ impl SettingsPage {
         );
     }
 
-    /// `appendMcpSetup()`, the terminal page and the vaults agents may read while locked.
+    /// MCP setup instructions and terminal examples. Permissions live in Agents.
     pub(super) fn developer_blocks(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut blocks: Vec<AnyElement> = self.pending_host(cx).into_iter().collect();
         let snippet = logic::mcp_config_snippet(&self.status);
@@ -346,29 +345,13 @@ impl SettingsPage {
                 .child(body.flex_1().min_w_0().flex().flex_col().gap(px(8.)))
         };
         let strong = |text: &'static str| div().font_weight(FontWeight::SEMIBOLD).child(text);
-        let mcp_on = self.values["mcp_enabled"].as_bool().unwrap_or(false);
         let to_copy = snippet.clone();
         blocks.push(heading("Serveur MCP").into_any_element());
         blocks.push(
             card()
                 .child(step(
                     "1",
-                    div().child(strong("Intégrer le serveur MCP aux outils de développement")).child(
-                        div()
-                            .id("mcp_enabled")
-                            .gap(px(14.))
-                            .flex()
-                            .items_center()
-                            .child(labels(
-                                "Autoriser les clients MCP",
-                                "Cursor, Claude Code ou McpHub peuvent lire et modifier vos coffres tant que LocalVault est déverrouillé. Chaque modification montre d'abord un plan, appliqué seulement après accord.",
-                            ))
-                            .child(switch(mcp_on))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let said = if mcp_on { "Serveur MCP désactivé." } else { "Serveur MCP activé." };
-                                this.save(json!({ "mcp_enabled": !mcp_on }), Some(said.into()), window, cx);
-                            })),
-                    ),
+                    note(crate::language::tr("Enable MCP and manage vault permissions in Developer → Agents.")),
                 ))
                 .child(divider())
                 .child(step(
@@ -400,71 +383,15 @@ impl SettingsPage {
                 .child(step(
                     "3",
                     div().child(strong("Redémarrez le client et approuvez la première connexion")).child(note(
-                        crate::language::tr("Approve each client on its first connection. Set access while locked below."),
+                        crate::language::tr("Approve each client on its first connection. Manage access while locked in the Agents tab."),
                     )),
                 ))
                 .into_any_element(),
         );
 
-        let open_vaults = self.account.as_ref().map(|account| logic::agent_vaults(&self.engine_vaults, &account.id, &self.values)).unwrap_or_default();
-        blocks.push(heading(crate::language::tr("MCP access while locked")).into_any_element());
-        blocks.push(card().child(self.toggle_row(
-            "mcp_block_when_locked",
-            "Block MCP reads when locked",
-            "When off, authorized agents can read only the vaults you select below while LocalVault is locked. Changes still require unlocking.",
-            cx,
-        )).into_any_element());
-        if open_vaults.is_empty() {
-            blocks.push(note(crate::language::tr("No eligible vaults in this account. Personal vaults stay locked.")).into_any_element());
-        } else {
-            blocks.push(note(crate::language::tr("Select vaults for this device. Each read is logged. Blocking access preserves your selection.")).into_any_element());
-            if !mcp_on {
-                blocks.push(
-                    note("Les agents IA sont désactivés sur cet ordinateur : aucun agent ne voit ce coffre pour l'instant. Activez-les dans la section Développeur de la barre latérale.")
-                        .into_any_element(),
-                );
-            }
-            let mut list = card();
-            for (index, vault) in open_vaults.into_iter().enumerate() {
-                let (vault_id, open) = (vault.id, vault.open);
-                list = list.when(index > 0, |list| list.child(divider())).child(self.armed(
-                    div()
-                        .id(("agent-vault", index))
-                        .px(px(16.))
-                        .py(px(11.))
-                        .gap(px(14.))
-                        .flex()
-                        .items_center()
-                        .child(labels(vault.name, ""))
-                        .child(switch(open)),
-                    true,
-                    cx,
-                    move |this, window, cx| {
-                        let vault_id = vault_id.clone();
-                        this.run(
-                            "agent-vault",
-                            move |engine| engine.run(Command::SetAgentOpenVault { vault_id, open: !open }),
-                            move |this, answer, window, cx| match answer {
-                                Ok(_) => {
-                                    this.say(crate::language::tr("Vault selection saved."), cx);
-                                    this.load(window, cx);
-                                }
-                                Err(message) => this.problem = Some(message.into()),
-                            },
-                            window,
-                            cx,
-                        );
-                    },
-                ));
-            }
-            blocks.push(list.into_any_element());
-        }
-
-        blocks.push(heading("Autorisations MCP").into_any_element());
-        blocks.push(self.permission_card(cx).into_any_element());
         blocks.push(heading("Exemples d’outils").into_any_element());
         blocks.push(
-            note("Ces outils sont proposés aux clients autorisés. Les autorisations ci-dessus s’appliquent à chaque demande.")
+            note(crate::language::tr("Each request follows the permissions in the Agents tab."))
                 .into_any_element(),
         );
         let mut tools = card();

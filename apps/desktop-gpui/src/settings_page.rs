@@ -4,6 +4,7 @@
 //! drawn by the modules of this folder.
 
 mod about;
+mod agents;
 pub(crate) mod activity;
 mod account;
 mod backup;
@@ -652,6 +653,9 @@ pub struct SettingsPage {
     cloud: Value,
     /// The backend's `list_vaults`: who may read each vault.
     engine_vaults: Value,
+    agent_menu: Option<String>,
+    load_generation: u64,
+    loading: bool,
     projects: projects::Page,
     mcp_editor: Result<mcp::Editor, String>,
     watch_summary: Vec<String>,
@@ -788,6 +792,9 @@ impl SettingsPage {
             backup: None,
             cloud: Value::Null,
             engine_vaults: Value::Null,
+            agent_menu: None,
+            load_generation: 0,
+            loading: false,
             projects: projects::Page::new(window, cx),
             mcp_editor: mcp::Editor::load(),
             watch_summary: Vec::new(),
@@ -837,6 +844,7 @@ impl SettingsPage {
             self.organisation = None;
         }
         self.pane = pane;
+        self.agent_menu = None;
         self.activity_log = Default::default();
         if pane == Pane::Security {
             self.refresh_activity(cx);
@@ -874,15 +882,18 @@ impl SettingsPage {
     /// Reads from the backend what the panes show: the accounts, the settings, the backups.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(engine) = self.engine.clone() else { return };
+        self.loading = true;
+        cx.notify();
+        self.load_generation += 1;
+        let generation = self.load_generation;
         let account_id = self.account_id();
         let reading = cx.background_spawn(async move {
             let status = engine.run(Command::Status)?;
             let values = engine.run(Command::GetSettings)?;
             let (backup, vaults) = match account_id {
                 Some(account_id) => (
-                    Some(engine.run(Command::BackupStatus { account_id: Some(account_id) })),
-                    // An account the backend does not hold has no vault to list here.
-                    engine.run(Command::ListVaults).unwrap_or(Value::Null),
+                    Some(engine.run(Command::BackupStatus { account_id: Some(account_id.clone()) })),
+                    engine.for_account(&account_id).run(Command::ListVaults).unwrap_or(Value::Null),
                 ),
                 None => (None, Value::Null),
             };
@@ -892,6 +903,8 @@ impl SettingsPage {
         cx.spawn_in(window, async move |this, cx| {
             let loaded = reading.await;
             this.update_in(cx, |this, window, cx| {
+                if generation != this.load_generation { return; }
+                this.loading = false;
                 match loaded {
                     Ok(loaded) => {
                         if this.fields.host_path.read(cx).value().is_empty()
@@ -1258,8 +1271,7 @@ impl SettingsPage {
             .into_any_element()
     }
 
-    fn toggle_row(&self, key: &'static str, title: &'static str, detail: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.values[key].as_bool().unwrap_or(false);
+    fn toggle_control(key: &'static str, title: &'static str, detail: &'static str, on: bool) -> Stateful<Div> {
         div()
             .id(key)
             .px(px(16.))
@@ -1269,6 +1281,11 @@ impl SettingsPage {
             .items_center()
             .child(labels(crate::language::tr(title), crate::language::tr(detail)))
             .child(switch(on))
+    }
+
+    fn toggle_row(&self, key: &'static str, title: &'static str, detail: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let on = self.values[key].as_bool().unwrap_or(false);
+        Self::toggle_control(key, title, detail, on)
             .on_click(cx.listener(move |this, _, window, cx| this.set(key, json!(!on), window, cx)))
             .into_any_element()
     }
@@ -1785,6 +1802,72 @@ mod tests {
                 assert_eq!(closes.get(), before + 1, "back from {}", entry.label);
             }
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[gpui_kit::test]
+    fn inspecting_agent_rights_preserves_rules_and_respects_account_and_role(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{AppContext as _, Modifiers, component, px, size};
+
+        cx.update(component::init);
+        let mut settings = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let account = super::OpenAccount { id: "demo".into(), name: "Demo".into() };
+            let page = cx.new(|cx| super::SettingsPage::new(None, vec![("b".into(), "Projets".into())], Some(account), window, cx));
+            page.update(cx, |page, cx| {
+                page.show(super::Pane::Developer, cx);
+                page.values = json!({
+                    "mcp_enabled":true, "mcp_block_when_locked":false,
+                    "agent_open_vaults":[{"account_id":"demo","vault_id":"b"}]
+                });
+                page.engine_vaults = json!([
+                    {"id":"a","account_id":"demo","kind":"personal","name":"Personnel","can_manage":true,"access":{"agents":"none"}},
+                    {"id":"b","account_id":"demo","kind":"shared","name":"Projets","role":"owner","can_manage":true,"access":{"agents":"read"}},
+                    {"id":"c","account_id":"other","kind":"shared","name":"Other","can_manage":true,"access":{"agents":"write"}},
+                    {"id":"d","account_id":"demo","kind":"shared","name":"Équipe","role":"autofill","can_manage":false,"access":{"agents":"write"}}
+                ]);
+            });
+            settings = Some(page.clone());
+            component::Root::new(page, window, cx)
+        });
+        let page = settings.unwrap();
+        for permission in vault_desktop_engine::mcp_policy::Permission::ALL {
+            assert!(crate::language::has_translation(permission.label()));
+        }
+        let rights = |page: &super::SettingsPage| (page.values.clone(), page.engine_vaults.clone());
+        let before = page.read_with(cx, |page, _| rights(page));
+        cx.simulate_resize(size(px(960.), px(820.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-table").is_none());
+        let tab = cx.debug_bounds("project-tab-1").unwrap();
+        cx.simulate_click(tab.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-table").is_some());
+        assert!(cx.debug_bounds("agent-rule-0").is_some());
+        assert!(cx.debug_bounds("agent-locked-0").is_none());
+        assert!(cx.debug_bounds("agent-locked-1").is_some());
+        assert!(cx.debug_bounds("agent-rule-2").is_none());
+        assert!(cx.debug_bounds("agent-locked-2").is_none());
+        assert!(cx.debug_bounds("agent-rule-3").is_none());
+        assert!(cx.debug_bounds("agent-locked-3").is_none());
+        assert!(page.read_with(cx, |page, _| page.allows_projects("b") && !page.allows_projects("d")));
+        page.update(cx, |page, cx| { page.loading = true; cx.notify(); });
+        cx.run_until_parked();
+        let toggle = cx.debug_bounds("agent-toggle-mcp_enabled").unwrap();
+        cx.simulate_click(toggle.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(page.read_with(cx, |page, _| page.problem.is_none() && page.busy.is_none()));
+        page.update(cx, |page, cx| { page.loading = false; cx.notify(); });
+        cx.run_until_parked();
+        let row = cx.debug_bounds("agent-rule-1").unwrap();
+        cx.simulate_click(row.center(), Modifiers::none());
+        cx.run_until_parked();
+        let selected = cx.debug_bounds("agent-choice-1").unwrap();
+        cx.simulate_click(selected.center(), Modifiers::none());
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("agent-choice-1").is_none());
+        assert_eq!(before, page.read_with(cx, |page, _| rights(page)));
+        assert!(page.read_with(cx, |page, _| page.problem.is_none() && page.busy.is_none()));
     }
 
     #[test]

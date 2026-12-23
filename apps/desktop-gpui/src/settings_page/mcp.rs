@@ -1,5 +1,6 @@
 //! A staged, device-wide policy with sparse overrides for individual vaults.
 use super::{SettingsPage, card, divider, note};
+use crate::language::tr;
 use crate::share_ui::{segment, segmented};
 use crate::ui::{ButtonTone, small_button};
 use gpui_kit::*;
@@ -29,12 +30,12 @@ impl SettingsPage {
     pub(super) fn permission_card(&self, cx: &mut Context<Self>) -> Div {
         let editor = match &self.mcp_editor {
             Ok(editor) => editor,
-            Err(error) => return card().child(note(error.clone()).p(px(16.))),
+            Err(_) => return card().child(note(tr("Cannot read MCP permissions. Reopen settings.")).p(px(16.))),
         };
         let scope = editor.vault.as_deref();
         let dirty = editor.saved != editor.draft;
         let mut vaults = segmented().flex_wrap();
-        for (index, (id, name)) in std::iter::once((None, SharedString::from("Par défaut")))
+        for (index, (id, name)) in std::iter::once((None, SharedString::from(tr("Defaults"))))
             .chain(
                 self.vaults
                     .iter()
@@ -63,17 +64,17 @@ impl SettingsPage {
         let mut body = card().child(div().p(px(16.)).flex().flex_col().gap(px(8.))
             .child(vaults)
             .child(note(if scope.is_some() {
-                "Les actions non personnalisées suivent les réglages par défaut. Le point indique un coffre personnalisé."
+                tr("Actions without an override use the defaults. A dot marks vaults with custom rules.")
             } else {
-                "Ces règles s’appliquent à tous les coffres de cet appareil, sauf exception. Les droits du coffre restent prioritaires."
+                tr("These defaults apply on this device unless a vault has custom rules. Vault access limits still apply.")
             })));
         for (index, permission) in Permission::ALL.into_iter().enumerate() {
             let current = editor.draft.decision(scope, permission);
-            let mut options = segmented();
+            let mut options = segmented().flex_wrap().max_w_full();
             for (choice, (decision, label)) in [
-                (Decision::Allow, "Toujours autoriser"),
-                (Decision::Ask, "Me demander"),
-                (Decision::Deny, "Interdire"),
+                (Decision::Allow, tr("Always allow")),
+                (Decision::Ask, tr("Ask")),
+                (Decision::Deny, tr("Deny")),
             ]
             .into_iter()
             .enumerate()
@@ -108,7 +109,7 @@ impl SettingsPage {
                     .items_center()
                     .justify_between()
                     .gap(px(6.))
-                    .child(div().text_size(px(13.)).child(permission.label()))
+                    .child(div().text_size(px(13.)).child(tr(permission.label())))
                     .child(options),
             );
         }
@@ -122,7 +123,7 @@ impl SettingsPage {
             footer = footer.child(self.armed(
                 small_button(
                     "mcp-inherit",
-                    "Rétablir les règles par défaut",
+                    tr("Restore default rules"),
                     ButtonTone::Ghost,
                 ),
                 true,
@@ -139,7 +140,7 @@ impl SettingsPage {
         }
         footer = footer
             .child(self.armed(
-                small_button("mcp-cancel", "Annuler", ButtonTone::Secondary),
+                small_button("mcp-cancel", tr("Cancel"), ButtonTone::Secondary),
                 dirty,
                 cx,
                 |this, _, cx| {
@@ -150,7 +151,7 @@ impl SettingsPage {
                 },
             ))
             .child(self.armed(
-                small_button("mcp-save", "Enregistrer", ButtonTone::Primary),
+                small_button("mcp-save", tr("Save"), ButtonTone::Primary),
                 dirty,
                 cx,
                 |this, window, cx| {
@@ -165,10 +166,10 @@ impl SettingsPage {
                                 if let Ok(editor) = &mut this.mcp_editor {
                                     editor.saved = editor.draft.clone();
                                 }
-                                this.say("Autorisations MCP enregistrées.", cx);
+                                this.say(tr("Saved"), cx);
                             }
-                            Err(error) => {
-                                this.problem = Some(error.into());
+                            Err(_) => {
+                                this.problem = Some(tr("MCP permissions were not saved. Reopen settings and confirm the changes.").into());
                                 cx.notify();
                             }
                         },
@@ -178,7 +179,7 @@ impl SettingsPage {
                 },
             ));
         body.child(divider()).child(div().p(px(16.)).flex().flex_col().gap(px(10.))
-            .child(note("La lecture des mots de passe inclut les notes et les champs personnalisés. L’enregistrement des règles nécessite une confirmation système."))
+            .child(note(tr("Reading passwords includes notes and custom fields. Saving rules requires system confirmation.")))
             .child(footer))
     }
 }

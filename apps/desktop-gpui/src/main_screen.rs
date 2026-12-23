@@ -3428,10 +3428,9 @@ impl MainScreen {
             inner = inner.child(div().mb(px(-8.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)
                 .child(crate::language::tr("Recovery"))).child(recovery.build());
         }
-        if !item.archived && !item.deleted && (matches!(item.kind, ItemKind::Api | ItemKind::Ssh)
-            || self.nav == Nav::Quick(shortcuts::Quick::Agents))
+        if !item.archived && !item.deleted
             && let Some(vault) = self.vaults.iter().find(|v| v.id == item.vault_id) {
-            access.push(self.agent_rule(vault, cx));
+            access.push(self.agent_rule(vault));
         }
         if !access.is_empty() {
             inner = inner.child(div().mb(px(-8.)).text_size(px(14.)).font_weight(FontWeight::SEMIBOLD)

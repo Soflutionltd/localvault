@@ -122,29 +122,41 @@ impl SettingsPage {
         self.project_edit(Edit::Refresh, window, cx);
     }
     pub(super) fn project_blocks(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut blocks = self.tab_blocks(cx);
+        if self.projects.tab == 1 {
+            blocks.push(heading(tr("MCP permissions")).into_any_element());
+            blocks.push(self.permission_card(cx).into_any_element());
+        }
+        blocks
+    }
+    fn tab_blocks(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let page = &self.projects;
         let mut tabs = segmented();
         for (i, key) in TABS.iter().enumerate() {
             tabs = tabs.child(
                 self.armed(
                     segment(("project-tab", i), tr(key), page.tab == i)
+                        .debug_selector(move || format!("project-tab-{i}"))
                         .flex_1()
                         .cursor_pointer(),
                     true,
                     cx,
                     move |this, w, cx| {
+                        this.agent_menu = None;
                         this.projects.tab = i;
                         this.scroll.set_offset(point(px(0.), px(0.)));
                         let secret = this.projects.inputs[5].clone();
                         this.clear(&[&secret], w, cx);
                         this.projects.form = false;
-                        if i != 0 {
-                            if this.projects.vault.is_empty() {
+                        if i == 1 {
+                            this.load(w, cx);
+                        } else if i != 0 {
+                            if this.projects.vault.is_empty() || !this.allows_projects(&this.projects.vault) {
                                 let vault = this
                                     .vaults
                                     .iter()
-                                    .find(|(_, name)| name.as_ref() == "Agents")
-                                    .or_else(|| this.vaults.first());
+                                    .filter(|(id, _)| this.allows_projects(id))
+                                    .min_by_key(|(_, name)| name.as_ref() != "Agents");
                                 if let Some((id, _)) = vault {
                                     this.choose_vault(id.clone(), w, cx);
                                 }
@@ -163,9 +175,12 @@ impl SettingsPage {
             blocks.extend(self.developer_blocks(cx));
             return blocks;
         }
+        if page.tab == 1 {
+            blocks.extend(self.agent_blocks(cx));
+        }
         blocks.push(
             heading(tr(match page.tab {
-                1 => "Agent permissions",
+                1 => "Project permissions",
                 2 => "Projects",
                 _ => "Activity",
             }))
@@ -186,9 +201,10 @@ impl SettingsPage {
         let mut choices = segmented().flex_wrap();
         for (idx, (id, name)) in self.vaults.iter().enumerate() {
             let id = id.clone();
+            let available = self.allows_projects(&id);
             choices = choices.child(self.armed(
                 segment(("project-vault", idx), name.clone(), id == page.vault).cursor_pointer(),
-                true,
+                available,
                 cx,
                 move |this, w, cx| this.choose_vault(id.clone(), w, cx),
             ));
@@ -198,12 +214,15 @@ impl SettingsPage {
                 .child(choices)
                 .child(self.armed(
                     small_button("projects-refresh", tr("Refresh"), ButtonTone::Ghost),
-                    true,
+                    !page.vault.is_empty() && self.allows_projects(&page.vault),
                     cx,
                     |this, w, cx| this.project_edit(Edit::Refresh, w, cx),
                 ))
                 .into_any_element(),
         );
+        if !self.allows_projects(&page.vault) {
+            return blocks;
+        }
         let Some(view) = &page.view else {
             return blocks;
         };

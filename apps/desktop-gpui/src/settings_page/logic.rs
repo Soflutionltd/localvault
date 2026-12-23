@@ -479,15 +479,15 @@ pub struct AgentVault {
 pub fn agent_vaults(vaults: &Value, account_id: &str, settings: &Value) -> Vec<AgentVault> {
     let kept: Vec<&str> = settings["agent_open_vaults"]
         .as_array()
-        .map(|entries| entries.iter().filter_map(|entry| entry["vault_id"].as_str()).collect())
+        .map(|entries| entries.iter().filter(|entry| entry["account_id"] == account_id).filter_map(|entry| entry["vault_id"].as_str()).collect())
         .unwrap_or_default();
     vaults
         .as_array()
         .map(|vaults| {
             vaults
                 .iter()
-                .filter(|vault| vault["account_id"] == account_id && vault["kind"] != "personal")
-                .filter(|vault| vault["access"]["agents"].as_str().is_some_and(|agents| agents != "none"))
+                .filter(|vault| vault["account_id"] == account_id && matches!(vault["kind"].as_str(), Some("shared" | "imported")))
+                .filter(|vault| vault["access"]["agents"].as_str().is_some_and(|agents| matches!(agents, "read" | "write")))
                 .filter_map(|vault| {
                     let id = vault["id"].as_str()?.to_string();
                     Some(AgentVault { open: kept.contains(&id.as_str()), name: vault["name"].as_str()?.to_string(), id })
@@ -704,6 +704,8 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].id.as_str(), found[0].name.as_str(), found[0].open), ("b", "Agents", true));
         assert!(!agent_vaults(&vaults, "travail", &settings)[0].open);
+        let other = json!({ "agent_open_vaults": [{ "account_id": "other", "vault_id": "b" }] });
+        assert!(!agent_vaults(&vaults, "primary", &other)[0].open);
     }
 
     #[test]

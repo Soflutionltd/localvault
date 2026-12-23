@@ -650,7 +650,7 @@ mod sharing {
         look(cx);
         shoot(cx, main, folder, "invitation-let-in.png");
 
-        // The page of a vault on its three tabs, then the proof asked before an invitation leaves.
+        // The page of a vault on its two tabs, then the proof asked before an invitation leaves.
         let page = |cx: &mut VisualTestAppContext, height: f32, mode: Mode| {
             let (backend, vault) = (backend.clone(), shared.to_string());
             alone(cx, height, move |window, cx| SharingPage::new(Some(backend), mode, vault, window, cx))
@@ -660,8 +660,6 @@ mod sharing {
         cx.simulate_click(people.into(), point(px(678.), px(499.)), Modifiers::none());
         shoot(cx, people, folder, "vault-roles.png");
         cx.simulate_click(people.into(), point(px(678.), px(499.)), Modifiers::none());
-        let (integrations, _) = page(cx, 760., Mode::Vault(Tab::Integrations));
-        shoot(cx, integrations, folder, "vault-integrations.png");
         let (apps, _) = page(cx, 760., Mode::Vault(Tab::Apps));
         shoot(cx, apps, folder, "vault-apps.png");
 
