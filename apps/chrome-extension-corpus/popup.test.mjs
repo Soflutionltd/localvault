@@ -59,6 +59,15 @@ before(async () => {
   writeFileSync(file('background.js'), readFileSync(file('background.js'), 'utf8')
     // Simulate browser-provided navigation metadata in the isolated test extension only.
     .replace('chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {', header => header + `
+      if (message.cmd === 'open-popup' && new URL(sender.url).search === '?toolbar-denied') {
+        const originalOpen = chrome.action.openPopup;
+        chrome.action.openPopup = async () => {
+          chrome.action.openPopup = originalOpen;
+          const {toolbarAttempts = 0} = await chrome.storage.session.get("toolbarAttempts");
+          await chrome.storage.session.set({toolbarAttempts:toolbarAttempts + 1});
+          throw new Error("Toolbar unavailable");
+        };
+      }
       const testURL = sender.tab && ({
         '?quick-fr':message.cmd?.startsWith('passkey_') ? 'https://accounts.monapp.example/' : null,
         '?lv-start':'https://accounts.google.com/update',
@@ -105,6 +114,9 @@ before(async () => {
           const {reads = 0} = await chrome.storage.session.get("reads");
           await chrome.storage.session.set({reads: reads + 1});
           await new Promise(resolve => setTimeout(resolve, fixture.matchDelay));
+        }
+        if (fixture.desktopLocked && command.cmd === "matches") {
+          return {ok:false, unlocked:false, error:"coffre verrouillé"};
         }
         if (command.cmd === "status" && fixture.activeAccount) {
           return {ok:true, unlocked:true, active_account_id:fixture.activeAccount};
@@ -281,6 +293,14 @@ before(async () => {
         input.value = query;
         input.dispatchEvent(new Event('input'));
         return getFilteredPopupSuggestions().map(row => row.title);
+      },
+      lockState() {
+        return {
+          browser:this.text().includes(accountText.browserLocked),
+          desktop:this.text().includes(accountText.desktopLocked),
+          action:this.text().includes(passkeyText.unlock),
+          manual:this.text().includes(accountText.openManually),
+        };
       },
       hasTimeoutMessage() { return this.text().includes(accountText.unavailable); },
       openUsername() { openSuggestionsForField(document.querySelector('[name=username]'), {userAsked:true,forceOpen:true}); },
@@ -1327,6 +1347,74 @@ test('a timed out login search uses the localized message in the field menu', as
     await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
 });
+
+test('an extension update preserves enrollment, explicit locks and the inactivity deadline', async () => {
+  const source = readFileSync(new URL('../chrome-extension/background.js', import.meta.url), 'utf8');
+  const storage = {lv_browser_enrolled:true, lv_browser_locked:false, lv_browser_last_activity:Date.now() - 10000};
+  let onInstall, icon;
+  const worker = {
+    chrome:{runtime:{onInstalled:{addListener(listener) { onInstall = listener; }}},
+      storage:{local:{get:async () => ({...storage}), set:async changes => Object.assign(storage, changes)}}},
+    setupContextMenus(){}, ensureLockSyncAlarm(){}, syncBrowserDefaultManager:async () => {},
+    getPrefs:async () => ({desktopIntegration:true, browserAutoLockMinutes:1}),
+    setActionLockIcon(state) { icon = state; }, sendNative:async () => ({ok:true, unlocked:true}),
+    lockGeneration:0,
+  };
+  const block = (from, to) => source.slice(source.indexOf(from), source.indexOf(to, source.indexOf(from)));
+  runInNewContext([
+    block('const BROWSER_LOCK_KEY', '\nconst '),
+    block('const BROWSER_ENROLLED_KEY', '\nconst '),
+    block('const BROWSER_ACTIVITY_KEY', '\nconst '),
+    block('async function browserAuthState()', 'async function markBrowserEnrolled()'),
+    block('async function setBrowserLocked(', '\n}') + '\n}',
+    block('async function evaluateBrowserAutoLock()', 'function ensureLockSyncAlarm()'),
+    block('async function syncLockIconWithDesktop()', '\n}') + '\n}',
+    block('chrome.runtime.onInstalled.addListener', 'chrome.runtime.onStartup.addListener'),
+  ].join('\n'), worker);
+  for (const [manual, age, expected] of [[false,10000,false], [true,10000,true], [false,70000,true]]) {
+    const last = Date.now() - age;
+    Object.assign(storage, {lv_browser_locked:manual, lv_browser_last_activity:last});
+    icon = null;
+    onInstall({reason:'update'});
+    await wait(0);
+    assert.equal(icon, expected ? 'browser_locked' : 'unlocked');
+    assert.deepEqual(storage, {lv_browser_enrolled:true, lv_browser_locked:expected, lv_browser_last_activity:last});
+  }
+});
+
+for (const lock of ['browser', 'desktop']) {
+  test('login focus explains a ' + lock + ' lock and a refused toolbar open without retrying', async () => {
+    const fixture = {matchDelay:240, desktopLocked:lock === 'desktop',
+      items:[], accounts:[], vaults:[]};
+    await control.evaluate("return chrome.storage.session.remove('toolbarAttempts')");
+    await control.evaluate('return chrome.storage.local.set(' + JSON.stringify({
+      fixture, mode:'open', lv_browser_enrolled:true, lv_browser_locked:lock === 'browser',
+    }) + ')');
+    const page = await session.open('22-admin-icon.html?toolbar-denied');
+    const run = code => page.inExtension('LocalVault', code, 8000);
+    const attempts = () => control.evaluate("return chrome.storage.session.get('toolbarAttempts')");
+    try {
+      await page.focus('[name=email]');
+      for (let poll = 0; poll < 60 && !await run('return fieldMenu.lockState().action'); poll++) await wait(50);
+      await wait(250);
+      assert.deepEqual(await run('return fieldMenu.lockState()'),
+        {browser:lock === 'browser', desktop:lock === 'desktop', action:true, manual:false});
+      assert.deepEqual(await attempts(), {});
+      assert.equal(await run('return fieldMenu.enterConsumed()'), false);
+      await run('fieldMenu.startEmail()');
+      for (let poll = 0; poll < 60 && !await run('return fieldMenu.lockState().manual'); poll++) await wait(50);
+      for (let poll = 0; poll < 60 && !(await attempts()).toolbarAttempts; poll++) await wait(50);
+      await wait(250);
+      assert.deepEqual(await attempts(), {toolbarAttempts:1});
+      assert.equal(await run('return fieldMenu.lockState().manual'), true);
+      assert.equal(await page.evaluate("return document.querySelector('[name=email]').value"), '');
+    } finally {
+      await page.close();
+      await control.evaluate("return chrome.storage.local.remove('fixture')");
+      await control.evaluate("return chrome.storage.session.remove('toolbarAttempts')");
+    }
+  });
+}
 
 test('a mixed login form shows accounts before a slow profile lookup finishes', async (t) => {
   const fixture = {slowProfiles:true, accounts:[], vaults:[],

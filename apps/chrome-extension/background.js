@@ -1736,6 +1736,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (message.cmd === "open-popup") {
+    // Stay in the window where the person clicked, even if a field lookup was slow.
+    const tab = sender.tab;
+    if (!tab?.active || !tab.id || !chrome.action.openPopup) {
+      sendResponse({ ok: false });
+      return false;
+    }
+    (async () => {
+      const current = await chrome.tabs.get(tab.id);
+      if (!current.active || current.windowId !== tab.windowId || current.url !== tab.url ||
+          (current.pendingUrl && current.pendingUrl !== tab.url)) return false;
+      await chrome.action.openPopup({ windowId: tab.windowId });
+      return true;
+    })().then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
+    return true;
+  }
+
   if (message.cmd === "open-save-popup") {
     (async () => {
       const tab = sender.tab;
@@ -2190,11 +2207,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const current = ["matches", "email-choices", "quick-logins", "search", "list_items"].includes(message.cmd)
       ? watchMatchAccess() : null;
     const prefs = await getPrefs();
-    if (message.cmd === "open-popup") {
-      await openActionPopup(sender.tab || null).catch(() => {});
-      sendResponse({ ok: true });
-      return;
-    }
     if (message.cmd === "lock_browser") {
       await setBrowserLocked(true);
       sendResponse({ ok: true, unlocked: false, browser_locked: true });

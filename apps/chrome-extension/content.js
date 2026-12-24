@@ -320,6 +320,7 @@ function isForeignFrame(rulesText = "") {
   if (ext?.storage?.onChanged) {
     ext.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
+      if (changes.lv_browser_locked?.newValue === false && popupViewMode === "locked") closePopup();
       if (changes.lv_browser_locked?.newValue && (saveOffer || activeSaveCandidate)) dismissSaveFloatingBanner();
       if (changes.lv_browser_locked?.newValue || changes.lv_suggestion_scope ||
           JSON.stringify(changes.lv_prefs?.oldValue?.enabledVaultIds) !==
@@ -337,8 +338,12 @@ function isForeignFrame(rulesText = "") {
         paymentGeneration++;
         suggestions = [];
         quickMatches = [];
+        const showLock = changes.lv_browser_locked?.newValue && currentGroup === "login" &&
+          !newPasswordMenu && currentField?.isConnected && currentField.getRootNode().activeElement === currentField &&
+          (popupHost.isConnected || pendingLoginLookup === loginRequest);
         closePopup();
         closeQuickSignIn(false);
+        if (showLock && !pageExcluded && prefs.desktopIntegration) showFieldLock(currentField, true);
         if (!changes.lv_browser_locked?.newValue) {
           scheduleQuickSignInCheck();
           scheduleRecoveryScan();
@@ -801,6 +806,7 @@ function isForeignFrame(rulesText = "") {
       event.preventDefault();
       event.stopPropagation();
       if (isPopupOpenFor(inputEl)) {
+        if (popupViewMode === "locked") return openFieldUnlock();
         closePopup();
         return;
       }
@@ -814,6 +820,7 @@ function isForeignFrame(rulesText = "") {
       event.preventDefault();
       event.stopPropagation();
       if (isPopupOpenFor(inputEl)) {
+        if (popupViewMode === "locked") return openFieldUnlock();
         closePopup();
         return;
       }
@@ -1012,6 +1019,7 @@ function isForeignFrame(rulesText = "") {
   let cardRequest = 0;
   let identityRequest = 0;
   let loginRequest = 0;
+  let pendingLoginLookup = null;
   const cardLocale = ["en", "fr", "es", "it", "de", "pt"].indexOf((ext.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0]);
   const emailText = {
     more: ["More email addresses", "Autres adresses e-mail", "Más direcciones de correo", "Altri indirizzi e-mail", "Weitere E-Mail-Adressen", "Outros endereços de e-mail"],
@@ -1084,6 +1092,30 @@ function isForeignFrame(rulesText = "") {
     ][Math.max(0, cardLocale)],
   };
   const accountText = {
+    close: ["Close", "Fermer", "Cerrar", "Chiudi", "Schließen", "Fechar"][Math.max(0, cardLocale)],
+    dismiss: [
+      "Close and hide on this page", "Fermer et ne plus afficher sur cette page",
+      "Cerrar y ocultar en esta página", "Chiudi e nascondi su questa pagina",
+      "Schließen und auf dieser Seite ausblenden", "Fechar e ocultar nesta página",
+    ][Math.max(0, cardLocale)],
+    browserLocked: [
+      "The LocalVault extension is locked.", "L’extension LocalVault est verrouillée.",
+      "La extensión de LocalVault está bloqueada.", "L’estensione LocalVault è bloccata.",
+      "Die LocalVault-Erweiterung ist gesperrt.", "A extensão do LocalVault está bloqueada.",
+    ][Math.max(0, cardLocale)],
+    desktopLocked: [
+      "LocalVault is locked on this computer.", "LocalVault est verrouillé sur cet ordinateur.",
+      "LocalVault está bloqueado en este equipo.", "LocalVault è bloccato su questo computer.",
+      "LocalVault ist auf diesem Computer gesperrt.", "O LocalVault está bloqueado neste computador.",
+    ][Math.max(0, cardLocale)],
+    openManually: [
+      "Couldn’t open LocalVault. Click its icon in the browser toolbar.",
+      "Impossible d’ouvrir LocalVault. Cliquez sur son icône dans la barre d’outils du navigateur.",
+      "No se pudo abrir LocalVault. Haga clic en su icono en la barra de herramientas del navegador.",
+      "Impossibile aprire LocalVault. Fai clic sulla sua icona nella barra degli strumenti del browser.",
+      "LocalVault konnte nicht geöffnet werden. Klicke auf das Symbol in der Symbolleiste des Browsers.",
+      "Não foi possível abrir o LocalVault. Clique no respetivo ícone na barra de ferramentas do navegador.",
+    ][Math.max(0, cardLocale)],
     loading: [
       "Looking for accounts…", "Recherche de comptes…", "Buscando cuentas…",
       "Ricerca di account…", "Konten werden gesucht…", "A procurar contas…",
@@ -1154,6 +1186,35 @@ function isForeignFrame(rulesText = "") {
   function isPasswordInput(target, kind) {
     return kind === "password" || kind === "new-password" ||
       target.type === "password" || target.dataset.lvWasPassword === "1";
+  }
+
+  function showFieldLock(target, browserLocked) {
+    suggestions = [];
+    activeIndex = 0;
+    emailPicker = null;
+    popupViewMode = "locked";
+    suggestionsError = browserLocked ? accountText.browserLocked : accountText.desktopLocked;
+    closeQuickSignIn(false);
+    placePopup(target);
+    if (popupHost.isConnected) paintPopup();
+  }
+
+  let openingFieldUnlock = null;
+  function openFieldUnlock() {
+    if (openingFieldUnlock || popupViewMode !== "locked") return;
+    const request = loginRequest;
+    openingFieldUnlock = finish;
+    const timeout = setTimeout(() => finish(null), 3000);
+    function finish(reply) {
+      if (openingFieldUnlock !== finish) return;
+      clearTimeout(timeout);
+      openingFieldUnlock = null;
+      if (request !== loginRequest || popupViewMode !== "locked") return;
+      if (reply?.ok) return closePopup();
+      suggestionsError = accountText.openManually;
+      paintPopup();
+    }
+    sendRuntimeMessage({ cmd: "open-popup" }, finish);
   }
 
   function openSuggestionsForField(target, options = {}) {
@@ -1247,15 +1308,15 @@ function isForeignFrame(rulesText = "") {
             (res.ok === false && /verrouill/i.test(String(res.error || "")))),
       );
 
-    // Locked: no menu under the field. A click on the LocalVault icon opens the extension
-    // popup under its toolbar icon, where the person unlocks.
-    const handleLockedFieldResponse = () => {
-      closePopup();
-      if (userAsked) sendRuntimeMessage({ cmd: "open-popup" });
+    // Never initiate authentication from field focus alone.
+    const handleLockedFieldResponse = response => {
+      if (!userAsked && (newPasswordMenu || !["login", "totp"].includes(group) ||
+          target.getRootNode().activeElement !== target)) return closePopup();
+      showFieldLock(target, response.browser_locked);
+      if (userAsked) openFieldUnlock();
     };
 
-    // No answer is not an empty vault: the extension was reloaded or its worker is waking up.
-    // Ask once more, then close instead of claiming there is nothing for this site.
+    // Retry a waking worker once. A missing reply is not an empty vault.
     const askExtension = (message, onAnswer) => {
       const generation = suggestionGeneration;
       const request = loginRequest;
@@ -1270,11 +1331,7 @@ function isForeignFrame(rulesText = "") {
           if (stale()) return;
           sendRuntimeMessage(message, (second) => {
             if (stale()) return;
-            if (!second) {
-              closePopup();
-              return;
-            }
-            onAnswer(second);
+            if (isRuntimeAlive()) onAnswer(second || { ok: false, offline: true });
           });
         }, 400);
       });
@@ -1295,7 +1352,7 @@ function isForeignFrame(rulesText = "") {
         if (!active()) return;
         askExtension({ cmd: "autofill_profiles", usualPassword: true }, response => {
           if (!active()) return;
-          if (isLockedResponse(response)) return handleLockedFieldResponse();
+          if (isLockedResponse(response)) return handleLockedFieldResponse(response);
           if (hostStatus.browser_autofill_only) return closePopup();
           const failed = !Array.isArray(response.identities) || response.ok === false || response.offline;
           const profiles = failed ? [] : response.identities.filter(profile => profile?.kind === "identity");
@@ -1357,7 +1414,7 @@ function isForeignFrame(rulesText = "") {
         if (!active()) return;
         sendRuntimeMessage({ cmd: "autofill_profiles" }, response => {
           if (!active()) return;
-          if (isLockedResponse(response)) return handleLockedFieldResponse();
+          if (isLockedResponse(response)) return handleLockedFieldResponse(response);
           const failed = !Array.isArray(response?.cards) || response.ok === false || response.offline;
           const opening = !response?.cards?.length && response?.accounts_opening;
           if ((opening && attempt < 10) || (failed && !attempt && !response?.hostMissing &&
@@ -1396,7 +1453,7 @@ function isForeignFrame(rulesText = "") {
         if (!active()) return;
         askExtension({ cmd: "autofill_profiles", signup: !!signup }, response => {
           if (!active()) return;
-          if (isLockedResponse(response)) return handleLockedFieldResponse();
+          if (isLockedResponse(response)) return handleLockedFieldResponse(response);
           const failed = !Array.isArray(response.identities) || response.ok === false || response.offline;
           const ids = failed ? [] : response.identities;
           const opening = !ids.length && !failed && response.accounts_opening && attempt < 10;
@@ -1434,6 +1491,7 @@ function isForeignFrame(rulesText = "") {
     const lookupUrl = location.href;
     const active = () => !emailPicker && lookup === loginRequest && currentField === target && target.isConnected &&
       currentGroup === group && location.href === lookupUrl && !pageExcluded && prefs.desktopIntegration;
+    pendingLoginLookup = lookup;
     const loading = window.setTimeout(() => {
       if (!active() || popupHost.isConnected || (!userAsked && target.getRootNode().activeElement !== target)) return;
       suggestions = [];
@@ -1445,6 +1503,7 @@ function isForeignFrame(rulesText = "") {
     askExtension({ cmd: "matches", url: lookupUrl, includeLoginEmail: emailOnly }, (response) => {
       window.clearTimeout(loading);
       if (!active()) return;
+      pendingLoginLookup = null;
       if (isLockedResponse(response)) {
         handleLockedFieldResponse(response);
         return;
@@ -1488,7 +1547,7 @@ function isForeignFrame(rulesText = "") {
           chooseSuggestion(visible[0]);
           return;
         }
-        if (!visible.length && !forceOpen) {
+        if (!visible.length && !forceOpen && !suggestionsError) {
           closePopup();
           return;
         }
@@ -1502,13 +1561,17 @@ function isForeignFrame(rulesText = "") {
         !hasIdentitySiblings &&
         loginSuggestions.length === 0 &&
         (detailedKind === "email" || detailedKind === "username");
-      if (signup || hasIdentitySiblings || signupIdentities) {
+      if (!suggestionsError && (signup || hasIdentitySiblings || signupIdentities)) {
         // An empty preview would close the request and discard a matching identity.
         const showLoginsFirst = loginSuggestions.length > 0 && !quickFillIfSingle && !inSignupForm &&
           !fieldTypedQuery && !popupSearchQuery;
         if (showLoginsFirst) finalizeLoginPopup(loginSuggestions, false);
         askExtension({ cmd: "autofill_profiles", signup: !!signup }, (profileResponse) => {
           if (!active()) return;
+          if (isLockedResponse(profileResponse)) return handleLockedFieldResponse(profileResponse);
+          if (!loginSuggestions.length && (profileResponse.offline || profileResponse.ok === false)) {
+            suggestionsError = accountText.unavailable;
+          }
           const ids =
             profileResponse && Array.isArray(profileResponse.identities)
               ? profileResponse.identities
@@ -1545,8 +1608,8 @@ function isForeignFrame(rulesText = "") {
     const closeBtn = document.createElement("button");
     closeBtn.type = "button";
     closeBtn.textContent = "×";
-    closeBtn.title = "Fermer et ne plus afficher sur cette page";
-    closeBtn.setAttribute("aria-label", "Fermer");
+    closeBtn.title = accountText.dismiss;
+    closeBtn.setAttribute("aria-label", accountText.close);
     closeBtn.style.cssText = [
       "border:0",
       "background:transparent",
@@ -2197,7 +2260,7 @@ function isForeignFrame(rulesText = "") {
     headLeft.style.cssText = "display:inline-flex;align-items:center;gap:6px;min-width:0;";
     headLeft.append(vaultMark(16, "LocalVault"));
     const headTitle = document.createElement("span");
-    headTitle.textContent = emailPicker ? "LocalVault · " + emailLabel("more") : newPasswordMenu
+    headTitle.textContent = popupViewMode === "locked" ? "LocalVault" : emailPicker ? "LocalVault · " + emailLabel("more") : newPasswordMenu
       ? "LocalVault · Nouveau mot de passe"
       : popupPreferIdentitiesFirst ? labelMap.identity : labelMap[currentGroup] || "LocalVault";
     headTitle.style.cssText = `color:${fg};font-weight:700;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;`;
@@ -2216,6 +2279,26 @@ function isForeignFrame(rulesText = "") {
     headRight.append(headCount, buildPopupDismissButton(sub));
     header.append(headLeft, headRight);
     popup.append(header);
+
+    if (popupViewMode === "locked") {
+      const note = document.createElement("div");
+      note.setAttribute("role", "status");
+      note.style.cssText = "padding:12px 12px 8px";
+      note.textContent = suggestionsError;
+      const unlock = document.createElement("button");
+      unlock.type = "button";
+      unlock.textContent = passkeyText.unlock;
+      unlock.style.cssText = "align-self:flex-start;margin:0 12px 12px;border:0;border-radius:8px;" +
+        "padding:7px 12px;background:" + ACCENT + ";color:white;font:inherit;font-weight:600;cursor:pointer";
+      unlock.addEventListener("click", event => {
+        if (event.isTrusted) openFieldUnlock();
+      });
+      popup.append(note, unlock);
+      popupShadow.replaceChildren(popup);
+      placePopup(currentField);
+      updateBadgeCaretStates();
+      return;
+    }
 
     const prevSearch = popupShadow.querySelector("input[data-lv-popup-search]");
     const keepSearchFocus = Boolean(prevSearch && popupShadow.activeElement === prevSearch);
@@ -6498,7 +6581,7 @@ function isForeignFrame(rulesText = "") {
         }
         if (target === currentField) {
           fieldEdited = true;
-          if (currentGroup === "totp" || (currentGroup === "login" && password)) {
+          if (popupViewMode === "locked" || currentGroup === "totp" || (currentGroup === "login" && password)) {
             closePopup();
             return;
           }
