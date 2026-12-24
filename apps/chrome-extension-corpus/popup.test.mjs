@@ -170,14 +170,24 @@ before(async () => {
             Object.assign(item, {custom_fields:command.custom_fields, username:command.username, password:command.password});
             await chrome.storage.local.set({fixture});
           }
-          await chrome.storage.session.set({savedItem:command.item_id || null, savedOrigin:command.url, savedTest:{vault:command.vault_id,password:command.password}});
+          await chrome.storage.session.set({savedAccount:command.scope_account_id || null, savedItem:command.item_id || null, savedOrigin:command.url, savedTest:{vault:command.vault_id,password:command.password}});
           return {ok:true};
         }
         // An older host may ignore request filters. Never return an unrelated suggestion.
-        if (command.cmd === "vaults" && fixture.desktopLocked) {
+        if (["vaults","save_vaults"].includes(command.cmd) && fixture.desktopLocked) {
           return {ok:false,unlocked:false,error:'coffre verrouillé'};
         }
-        if (command.cmd === "vaults") return {ok: true, accounts, vaults, scoped_recovery_save:fixture.recovery};
+        if (["vaults","save_vaults"].includes(command.cmd)) {
+          return {ok:true, accounts, vaults, scoped_recovery_save:fixture.recovery, can_create_vault:fixture.creation};
+        }
+        if (command.cmd === "create_save_vault") {
+          if (!fixture.creation || fixture.refuse || command.password || command.username ||
+              !vaults.some(v => v.account_id === command.account_id && v.id === command.vault_id)) return {ok:false};
+          const account = accounts.find(a => a.id === command.account_id);
+          vaults.push({id:'created', name:command.title, account_id:account.id, account_name:account.name});
+          await chrome.storage.local.set({fixture});
+          return {ok:true, account_id:account.id, vault_id:'created'};
+        }
         if (command.cmd === "matches") return {ok: true, matches: (fixture.siteItems || items).map(
           row => ({...row, login_email:command.include_login_email ? row.login_email : undefined})), locked_accounts: fixture.lockedAccounts || [], requested: command.vault_ids, scope: command.scope_account_id};
         if (command.cmd === "list_items" && fixture.globalSearch) {
@@ -3010,6 +3020,7 @@ test('identity and login fill the email confirmation, never a separate contact',
 
 async function withSavePopup(testBody, initial = '22-admin-icon.html') {
   const fixture = {
+    creation:true,
     accounts: [{id:'one',name:'Demo',unlocked:true},{id:'two',name:'Studio',unlocked:true}],
     vaults: [
       {id:'p', name:'Personal', kind:'personal', account_id:'one', account_name:'Demo'},
@@ -3309,6 +3320,110 @@ test('save popup never interprets a failed lookup as a changed password', async 
     await expectPendingSave(true);
     await expectPendingSave(false);
     assert.equal(await popup('true'), null);
+  });
+});
+
+test('save picker creates once in the chosen account and waits for explicit login confirmation', async () => {
+  await withSavePopup(async ({run, root, trigger, click, saved}) => {
+    await submitTestLogin(run);
+    await until(trigger);
+    await popup(trigger + '.click()');
+    await popup(root + '.querySelector("button[value=b]").click()');
+    await popup(trigger + '.click()');
+    await popup(root + '.querySelector("#lv-new-vault").click()');
+    const create = root + '.querySelector("#lv-create-vault")';
+    const setName = value => popup(`(() => {
+      const field = ${root}.querySelector("#lv-vault-name");
+      field.value = ${JSON.stringify(value)};
+      field.dispatchEvent(new view.Event("input"));
+    })()`);
+    await setName("  ");
+    assert.equal(await popup(create + '.disabled'), true);
+    await setName("team");
+    assert.equal(await popup(create + '.disabled'), true);
+    await setName("  Atlas  ");
+    assert.equal(await popup(create + '.disabled'), false);
+    await popup(create + '.click(), ' + create + '.click()');
+    await until(trigger + '.textContent.includes("Atlas")');
+    assert.match(await popup(trigger+'.textContent'), /Studio/);
+    assert.deepEqual(await control.evaluate("return chrome.storage.local.get('fixture').then(({fixture}) => fixture.vaults.filter(v => v.id === 'created').map(v => [v.account_id, v.name]))"), [['two','Atlas']]);
+    assert.equal(await control.evaluate("return chrome.storage.session.get('savedTest').then(s => !!s.savedTest)"), false);
+    await click('Enregistrer');
+    assert.deepEqual(await saved(), {vault:'created',password:'Test-Entry'});
+    assert.equal(await control.evaluate("return chrome.storage.session.get('savedAccount').then(s => s.savedAccount)"), 'two');
+  });
+});
+
+test('save picker keeps the draft after refusal and cancels without changing the destination', async () => {
+  await withSavePopup(async ({run, root, trigger, fixture, click, saved}) => {
+    fixture.refuse = true;
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await submitTestLogin(run);
+    await until(trigger);
+    await popup(trigger + '.click()');
+    await popup(root + '.querySelector("#lv-new-vault").click()');
+    await popup(`(() => {
+      const field = ${root}.querySelector("#lv-vault-name");
+      field.value = "Atlas";
+      field.dispatchEvent(new view.Event("input"));
+      ${root}.querySelector("#lv-create-vault").click();
+    })()`);
+    await until(root + '.querySelector("[role=alert]").textContent');
+    assert.equal(await popup(root + '.querySelector("#lv-vault-name").value'), "Atlas");
+    await popup(root + '.querySelector("#lv-create-vault").previousElementSibling.click()');
+    assert.match(await popup(trigger+'.textContent'), /Personal/);
+    await click('Enregistrer');
+    assert.deepEqual(await saved(), {vault:'p',password:'Test-Entry'});
+  });
+});
+
+test('save picker keeps the exact account when two accounts share a vault', async () => {
+  await withSavePopup(async ({run, root, trigger, fixture, click, saved}) => {
+    fixture.vaults.push({id:'b', name:'Team', kind:'shared', account_id:'one', account_name:'Demo'});
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await submitTestLogin(run);
+    await until(trigger);
+    await popup(trigger + '.click()');
+    await popup(root + '.querySelector("button[value=b][data-account=two]").click()');
+    assert.match(await popup(trigger+'.textContent'), /Studio/);
+    await click('Enregistrer');
+    assert.deepEqual(await saved(), {vault:'b',password:'Test-Entry'});
+    assert.equal(await control.evaluate("return chrome.storage.session.get('savedAccount').then(s => s.savedAccount)"), 'two');
+  });
+});
+
+test('open save picker learns about synced vaults and never switches automatically', async () => {
+  await withSavePopup(async ({run, root, trigger, click, saved, fixture}) => {
+    await submitTestLogin(run);
+    await until(trigger);
+    await click('Modifier');
+    await popup(trigger + '.click()');
+    fixture.vaults.push({id:'sync', name:'Synced', account_id:'one', account_name:'Demo'});
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await until(root + '.querySelector("button[value=sync]")');
+    assert.match(await popup(trigger + '.textContent'), /Personal/);
+    await popup(root + '.querySelector("button[value=sync]").click()');
+    await click('Enregistrer');
+    assert.deepEqual(await saved(), {vault:'sync', password:'Test-Entry'});
+  });
+});
+
+test('save picker refuses a stale destination after lock and restores it on unlock', async () => {
+  await withSavePopup(async ({run, root, trigger, click, fixture}) => {
+    await submitTestLogin(run);
+    await until(trigger);
+    fixture.desktopLocked = true;
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await popup(trigger + '.click()');
+    await until('!' + root + '.querySelector("[role=option]")');
+    await click('Enregistrer');
+    assert.equal(await control.evaluate("return chrome.storage.session.get('savedTest').then(s => !!s.savedTest)"), false);
+    fixture.desktopLocked = false;
+    fixture.creation = false;
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
+    await until(root + '.querySelector("[role=option]")');
+    assert.equal(await popup(root + '.querySelector("#lv-new-vault").hidden'), true);
+    assert.match(await popup(trigger + '.textContent'), /Personal/);
   });
 });
 

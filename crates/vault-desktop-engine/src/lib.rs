@@ -2392,27 +2392,9 @@ pub async fn dispatch(
             kind,
         } => {
             let acc_id = resolve_account_id(state, account_id.as_deref());
-            let mut created_id: Option<String> = None;
-            let res = with_account_store_mut(state, &acc_id, |store| {
-                let kind = VaultKind::parse(&kind).ok_or("type de coffre inconnu")?;
-                let id = ui(store.create_vault(&name, kind))?;
-                created_id = Some(id.to_string());
-                Ok(json!({ "id": id, "account_id": acc_id }))
-            })?;
-            if let Some(id_str) = created_id {
-                let mut settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
-                let mut changed = false;
-                for col in &mut settings.collections {
-                    if col.include_new_vaults && !col.vault_ids.contains(&id_str) {
-                        col.vault_ids.push(id_str.clone());
-                        changed = true;
-                    }
-                }
-                if changed {
-                    let _ = settings.save();
-                }
-            }
-            Ok(res)
+            let kind = VaultKind::parse(&kind).ok_or("type de coffre inconnu")?;
+            let id = create_account_vault(state, &acc_id, &name, kind, None)?;
+            Ok(json!({ "id": id, "account_id": acc_id }))
         }
         Command::SetVaultAgentAccess { vault_id, expected, agents } => {
             let rule = vault_core::AgentAccess::parse(&agents).ok_or("Invalid agent access")?;
@@ -4800,7 +4782,7 @@ pub async fn handle_ipc_async(
     let is_mcp = request.get("client").and_then(Value::as_str) == Some("mcp");
     let generation = state.generation();
     // The extension asks for the lock state on its own every minute: that is not a use.
-    if !matches!(cmd, "status" | "ping" | "hello" | "version") {
+    if !matches!(cmd, "status" | "ping" | "hello" | "version" | "save_vaults") {
         note_use();
     }
 
@@ -5450,7 +5432,21 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 },
             }))
         }
-        "vaults" => {
+        "create_save_vault" => {
+            if is_mcp || restricted_browser || scope.is_some() || parse_vault_ids(request).is_some() {
+                return Err("Vault creation unavailable".into());
+            }
+            let account = request["account_id"].as_str().filter(|id| !id.is_empty()).ok_or("Missing account")?;
+            let anchor = parse_uuid(request["vault_id"].as_str().unwrap_or_default())?;
+            let name = request["title"].as_str().unwrap_or_default().trim();
+            if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+                return Err("Invalid vault name".into());
+            }
+            let created = create_account_vault(state, account, name, VaultKind::Shared, Some(anchor))?;
+            Ok(json!({"account_id": account, "vault_id": created}))
+        }
+        "vaults" | "save_vaults" => {
+            let can_create = !is_mcp && !restricted_browser && scope.is_none() && parse_vault_ids(request).is_none();
             let mut all = Vec::new();
             for acc_id in target_unlocked_account_ids(state, scope) {
                 let (acc_name, acc_color) = account_meta(state, &acc_id);
@@ -5458,7 +5454,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                     let list = store.list_vaults().map_err(|err| err.to_string())?;
                     Ok(list
                         .into_iter()
-                        .filter(|v| vault_allowed(v.id, vault_ids.as_ref()))
+                        .filter(|v| vault_allowed(v.id, vault_ids.as_ref()) && (is_mcp || v.access.browser))
                         .map(|vault| {
                             json!({
                                 "id": vault.id,
@@ -5495,6 +5491,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 .collect();
             Ok(json!({
                 "vaults": all, "accounts": accounts_out, "scoped_recovery_save": !is_mcp,
+                "can_create_vault": can_create,
             }))
         }
         "cache_favicon" => {
@@ -5829,12 +5826,12 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             {
                 return Err("coffre non autorisé pour ce navigateur".into());
             }
-            // Shared vault IDs are not account IDs. A recovery offer names the
-            // exact writable account and vault that the user just confirmed.
-            let recovery_scope = scope.filter(|_| !is_mcp && request["recovery_codes"].is_array());
-            let target_acc_id = if let Some(account) = recovery_scope {
+            // The same shared vault may have different rights in each account.
+            let save_scope = scope.filter(|_| !is_mcp &&
+                (request["recovery_codes"].is_array() || request["kind"] == "login"));
+            let target_acc_id = if let Some(account) = save_scope {
                 if requested_vault_id.is_none() {
-                    return Err("Missing recovery vault".into());
+                    return Err("Missing destination vault".into());
                 }
                 account.to_owned()
             } else if let Some(item_uuid) = existing_item_id {
@@ -5845,14 +5842,19 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 resolve_account_id(state, None)
             };
             with_account_store_mut(state, &target_acc_id, |store| {
+                if save_scope.is_some() && !ui(store.list_vaults())?.iter().any(|vault| {
+                    Some(vault.id) == requested_vault_id && vault.access.browser && vault.role.can_write()
+                }) {
+                    return Err("Destination unavailable".into());
+                }
                 let existing = match existing_item_id {
                     Some(item_uuid) => {
                         let found = ui(store.get_item(item_uuid))?;
-                        if recovery_scope.is_some()
+                        if save_scope.is_some()
                             && (Some(found.vault_id) != requested_vault_id
                                 || found.archived || found.purged || found.kind != ItemKind::Login)
                         {
-                            return Err("Recovery destination changed".into());
+                            return Err("Save destination changed".into());
                         }
                         if !vault_allowed(found.vault_id, vault_ids.as_ref()) {
                             return Err("coffre non autorisé pour ce navigateur".into());
@@ -7078,6 +7080,41 @@ fn total_sync_revision(state: &AppState) -> u64 {
     (sessions.len() as u64)
         .wrapping_mul(1_000_003)
         .wrapping_add(sum)
+}
+
+// Browser creation must be anchored to a writable vault in the exact unlocked account.
+fn create_account_vault(
+    state: &AppState,
+    account_id: &str,
+    name: &str,
+    kind: VaultKind,
+    browser_anchor: Option<Uuid>,
+) -> Result<Uuid, String> {
+    let id = with_account_store_mut(state, account_id, |store| {
+        if let Some(anchor) = browser_anchor {
+            let vaults = ui(store.list_vaults())?;
+            if !vaults.iter().any(|v| v.id == anchor && v.access.browser && v.role.can_write()) {
+                return Err("Vault unavailable".into());
+            }
+            if vaults.iter().any(|v| v.access.browser && v.name.trim().to_lowercase() == name.to_lowercase()) {
+                return Err("Duplicate vault name".into());
+            }
+        }
+        ui(store.create_vault(name, kind))
+    })?;
+    let id_str = id.to_string();
+    let mut settings = state.settings.lock().unwrap_or_else(|err| err.into_inner());
+    let mut changed = false;
+    for collection in &mut settings.collections {
+        if collection.include_new_vaults && !collection.vault_ids.contains(&id_str) {
+            collection.vault_ids.push(id_str.clone());
+            changed = true;
+        }
+    }
+    if changed && state.persist_settings {
+        let _ = settings.save();
+    }
+    Ok(id)
 }
 
 fn with_account_store_mut<T>(
@@ -10535,6 +10572,53 @@ mod tests {
             settings.accounts.push(other);
         }
         assert!(!state.accepts_provider_queue(id));
+        lock_account(&state, None).await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn browser_creates_a_vault_only_in_the_confirmed_writable_account() {
+        let dir = std::env::temp_dir().join(format!("lv-create-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("vault.db");
+        let mut store = Store::create(&db, &Uuid::new_v4().to_string(), &KdfParams::default()).unwrap();
+        let personal = store.ensure_personal_vault().unwrap();
+        let mut opts = NodeOptions::new("mac-test", dir.join("peers.db"));
+        opts.auto_sync = false;
+        let node = Node::bind(store, opts).await.unwrap();
+        let state = test_state(Settings::default());
+        state.sessions.lock().unwrap().insert(
+            PRIMARY_ACCOUNT_ID.into(), Session { node, path: db },
+        );
+        let request = json!({"cmd":"create_save_vault", "account_id":PRIMARY_ACCOUNT_ID,
+            "vault_id":personal, "title":"  Project  "});
+        for (key, value) in [
+            ("account_id", json!("locked")), ("vault_id", json!(Uuid::new_v4())),
+            ("scope_account_id", json!(PRIMARY_ACCOUNT_ID)), ("vault_ids", json!([personal])),
+            ("title", json!("  ")), ("title", json!("a".repeat(101))), ("client", json!("mcp")),
+        ] {
+            let mut refused = request.clone();
+            refused[key] = value;
+            assert_eq!(handle_ipc(&state, refused).unwrap()["ok"], false, "{key}");
+        }
+        state.settings.lock().unwrap().browser_restricted_mode = true;
+        assert_eq!(handle_ipc(&state, request.clone()).unwrap()["ok"], false);
+        state.settings.lock().unwrap().browser_restricted_mode = false;
+        let reply = handle_ipc(&state, request.clone()).unwrap();
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["account_id"], PRIMARY_ACCOUNT_ID);
+        assert_eq!(handle_ipc(&state, request).unwrap()["ok"], false);
+        let catalog = handle_ipc(&state, json!({"cmd":"save_vaults"})).unwrap();
+        assert_eq!(catalog["can_create_vault"], true);
+        let vaults = catalog["vaults"].as_array().unwrap();
+        assert_eq!(vaults.len(), 2);
+        assert!(vaults.iter().any(|v| v["id"] == reply["vault_id"] && v["name"] == "Project"));
+        let mut login = json!({"cmd":"save", "kind":"login", "scope_account_id":"locked",
+            "vault_id":reply["vault_id"], "title":"Demo", "username":"demo@example.org",
+            "url":"https://example.org", "password":"Test-Entry"});
+        assert_eq!(handle_ipc(&state, login.clone()).unwrap()["ok"], false);
+        login["scope_account_id"] = json!(PRIMARY_ACCOUNT_ID);
+        assert_eq!(handle_ipc(&state, login).unwrap()["ok"], true);
         lock_account(&state, None).await;
         std::fs::remove_dir_all(dir).unwrap();
     }

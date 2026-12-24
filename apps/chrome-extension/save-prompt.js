@@ -1,7 +1,21 @@
 // The action popup and its in-page fallback use the same editor.
 // The caller owns the live password and validates the destination before saving.
 globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar = false) {
-  const { candidate, existingItem, vaults, domainMatches, note, passkey } = model;
+  const { candidate, existingItem, domainMatches, note, passkey } = model;
+  let {vaults, canCreateVault, creating} = model;
+  const livePicker = !passkey && canCreateVault !== undefined;
+  const languages = ["en", "fr", "es", "it", "de", "pt"];
+  const locale = Math.max(0, languages.indexOf((chrome.i18n?.getUILanguage?.() || navigator.language || "en").split("-")[0]));
+  const labels = {
+    add: ["New vault", "Nouveau coffre", "Nueva caja fuerte", "Nuova cassaforte", "Neuer Tresor", "Novo cofre"],
+    name: ["New vault name", "Nom du nouveau coffre", "Nombre de la nueva caja fuerte", "Nome della nuova cassaforte", "Name des neuen Tresors", "Nome do novo cofre"],
+    create: ["Create and select", "Créer et sélectionner", "Crear y seleccionar", "Crea e seleziona", "Erstellen und auswählen", "Criar e selecionar"],
+    cancel: ["Cancel", "Annuler", "Cancelar", "Annulla", "Abbrechen", "Cancelar"],
+    unavailable: ["Choose an available vault", "Choisissez un coffre disponible", "Elige una caja fuerte disponible", "Scegli una cassaforte disponibile", "Verfügbaren Tresor auswählen", "Escolha um cofre disponível"],
+    failed: ["Check the vault list before trying again.", "Vérifiez la liste des coffres avant de réessayer.", "Comprueba la lista de cajas fuertes antes de volver a intentarlo.", "Controlla le casseforti prima di riprovare.", "Prüfe vor einem neuen Versuch die Tresorliste.", "Verifique a lista de cofres antes de tentar novamente."],
+    duplicate: ["This vault name is already in use.", "Ce nom de coffre est déjà utilisé.", "Ya existe una caja fuerte con este nombre.", "Questo nome è già in uso.", "Dieser Tresorname ist bereits vergeben.", "Este nome de cofre já está em uso."],
+  };
+  const label = key => labels[key][locale];
   const ACCENT = "#1A6DFF";
   const ICON_URL = chrome.runtime.getURL("icons/icon-32.png");
   const dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -43,6 +57,17 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     vaults.find((v) => v.kind === "personal")?.id ||
     vaults[0]?.id ||
     "";
+  let selectedAccountId = candidate.vaultAccountId || (!candidate.vaultId && existingItem?.account_id) ||
+    vaults.find(v => v.id === selectedVaultId)?.account_id;
+  const selectedVault = () => vaults.find(v => v.id === selectedVaultId && v.account_id === selectedAccountId);
+  let nameOpen = false;
+  let saveButton;
+  const canSaveNew = () => !nameOpen && !creating && (!livePicker || Boolean(selectedVault()));
+  const updateSaveButton = () => {
+    if (!saveButton) return;
+    saveButton.disabled = !canSaveNew();
+    saveButton.style.opacity = saveButton.disabled ? ".45" : "1";
+  };
   let draftTitle = existingItem?.title || cleanDefaultTitle;
   let draftUsername = candidate.username || existingItem?.username || "";
   let draftPassword = candidate.password || "";
@@ -92,8 +117,9 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     return wrap;
   };
 
-  const getVaultLabelParts = (vaultId, fallbackAccName, fallbackAccColor) => {
-    const v = vaultId ? vaultsById.get(vaultId) : null;
+  const getVaultLabelParts = (vaultId, fallbackAccName, fallbackAccColor, accountId) => {
+    const v = accountId ? vaults.find(row => row.id === vaultId && row.account_id === accountId)
+      : vaultsById.get(vaultId);
     return {
       vault: v,
       accountName: v?.account_name || fallbackAccName || "LocalVault",
@@ -138,87 +164,214 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     const arrow = document.createElement("span");
     arrow.style.cssText = `display:flex;color:${sub};transition:transform .15s`;
     arrow.innerHTML = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>';
+    const menu = document.createElement("div");
+    menu.style.cssText = `box-sizing:border-box;width:100%;margin-top:5px;border-radius:11px;background:${bg};box-shadow:0 0 0 1px ${border},0 3px 12px rgba(0,0,0,.08)`;
+    const add = document.createElement("button");
+    add.type = "button";
+    add.id = "lv-new-vault";
+    add.textContent = "+  " + label("add");
+    add.style.cssText = `width:100%;padding:8px 10px;text-align:left;background:transparent;color:${ACCENT};font:600 13px system-ui;border:none;border-bottom:1px solid ${border};cursor:pointer`;
     const list = document.createElement("div");
     list.id = "lv-destinations";
     list.setAttribute("role", "listbox");
     list.setAttribute("aria-label", passkey?.destination || "Coffre de destination");
-    list.style.cssText = `box-sizing:border-box;width:100%;margin-top:5px;border:1px solid ${border};border-radius:11px;padding:4px;background:${bg};max-height:222px;overflow:auto;overscroll-behavior:contain;box-shadow:0 3px 12px rgba(0,0,0,.08)`;
+    list.style.cssText = "box-sizing:border-box;width:100%;padding:4px;max-height:215px;overflow:auto;overscroll-behavior:contain";
+    const editor = document.createElement("div");
+    editor.style.padding = "9px";
+    editor.hidden = true;
+    const name = document.createElement("input");
+    name.type = "text";
+    name.id = "lv-vault-name";
+    name.autocomplete = "off";
+    name.maxLength = 100;
+    name.style.cssText = fieldStyle + ";outline:revert";
+    const error = document.createElement("div");
+    error.setAttribute("role", "alert");
+    error.style.cssText = "color:" + (dark ? "#ff817b" : "#b42318") + ";font-size:12px";
+    const actions = document.createElement("div");
+    actions.style.cssText = "display:flex;justify-content:flex-end;gap:7px;margin-top:10px";
+    const cancel = document.createElement("button");
+    const create = document.createElement("button");
+    cancel.type = create.type = "button";
+    create.id = "lv-create-vault";
+    cancel.textContent = label("cancel");
+    create.textContent = label("create");
+    cancel.style.cssText = `border:0;border-radius:8px;padding:7px 10px;cursor:pointer;background:transparent;color:${fg};font:600 12px system-ui`;
+    create.style.cssText = cancel.style.cssText + `;background:${ACCENT};color:white`;
+    actions.append(cancel, create);
+    editor.append(makeFieldRow(label("name"), name), error, actions);
+    const validate = () => {
+      const trimmed = name.value.trim();
+      const duplicate = trimmed && vaults.some(v => v.account_id === selectedAccountId &&
+        v.name.trim().toLowerCase() === trimmed.toLowerCase());
+      if (duplicate) error.textContent = label("duplicate");
+      else if (error.textContent === label("duplicate")) error.textContent = "";
+      create.disabled = creating || !trimmed || duplicate || !canCreateVault || !selectedVault();
+      cancel.disabled = name.disabled = Boolean(creating);
+      create.style.opacity = create.disabled ? ".5" : "1";
+      updateSaveButton();
+    };
     const options = [];
-    const groups = new Map();
-    for (const v of vaults) {
-      const key = v.account_id || v.account_name || "";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(v);
-    }
+    let timer;
+    const poll = () => {
+      if (!livePicker || !wrap.isConnected || menu.hidden || nameOpen) return;
+      if (!document.hidden) emit({type:"refresh-vaults"});
+      timer = setTimeout(poll, 2000);
+    };
     const refresh = () => {
-      const meta = getVaultLabelParts(selectedVaultId);
+      const meta = getVaultLabelParts(selectedVaultId, null, null, selectedAccountId);
       trigger.replaceChildren(buildAccountVaultBadge(meta), arrow);
       trigger.title = meta.accountName + " · " + meta.vaultName;
+      if (livePicker && !selectedVault()) {
+        trigger.title = label("unavailable");
+        trigger.replaceChildren(caption(trigger.title), arrow);
+      }
+      add.hidden = !canCreateVault || !selectedVault()?.account_id || nameOpen;
+      validate();
       trigger.setAttribute("aria-label", (passkey?.destination || "Coffre de destination") + ", " + trigger.title);
       for (const option of options) {
-        const selected = option.value === selectedVaultId;
+        const selected = option.value === selectedVaultId && option.dataset.account === (selectedAccountId || "");
         option.setAttribute("aria-selected", String(selected));
         option.lastChild.textContent = selected ? "✓" : "";
       }
     };
     const toggle = (open, focus = true) => {
-      list.hidden = !open;
+      clearTimeout(timer);
+      menu.hidden = !open;
+      if (open) poll();
       trigger.setAttribute("aria-expanded", String(open));
       arrow.style.transform = open ? "rotate(180deg)" : "";
       if (!focus) return;
       if (!open) return trigger.focus({preventScroll:true});
-      const active = options.find(o => o.value === selectedVaultId) || options[0];
+      const active = options.find(o => o.getAttribute("aria-selected") === "true") || options[0];
+      if (!active) return;
       active.focus({preventScroll:true});
       list.scrollTop = Math.max(0, active.offsetTop - list.offsetTop - 60);
       // Keep the trigger and the list together in a short popup.
       list.scrollIntoView({block:"nearest"});
     };
-    for (const groupVaults of groups.values()) {
-      const meta = getVaultLabelParts(groupVaults[0].id);
-      const group = document.createElement("div");
-      group.setAttribute("role", "group");
-      group.setAttribute("aria-label", meta.accountName);
-      if (list.childElementCount) group.style.cssText = `border-top:1px solid ${border};margin-top:5px;padding-top:5px`;
-      const heading = document.createElement("div");
-      heading.style.cssText = `display:flex;align-items:center;gap:8px;padding:6px 8px;color:${sub};font:600 12px/1.4 system-ui`;
-      heading.append(accountBadge(meta.accountName, meta.accountColor), caption(meta.accountName));
-      group.append(heading);
-      for (const vault of groupVaults) {
-        const option = document.createElement("button");
-        option.type = "button";
-        option.tabIndex = -1;
-        option.value = vault.id;
-        option.setAttribute("role", "option");
-        option.style.cssText = `display:flex;align-items:center;gap:9px;width:100%;padding:6px 9px 6px 21px;cursor:pointer;background:transparent;border:none;border-radius:7px;color:${fg};font:500 13px/1.3 system-ui`;
-        const check = document.createElement("span");
-        check.style.cssText = `margin-left:auto;color:${ACCENT};font-weight:700`;
-        option.append(vaultImage(vault), caption(vault.name), check);
-        option.onmouseenter = () => { option.style.background = hoverBg; };
-        option.onmouseleave = () => { option.style.background = "transparent"; };
-        option.onclick = () => {
-          selectedVaultId = vault.id;
-          emit({type:"choose", vaultId:vault.id});
-          refresh();
-          toggle(false);
-        };
-        group.append(option);
-        options.push(option);
+    const renderOptions = () => {
+      options.length = 0;
+      list.replaceChildren();
+      const groups = new Map();
+      for (const vault of vaults) {
+        const key = vault.account_id || vault.account_name || "";
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(vault);
       }
-      list.append(group);
-    }
-    trigger.onclick = () => toggle(list.hidden);
+      for (const groupVaults of groups.values()) {
+        const meta = getVaultLabelParts(groupVaults[0].id, null, null, groupVaults[0].account_id);
+        const group = document.createElement("div");
+        group.setAttribute("role", "group");
+        group.setAttribute("aria-label", meta.accountName);
+        if (list.childElementCount) group.style.cssText = `border-top:1px solid ${border};margin-top:5px;padding-top:5px`;
+        const heading = document.createElement("div");
+        heading.style.cssText = `display:flex;align-items:center;gap:8px;padding:6px 8px;color:${sub};font:600 12px/1.4 system-ui`;
+        heading.append(accountBadge(meta.accountName, meta.accountColor), caption(meta.accountName));
+        group.append(heading);
+        for (const vault of groupVaults) {
+          const option = document.createElement("button");
+          option.type = "button";
+          option.tabIndex = -1;
+          option.value = vault.id;
+          option.dataset.account = vault.account_id || "";
+          option.setAttribute("role", "option");
+          option.style.cssText = `display:flex;align-items:center;gap:9px;width:100%;padding:6px 9px 6px 21px;cursor:pointer;background:transparent;border:none;border-radius:7px;color:${fg};font:500 13px/1.3 system-ui`;
+          const check = document.createElement("span");
+          check.style.cssText = `margin-left:auto;color:${ACCENT};font-weight:700`;
+          option.append(vaultImage(vault), caption(vault.name), check);
+          option.onmouseenter = () => { option.style.background = hoverBg; };
+          option.onmouseleave = () => { option.style.background = "transparent"; };
+          option.onclick = () => {
+            selectedVaultId = vault.id;
+            selectedAccountId = vault.account_id;
+            emit({type:"choose", vaultId:vault.id, accountId:selectedAccountId});
+            refresh();
+            toggle(false);
+          };
+          group.append(option);
+          options.push(option);
+        }
+        list.append(group);
+      }
+    };
+    const editName = open => {
+      nameOpen = open;
+      clearTimeout(timer);
+      editor.hidden = !open;
+      list.hidden = open;
+      trigger.disabled = open;
+      name.value = error.textContent = "";
+      refresh();
+      if (open) name.focus();
+      else toggle(false);
+    };
+    add.onclick = () => editName(true);
+    cancel.onclick = () => editName(false);
+    name.oninput = () => { error.textContent = ""; validate(); };
+    create.onclick = () => {
+      if (create.disabled) return;
+      creating = true;
+      validate();
+      emit({type:"create-vault", name:name.value.trim(), vaultId:selectedVaultId, accountId:selectedAccountId});
+    };
+    card.updateVaults = update => {
+      const changed = JSON.stringify(vaults) !== JSON.stringify(update.vaults);
+      if (!changed && !creating && !update.createFailed && !update.createdId && canCreateVault === update.canCreateVault) return;
+      const focused = list.querySelector(":focus");
+      const scroll = list.scrollTop;
+      vaults = update.vaults;
+      canCreateVault = update.canCreateVault;
+      creating = false;
+      if (changed) {
+        vaultsById.clear();
+        for (const vault of vaults) vaultsById.set(vault.id, vault);
+        renderOptions();
+        list.scrollTop = scroll;
+      }
+      if (update.createdId) {
+        selectedVaultId = update.createdId;
+        selectedAccountId = vaultsById.get(selectedVaultId)?.account_id;
+        editName(false);
+      } else {
+        if (update.createFailed) error.textContent = label("failed");
+        refresh();
+        if (changed && focused && !menu.hidden) {
+          const next = options.find(o => o.value === focused.value && o.dataset.account === focused.dataset.account);
+          (next || trigger).focus({preventScroll:true});
+        }
+      }
+    };
+    renderOptions();
+    trigger.onclick = () => toggle(menu.hidden);
     wrap.onfocusout = (event) => {
-      if (!wrap.contains(event.relatedTarget)) toggle(false, false);
+      if (!nameOpen && event.relatedTarget && !wrap.contains(event.relatedTarget)) toggle(false, false);
     };
     wrap.onkeydown = (event) => {
-      if (event.key === "Escape" && !list.hidden) {
+      if (nameOpen) {
+        event.stopPropagation();
+        if (event.key === "Escape" && !creating) editName(false);
+        if (event.key === "Enter" && event.target === name && !event.isComposing) {
+          event.preventDefault();
+          create.click();
+        }
+        return;
+      }
+      if (!menu.hidden && !add.hidden && event.key === "ArrowUp" && event.target === options[0]) {
+        event.preventDefault();
+        event.stopPropagation();
+        add.focus();
+        return;
+      }
+      if (event.key === "Escape" && !menu.hidden) {
         event.preventDefault();
         event.stopPropagation();
         toggle(false);
       } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
         event.preventDefault();
         event.stopPropagation();
-        if (list.hidden) return toggle(true);
+        if (menu.hidden) return toggle(true);
+        if (!options.length) return;
         const index = options.indexOf(event.target);
         const next = event.key === "Home" ? 0 : event.key === "End" ? options.length - 1
           : (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
@@ -227,7 +380,9 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     };
     refresh();
     toggle(false, false);
-    wrap.append(trigger, list);
+    if (livePicker) menu.append(add, editor);
+    menu.append(list);
+    wrap.append(trigger, menu);
     return wrap;
   };
 
@@ -236,6 +391,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     updatableMatches.find((m) => m.id === selectedUpdateId) || null;
 
   const performSave = (mode) => {
+    if (creating || (mode === "new" && !canSaveNew())) return;
     const target = mode === "update" ? selectedUpdateTarget() : null;
     if (mode === "update" && !target) return;
     if (passkey) {
@@ -246,7 +402,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     if (mode === "update" && !draftPassword && !candidate.redirected) return;
 
     const targetVaultId = target ? target.vault_id : selectedVaultId;
-    const vMeta = getVaultLabelParts(targetVaultId, target?.account_name, target?.account_color);
+    const vMeta = getVaultLabelParts(targetVaultId, target?.account_name, target?.account_color, target ? target.account_id : selectedAccountId);
     const isDirectUpdate = mode === "update" && !editing;
     const finalTitle = isDirectUpdate
       ? target.title || defaultHost
@@ -260,6 +416,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       cmd: "save",
       itemId: target ? target.id : undefined,
       vaultId: targetVaultId || undefined,
+      vaultAccountId: target ? target.account_id : selectedAccountId,
       kind: "login",
       ...(editedPassword ? {password: draftPassword} : {}),
     };
@@ -278,6 +435,8 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
   };
 
   const renderBannerContent = () => {
+    nameOpen = false;
+    saveButton = null;
     card.replaceChildren();
 
     // Header
@@ -332,7 +491,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
           isActive ? "box-shadow:0 1px 3px rgba(0,0,0,0.14)" : "box-shadow:none",
         ].join(";");
         btn.addEventListener("click", () => {
-          if (activeTab === id) return;
+          if (creating || activeTab === id) return;
           activeTab = id;
           editing = false;
           if (id === "new") {
@@ -407,7 +566,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
         ...(candidate.redirected ? [] : [makeFieldRow("Mot de passe", pwWrap)]),
       );
 
-      if (activeTab === "new" && vaults.length > 0) {
+      if (activeTab === "new" && (vaults.length > 0 || livePicker)) {
         formBox.append(makeFieldRow("Coffre", vaultPicker()));
       }
 
@@ -418,6 +577,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       backBtn.textContent = "Retour";
       backBtn.style.cssText = `border:1px solid ${border};border-radius:9px;padding:7px 12px;background:transparent;color:${fg};font-weight:600;font-size:12.5px;cursor:pointer;`;
       backBtn.addEventListener("click", () => {
+        if (creating) return;
         editing = false;
         renderBannerContent();
       });
@@ -426,6 +586,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       confirmBtn.textContent = activeTab === "update" ? "Mettre à jour" : "Enregistrer";
       confirmBtn.style.cssText = `border:0;border-radius:9px;padding:7px 14px;background:${ACCENT};color:#fff;font-weight:600;font-size:12.5px;cursor:pointer;`;
       confirmBtn.addEventListener("click", () => performSave(activeTab));
+      if (activeTab === "new") { saveButton = confirmBtn; updateSaveButton(); }
       editFooter.append(backBtn, confirmBtn);
 
       card.append(formBox, editFooter);
@@ -460,6 +621,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
         editBtn.style.background = "transparent";
       });
       editBtn.addEventListener("click", () => {
+        if (creating) return;
         editing = true;
         renderBannerContent();
       });
@@ -476,7 +638,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
         card.append(vaultHint);
       }
 
-      if (vaults.length) card.append(vaultPicker());
+      if (vaults.length || livePicker) card.append(vaultPicker());
 
       const footer = document.createElement("div");
       footer.style.cssText = "display:flex;align-items:center;justify-content:flex-start;gap:8px;";
@@ -486,6 +648,8 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
       saveBtn.style.cssText = `border:0;border-radius:9px;padding:8px 16px;background:${ACCENT};color:#fff;font-weight:600;font-size:13px;cursor:pointer;`;
       saveBtn.addEventListener("click", () => performSave("new"));
       if (passkey) footer.style.justifyContent = "flex-end";
+      saveButton = saveBtn;
+      updateSaveButton();
       footer.append(saveBtn);
       card.append(footer);
       return;
@@ -496,7 +660,7 @@ globalThis.LocalVaultSavePrompt = function renderSavePrompt(model, emit, toolbar
     for (const m of updatableMatches) {
       const gKey = `${m.account_id || ""}|${m.vault_id || ""}`;
       if (!groups.has(gKey)) {
-        const meta = getVaultLabelParts(m.vault_id, m.account_name, m.account_color);
+        const meta = getVaultLabelParts(m.vault_id, m.account_name, m.account_color, m.account_id);
         groups.set(gKey, { key: gKey, meta, items: [] });
       }
       groups.get(gKey).items.push(m);

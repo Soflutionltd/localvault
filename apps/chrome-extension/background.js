@@ -1445,7 +1445,7 @@ async function pendingForTab(message, sender, resolveInWorker = false) {
       tabId, host, url:url.origin, username, title:String(message.title || "").trim(),
       password:String(message.password), submitted:!!message.submitted,
       pendingId:message.pendingId || crypto.randomUUID(),
-      vaultId:message.vaultId || "", createdAt:now,
+      vaultId:message.vaultId || "", vaultAccountId:message.vaultAccountId, createdAt:now,
       // Only a confirmed submission in the Google account flow waits for an explicit decision.
       expiresAt:message.submitted && !message.inferred && url.origin === "https://accounts.google.com"
         ? null : now + PENDING_SAVE_TTL_MS,
@@ -1472,13 +1472,14 @@ async function pendingForTab(message, sender, resolveInWorker = false) {
   if (message.cmd === "choose-save-vault") {
     if (pending.pendingId !== message.pendingId) return {ok:false};
     pending.vaultId = message.vaultId;
+    pending.vaultAccountId = message.vaultAccountId;
     await storePending(entries);
     return {ok:true};
   }
   if (redirected && !resolveInWorker) {
     if (!message.forPrompt) return {pending:null};
-    const {pendingId, title, submitted, username, vaultId, expiresAt} = pending;
-    return {pending:{pendingId, title, submitted, username, vaultId, expiresAt, url:origin, redirected:true}};
+    const {pendingId, title, submitted, username, vaultId, vaultAccountId, expiresAt} = pending;
+    return {pending:{pendingId, title, submitted, username, vaultId, vaultAccountId, expiresAt, url:origin, redirected:true}};
   }
   return {pending};
 }
@@ -2277,6 +2278,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     const popup = sender.url === chrome.runtime.getURL("popup.html") && !sender.tab;
+    if (message.cmd === "create_save_vault" &&
+        (sender.id !== chrome.runtime.id || !sender.tab?.id || sender.frameId !== 0 ||
+         !/^https?:/.test(sender.url || "") || message.ignoreVaultFilter || prefs.enabledVaultIds?.length ||
+         typeof message.title !== "string" || !message.title.trim() || message.title.length > 100 ||
+         !message.accountId || !message.vaultId)) {
+      sendResponse({ok:false});
+      return;
+    }
     const touch = message.cmd === "unlock_touch_id";
     if (touch && !popup) {
       sendResponse({ ok: false, unlocked: false });
@@ -2315,6 +2324,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       include_login_email: message.cmd === "matches" ? message.includeLoginEmail === true : undefined,
       biometric_only: touch && message.biometricOnly ? true : undefined,
       account_id: message.accountId || message.account_id,
+      scope_account_id: message.cmd === "save" && message.kind === "login" && message.vaultId
+        ? message.vaultAccountId : undefined,
       url: message.url,
       query: message.query,
       item_id: message.itemId,
@@ -2410,7 +2421,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       setActionLockIcon("offline");
     } else if (response && response.locked) {
       setActionLockIcon("locked");
-    } else if (response && response.ok !== false) {
+    } else if (response && response.ok !== false && message.cmd !== "save_vaults") {
       touchBrowserActivity().catch(() => {});
     }
     if (message.cmd === "matches" && response && Array.isArray(response.matches)) {

@@ -16,6 +16,9 @@
   <developer_name>Soflution Ltd</developer_name>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.31" date="2026-12-24">
+      <description><p>Create a vault while saving a login with browser extension 0.2.151. The picker refreshes when synced vaults arrive.</p></description>
+    </release>
     <release version="0.1.30" date="2026-12-24">
       <description><p>Card details and the editor now show full payment network names for recognized card type codes.</p></description>
     </release>

@@ -1,6 +1,6 @@
 [package]
 name = "localvault-gpui"
-version = "0.1.30"
+version = "0.1.31"
 description = "Pilot of the LocalVault desktop interface written in Rust with GPUI"
 edition = "2024"
 license-file = "../../LICENSE"
