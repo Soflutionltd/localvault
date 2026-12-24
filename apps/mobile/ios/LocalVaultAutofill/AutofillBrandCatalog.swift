@@ -175,6 +175,7 @@ enum AutofillBrandCatalog {
             case google
             case microsoft
             case apple
+            case github
             case slack
             case figma
             case youtube
@@ -212,7 +213,7 @@ enum AutofillBrandCatalog {
         BrandSpec(id: "youtube", name: "YouTube", domains: ["youtube.com", "youtu.be"], keywords: ["youtube"], bgHex: 0xFF0000, fgHex: 0xFFFFFF, style: .youtube),
         BrandSpec(id: "tiktok", name: "TikTok", domains: ["tiktok.com", "ads.tiktok.com"], keywords: ["tiktok"], bgHex: 0x111111, fgHex: 0xFFFFFF, style: .symbol("music.note")),
         BrandSpec(id: "whatsapp", name: "WhatsApp", domains: ["whatsapp.com", "web.whatsapp.com"], keywords: ["whatsapp"], bgHex: 0x25D366, fgHex: 0xFFFFFF, style: .symbol("phone.fill")),
-        BrandSpec(id: "github", name: "GitHub", domains: ["github.com", "gist.github.com"], keywords: ["github"], bgHex: 0x181717, fgHex: 0xFFFFFF, style: .symbol("chevron.left.forwardslash.chevron.right")),
+        BrandSpec(id: "github", name: "GitHub", domains: ["github.com", "gist.github.com"], keywords: ["github"], bgHex: 0x161B22, fgHex: 0xFFFFFF, style: .github),
         BrandSpec(id: "gitlab", name: "GitLab", domains: ["gitlab.com"], keywords: ["gitlab"], bgHex: 0xFC6D26, fgHex: 0xFFFFFF, style: .text("GL", fontSize: 15, weight: .black, serif: false)),
         BrandSpec(id: "cloudflare", name: "Cloudflare", domains: ["cloudflare.com", "dash.cloudflare.com"], keywords: ["cloudflare"], bgHex: 0xF38020, fgHex: 0xFFFFFF, style: .cloudflare),
         BrandSpec(id: "stripe", name: "Stripe", domains: ["stripe.com", "dashboard.stripe.com"], keywords: ["stripe"], bgHex: 0x635BFF, fgHex: 0xFFFFFF, style: .text("S", fontSize: 22, weight: .black, serif: false)),
@@ -354,6 +355,10 @@ enum AutofillBrandCatalog {
                 color(brand.bgHex).setFill()
                 cg.fill(rect)
                 drawSymbol("apple.logo", in: rect, color: color(brand.fgHex), pointSize: size * 0.50)
+            case .github:
+                color(brand.bgHex).setFill()
+                cg.fill(rect)
+                drawGitHubMark(in: rect, cg: cg, fill: color(brand.fgHex))
             case .slack:
                 color(brand.bgHex).setFill()
                 cg.fill(rect)
@@ -507,6 +512,48 @@ enum AutofillBrandCatalog {
             color(hex).setFill()
             cg.fill(CGRect(x: x, y: y, width: cell, height: cell))
         }
+    }
+
+    // Same 32-point GitHub artwork as the Flutter brand badge, drawn offline.
+    private static func drawGitHubMark(in rect: CGRect, cg: CGContext, fill: UIColor) {
+        cg.saveGState()
+        defer { cg.restoreGState() }
+        cg.translateBy(x: rect.minX, y: rect.minY)
+        cg.scaleBy(x: rect.width / 32, y: rect.height / 32)
+        func curve(_ x1: CGFloat, _ y1: CGFloat, _ x2: CGFloat, _ y2: CGFloat, _ x: CGFloat, _ y: CGFloat) {
+            cg.addCurve(to: CGPoint(x: x, y: y),
+                        control1: CGPoint(x: x1, y: y1), control2: CGPoint(x: x2, y: y2))
+        }
+
+        cg.beginPath()
+        cg.move(to: CGPoint(x: 16, y: 6.2))
+        curve(10.5, 6.2, 6, 10.7, 6, 16.2)
+        curve(6, 20.6, 8.9, 24.4, 12.8, 25.7)
+        curve(13.3, 25.8, 13.5, 25.5, 13.5, 25.2)
+        cg.addLine(to: CGPoint(x: 13.5, y: 23.4))
+        curve(10.7, 24, 10.1, 22.1, 10.1, 22.1)
+        curve(9.6, 20.9, 9, 20.6, 9, 20.6)
+        curve(8.1, 20, 9.1, 20, 9.1, 20)
+        curve(10.1, 20.1, 10.6, 21, 10.6, 21)
+        curve(11.5, 22.5, 13, 22.1, 13.5, 21.8)
+        curve(13.6, 21.2, 13.8, 20.7, 14.1, 20.5)
+        curve(11.9, 20.2, 9.5, 19.4, 9.5, 15.5)
+        curve(9.5, 14.4, 9.9, 13.5, 10.5, 12.8)
+        curve(10.4, 12.5, 10.1, 11.5, 10.6, 10.1)
+        curve(10.6, 10.1, 11.4, 9.8, 13.4, 11.1)
+        curve(15.04, 10.65, 16.76, 10.65, 18.4, 11.1)
+        curve(20.3, 9.8, 21.2, 10.1, 21.2, 10.1)
+        curve(21.7, 11.5, 21.4, 12.5, 21.3, 12.8)
+        curve(21.9, 13.5, 22.3, 14.4, 22.3, 15.5)
+        curve(22.3, 19.4, 20, 20.2, 17.7, 20.5)
+        curve(18.1, 20.8, 18.4, 21.4, 18.4, 22.4)
+        cg.addLine(to: CGPoint(x: 18.4, y: 25.2))
+        curve(18.4, 25.5, 18.6, 25.8, 19.1, 25.7)
+        curve(23.1, 24.4, 25.9, 20.6, 25.9, 16.2)
+        curve(25.9, 10.7, 21.4, 6.2, 15.9, 6.2)
+        cg.closePath()
+        cg.setFillColor(fill.cgColor)
+        cg.fillPath(using: .evenOdd)
     }
 
     private static func drawSlackMark(in rect: CGRect, cg: CGContext) {
