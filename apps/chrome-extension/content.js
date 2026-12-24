@@ -5629,10 +5629,10 @@ function isForeignFrame(rulesText = "") {
     return null;
   }
 
-  function advanceBlocked(root) {
+  function advanceBlocked(root, turnstileCompleted = false) {
     const scope = root instanceof HTMLElement ? root : document.body;
     const required = queryOpen(scope, "input[required], select[required], textarea[required]");
-    return detect.hasCaptcha(scope.innerHTML) || required.some(input =>
+    return detect.hasCaptcha(scope.innerHTML, { turnstileCompleted }) || required.some(input =>
       input.willValidate && isElementVisible(input) && (!input.validity.valid || !input.value.trim()));
   }
 
@@ -5656,23 +5656,39 @@ function isForeignFrame(rulesText = "") {
 
   // Wait only for readiness. undefined means not ready, null stops the
   // attempt. Consume the attempt before dispatching any page events.
-  function waitForAdvance(field, root, advance, findButton) {
+  function waitForAdvance(field, root, advance, findButton, { login = false } = {}) {
     const value = field.value;
     const url = location.href;
     const form = field.form;
-    const deadline = performance.now() + 1500;
+    const started = performance.now();
+    let deadline = started + 1500;
+    let hasTurnstile = false;
     const check = () => {
       if (advance !== advanceRevision || performance.now() > deadline || foreign || pageExcluded ||
           !prefs.desktopIntegration || url !== location.href || !root.isConnected ||
           !field.isConnected || field.form !== form || !value || field.value !== value ||
           !isFieldVisible(field) || (root !== form && root instanceof Element && !composedContains(root, field))) return;
+      // Only the site's own form can signal completion. Never interact with the
+      // challenge or retain its response. A removed widget is not a success.
+      let turnstileCompleted = false;
+      if (login && form && root === form) {
+        const responses = form.querySelectorAll('input[name="cf-turnstile-response"]');
+        if (responses.length || form.querySelector('.cf-turnstile, iframe[src^="https://challenges.cloudflare.com/"]')) {
+          if (document.hidden || responses.length > 1) return;
+          const response = responses[0];
+          if (response && (response.form !== form || response.type !== "hidden" || response.matches(":disabled"))) return;
+          hasTurnstile = true;
+          deadline = started + 15000;
+          turnstileCompleted = Boolean(response?.value.trim());
+        } else if (hasTurnstile) return;
+      }
       const button = findButton();
-      if (button === undefined) {
-        setTimeout(check, 75);
+      if (button === undefined || (button && hasTurnstile && !turnstileCompleted)) {
+        setTimeout(check, hasTurnstile ? 200 : 75);
         return;
       }
       if (!button?.isConnected || credentialForm(button) !== credentialForm(field) ||
-          findModalContainer(button) !== findModalContainer(field) || advanceBlocked(root) ||
+          findModalContainer(button) !== findModalContainer(field) || advanceBlocked(root, turnstileCompleted) ||
           (button.hasAttribute("form") && button.form !== form) ||
           !sameLoginDestination(form, button) || button.matches(":disabled, [aria-disabled=true]") ||
           getComputedStyle(button).pointerEvents === "none") return;
@@ -5709,7 +5725,7 @@ function isForeignFrame(rulesText = "") {
         });
         if (signup || passwords.some(pw => !pw.value)) return null;
         return button;
-      });
+      }, { login: true });
     };
     if (forceSubmit) {
       executeSubmit(true);

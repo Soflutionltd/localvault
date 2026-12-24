@@ -1297,10 +1297,9 @@
     return isSignup(text);
   }
 
-  function hasCaptcha(text) {
-    return /captcha|g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha/.test(
-      String(text || "").toLowerCase(),
-    );
+  function hasCaptcha(text, { turnstileCompleted = false } = {}) {
+    const markup = String(text || "");
+    return /captcha/i.test(markup) || (!turnstileCompleted && /cf-turnstile/i.test(markup));
   }
 
   // A generic reCAPTCHA footer or a QR setup image is not a transcription prompt.

@@ -2203,6 +2203,76 @@ test('one-shot quick sign-in waits for a delayed Valider button', () => withDela
   assert.equal(await page.evaluate('window.submissions'), 1);
 }));
 
+async function addLoginChallenge(page) {
+  await page.evaluate(`
+    const form = document.querySelector('form');
+    const button = form.querySelector('button');
+    button.textContent = 'Continuer';
+    button.insertAdjacentHTML('beforebegin',
+      '<div class="cf-turnstile"><input type="hidden" name="cf-turnstile-response"></div>');
+    form.insertAdjacentHTML('afterend', '<a href="/register">Créer un compte</a>');
+    window.responseField = form.querySelector('[name="cf-turnstile-response"]');
+    window.clicks = 0;
+    button.addEventListener('click', () => window.clicks++);
+  `);
+}
+
+test('one-shot quick sign-in waits for late Turnstile completion, then stops on rejection', () => withDelayedLogin(async (page,run) => {
+  await addLoginChallenge(page);
+  await waitForCodeBanner(run,true);
+  await run("fieldMenu.quickSelect('login')");
+  await wait(1800);
+  assert.deepEqual(await page.evaluate('[window.clicks, window.submissions]'), [0,0]);
+  await page.evaluate(`
+    const form = document.querySelector('form');
+    form.addEventListener('submit', () => {
+      form.insertAdjacentHTML('beforeend', '<p role="alert">Invalid credentials</p>');
+    });
+    window.responseField.value = 'complete';
+  `);
+  await wait(650);
+  assert.deepEqual(await page.evaluate('[window.clicks, window.submissions]'), [1,1]);
+  await page.evaluate("document.querySelector('[role=alert]').remove(); window.responseField.value='renewed'");
+  await wait(500);
+  assert.deepEqual(await page.evaluate('[window.clicks, window.submissions]'), [1,1]);
+}));
+
+test('one-shot waits for Continuer even after Turnstile completes first', () => withDelayedLogin(async (page,run) => {
+  await addLoginChallenge(page);
+  await page.evaluate(`
+    window.responseField.value = 'complete';
+    document.querySelector('button').setAttribute('aria-disabled','true');
+  `);
+  await run("fieldMenu.fillLogin('password',{startFlow:true})");
+  await wait(1750);
+  assert.equal(await page.evaluate('window.clicks'), 0);
+  await page.evaluate("document.querySelector('button').removeAttribute('aria-disabled')");
+  await wait(650);
+  assert.deepEqual(await page.evaluate('[window.clicks, window.submissions]'), [1,1]);
+}));
+
+for (const [reason, change, count] of [
+  ['another CAPTCHA', "form.insertAdjacentHTML('beforeend','<div class=captcha></div>')", 0],
+  ['a response owned by another form', "responseField.setAttribute('form','other')", 0],
+  ['an expired response', "responseField.value=''", 0],
+  ['a manual click', "form.querySelector('button').click()", 1],
+  ['a changed address', "form.querySelector('[name=username]').value='other@example.org'", 0],
+  ['a removed widget', "responseField.parentElement.remove()", 0],
+]) {
+  test('Turnstile never causes an extra submission after ' + reason, () => withDelayedLogin(async (page,run) => {
+    await addLoginChallenge(page);
+    await run("fieldMenu.fillLogin('password',{startFlow:true})");
+    await wait(600);
+    assert.deepEqual(await page.evaluate('[window.clicks, document.querySelector("button").disabled]'), [0,false]);
+    await page.evaluate(`const form = document.querySelector('form');
+      const responseField = window.responseField;
+      responseField.value='complete';
+      ${change};`);
+    await wait(650);
+    assert.deepEqual(await page.evaluate('[window.clicks, window.submissions]'), [count,count]);
+  }));
+}
+
 test('one-shot sign-in respects a site that already submitted during fill', () => withDelayedLogin(async (page,run) => {
   await page.evaluate(`const button = document.querySelector('button');
     button.disabled = false;
