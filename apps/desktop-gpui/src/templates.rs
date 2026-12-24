@@ -1,7 +1,7 @@
 //! Desktop templates use compatible base kinds plus a versioned encrypted custom field.
 use crate::ui::{icon, kind_art};
 use gpui_kit::{img, px, Img, Styled};
-use vault_core::{CustomField, Item, ItemKind};
+use vault_core::{CardNetwork, CustomField, Item, ItemKind};
 use zeroize::Zeroizing;
 
 pub(crate) const MARKER: &str = "localvault_category_v1";
@@ -9,6 +9,32 @@ pub(crate) const MARKER: &str = "localvault_category_v1";
 // Presentation only. Keep the original indices for reveal, edit and save.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum FieldSlot { Email, Website, Other }
+
+/// Imported card types may use short codes. Never infer a different network
+/// from the number or reinterpret arbitrary custom fields.
+pub(crate) fn display_field_value<'a>(item: ItemKind, name: &str, kind: &str, value: &'a str) -> &'a str {
+    if item != ItemKind::Card || !matches!(kind, "" | "text" | "creditCardType") {
+        return value;
+    }
+    if kind != "creditCardType" && !matches!(name.trim().to_ascii_lowercase().as_str(),
+        "type" | "card type" | "type de carte" | "type de la carte" | "cc-type" | "cardtype") {
+        return value;
+    }
+    let network = match value.trim().to_ascii_lowercase().as_str() {
+        "mc" | "mastercard" | "master card" | "master-card" => return "MasterCard",
+        "visa" => CardNetwork::Visa,
+        "amex" | "am ex" | "americanexpress" | "american express" => CardNetwork::Amex,
+        "discover" | "disc" => CardNetwork::Discover,
+        "diners" | "dinersclub" | "diners club" | "dc" => CardNetwork::Diners,
+        "jcb" => CardNetwork::Jcb,
+        "unionpay" | "union pay" | "cup" => CardNetwork::UnionPay,
+        "maestro" => CardNetwork::Maestro,
+        "visaelectron" | "visa electron" => return "Visa Electron",
+        "cb" => return "Cartes Bancaires",
+        _ => return value,
+    };
+    network.label()
+}
 
 pub(crate) fn field_slot(kind: &str, name: &str, grouped: bool) -> FieldSlot {
     if grouped { return FieldSlot::Other; }
@@ -157,6 +183,24 @@ impl Template {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn card_type_codes_are_expanded_only_for_payment_cards() {
+        for (code, full) in [
+            ("mc", "MasterCard"), (" MC ", "MasterCard"), ("mastercard", "MasterCard"),
+            ("visa", "Visa"), ("amex", "American Express"), ("diners", "Diners Club"),
+            ("discover", "Discover"), ("jcb", "JCB"), ("unionpay", "UnionPay"),
+            ("maestro", "Maestro"), ("visaelectron", "Visa Electron"), ("cb", "Cartes Bancaires"),
+            ("My own network", "My own network"), ("", ""),
+        ] {
+            assert_eq!(display_field_value(ItemKind::Card, "Type", "text", code), full);
+        }
+        assert_eq!(display_field_value(ItemKind::Card, "Card type", "", "MC"), "MasterCard");
+        assert_eq!(display_field_value(ItemKind::Card, "Type de carte", "text", "AmEx"), "American Express");
+        assert_eq!(display_field_value(ItemKind::Api, "Type", "text", "mc"), "mc");
+        assert_eq!(display_field_value(ItemKind::Card, "Bank", "text", "mc"), "mc");
+        assert_eq!(display_field_value(ItemKind::Card, "Type", "password", "mc"), "mc");
+    }
+
     #[test]
     fn login_slots_keep_groups_and_secrets_in_place() {
         assert_eq!(field_slot("email", "Work", false), FieldSlot::Email);

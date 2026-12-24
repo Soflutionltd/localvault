@@ -78,11 +78,15 @@ struct Kept(HashMap<EntityId, (SharedString, Zeroizing<String>)>);
 impl Kept {
     fn line(&mut self, value: &str, placeholder: &str, masked: bool, window: &mut Window, cx: &mut App) -> Entity<InputState> {
         let state = line(value, placeholder, masked, window, cx);
+        self.remember(&state, value, cx);
+        state
+    }
+
+    fn remember(&mut self, state: &Entity<InputState>, value: &str, cx: &App) {
         let shown = state.read(cx).value();
         if shown.as_ref() != value {
             self.0.insert(state.entity_id(), (shown, Zeroizing::new(value.to_string())));
         }
-        state
     }
 
     fn text(&self, state: &Entity<InputState>, cx: &App) -> String {
@@ -392,7 +396,7 @@ fn default_fields(kind: ItemKind) -> &'static [(&'static str, &'static str, &'st
     match kind {
         ItemKind::Card => &[
             ("Nom du titulaire de la carte", "", "text", "", ""),
-            ("Type", "", "text", "", "Visa, Mastercard, Amex…"),
+            ("Type", "", "text", "", "Visa, MasterCard, American Express…"),
             ("Numéro", "", "text", "", "0000 0000 0000 0000"),
             ("N° de vérification", "", "password", "", "CVV"),
             ("Date d'expiration", "", "text", "", "MM / AAAA"),
@@ -703,7 +707,10 @@ impl ItemEditor {
             }
         } else {
             let placeholder = if placeholder.is_empty() { tr("Enter a value") } else { placeholder };
-            FieldValue::Line(self.kept.line(value, placeholder, is_secret(kind), window, cx))
+            let shown = crate::templates::display_field_value(self.kind, name, kind, value);
+            let input = line(shown, placeholder, is_secret(kind), window, cx);
+            self.kept.remember(&input, value, cx);
+            FieldValue::Line(input)
         };
         let name = if fixed_name {
             DraftName::Label(name.to_owned().into())
@@ -2030,6 +2037,36 @@ mod tests {
             let contact = form.sections[0].key;
             form.add_from_menu(3, MenuOwner::Section(contact), window, cx);
             assert!(matches!(form.fields.last().unwrap().name, DraftName::Custom(_)));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn card_type_editor_preserves_unedited_import_codes(cx: &mut gpui_kit::TestAppContext) {
+        use super::{FieldValue, ItemEditor, ItemKind};
+        use gpui_kit::{AppContext as _, component::Root};
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::demo::open_demo_vault(&dir.path().join("vault.db"), "snapshot").unwrap();
+        let item = store.list_all_items().unwrap().into_iter()
+            .find(|item| item.kind == ItemKind::Card).unwrap();
+        let index = item.custom_fields.iter().position(|field| field.name == "Type").unwrap();
+        cx.update(gpui_kit::init);
+        let mut editor = None;
+        let (_root, cx) = cx.add_window_view(|window, cx| {
+            let form = cx.new(|cx| ItemEditor::new(
+                ItemKind::Card.into(), Some(&item), Vec::new(), item.vault_id, window, cx,
+            ));
+            editor = Some(form.clone());
+            Root::new(form, window, cx)
+        });
+        cx.run_until_parked();
+        editor.unwrap().update_in(cx, |form, window, cx| {
+            let FieldValue::Line(input) = &form.fields[index].value else { panic!("expected text") };
+            assert_eq!(input.read(cx).value().as_ref(), "MasterCard");
+            form.type_in("title", "Test", window, cx);
+            assert_eq!(form.request(cx).draft.custom_fields[index].value.as_str(), "mc");
+            form.type_in("Type", "Visa", window, cx);
+            assert_eq!(form.request(cx).draft.custom_fields[index].value.as_str(), "Visa");
         });
     }
 

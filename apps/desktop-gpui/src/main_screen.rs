@@ -3401,7 +3401,7 @@ impl MainScreen {
             let row = self.value_row(
                 ("field", index),
                 name.to_string(),
-                &field.value,
+                crate::templates::display_field_value(item.kind, name, &field.kind, &field.value),
                 if secret { RowKind::Secret } else { RowKind::Plain },
                 cx,
             );

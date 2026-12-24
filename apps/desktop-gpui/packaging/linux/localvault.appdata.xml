@@ -16,6 +16,9 @@
   <developer_name>Soflution Ltd</developer_name>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.30" date="2026-12-24">
+      <description><p>Card details and the editor now show full payment network names for recognized card type codes.</p></description>
+    </release>
     <release version="0.1.29" date="2026-12-23">
       <description><p>Manage agent access by vault in Developer settings. View each vault’s rule on items without changing existing permissions.</p></description>
     </release>
