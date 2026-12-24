@@ -3823,7 +3823,7 @@ function isForeignFrame(rulesText = "") {
         if (candidate !== activeSaveCandidate) return;
         const rawVaults = vaultRes && Array.isArray(vaultRes.vaults) ? vaultRes.vaults : [];
         const hasVaultMetadata = rawVaults.length > 0;
-        const vaults = rawVaults.filter((v) => !v.autofill_only && v.role !== "readonly");
+        const vaults = rawVaults.filter(writableSaveVault);
         const writableVaultIds = new Set(vaults.map((v) => v.id));
         if (hasVaultMetadata && writableVaultIds.size === 0) {
           dismissSaveFloatingBanner(true);
@@ -3860,11 +3860,11 @@ function isForeignFrame(rulesText = "") {
         if (candidate.passwordless) {
           if (exactMatch || emailMatches.length) dismissSaveFloatingBanner(true);
           // Never an update: it would write an empty password over the one of an existing entry.
-          else showSaveFloatingBanner(candidate, null, vaults, [], lockedNote);
+          else showSaveFloatingBanner(candidate, null, vaults, [], lockedNote, vaultRes?.can_create_vault);
           return;
         }
 
-        showSaveFloatingBanner(candidate, inferredMatch, vaults, writableMatches, lockedNote);
+        showSaveFloatingBanner(candidate, inferredMatch, vaults, writableMatches, lockedNote, vaultRes?.can_create_vault);
       });
     });
   }
@@ -3885,6 +3885,7 @@ function isForeignFrame(rulesText = "") {
     if (destination.field && field && destination.field !== field &&
         (!field.form || field.form !== destination.field.form)) return "";
     if (destination.username && candidate.username && destination.username !== candidate.username) return "";
+    candidate.vaultAccountId = destination.accountId;
     return destination.vaultId;
   }
 
@@ -3925,23 +3926,66 @@ function isForeignFrame(rulesText = "") {
     if (!postOffer()) port.postMessage({type:"ready", suppressDraft: setupInProgress()});
   });
 
+  const writableSaveVault = vault => vault?.id && !vault.autofill_only && vault.role !== "readonly";
+
+  // Only metadata crosses this channel. Keep the editor mounted while the list changes.
+  async function refreshSaveVaults(offer, create) {
+    if (offer.saving || offer.creating || (!create && offer.refreshing)) return;
+    const {model} = offer;
+    const revision = offer.catalogRevision = (offer.catalogRevision || 0) + 1;
+    offer.refreshing = true;
+    let created;
+    if (create) {
+      offer.creating = model.creating = true;
+      const anchor = model.vaults.find(v => v.id === create.vaultId && v.account_id === create.accountId);
+      if (model.canCreateVault && anchor) {
+        created = await sendRuntimeMessageAsync({cmd:"create_save_vault", title:create.name,
+          accountId:anchor.account_id, vaultId:anchor.id});
+      }
+    }
+    if (offer !== saveOffer) return;
+    const catalog = await sendRuntimeMessageAsync({cmd:"save_vaults"});
+    if (offer !== saveOffer || revision !== offer.catalogRevision) return;
+    offer.refreshing = offer.creating = model.creating = false;
+    if (offer.saving) return;
+    const available = catalog?.ok && !catalog.locked && !catalog.browser_locked && Array.isArray(catalog.vaults);
+    model.vaults = available ? catalog.vaults.filter(writableSaveVault) : [];
+    model.canCreateVault = Boolean(available && catalog.can_create_vault);
+    const selected = create && created?.ok && created.account_id === create.accountId &&
+      model.vaults.find(v => v.id === created.vault_id && v.account_id === create.accountId);
+    if (selected) handleSaveEvent(offer, {type:"choose", vaultId:selected.id, accountId:selected.account_id});
+    const update = {type:"destinations", id:offer.id, vaults:model.vaults, canCreateVault:model.canCreateVault,
+      createdId:selected?.id, createFailed:Boolean(create && !selected)};
+    if (savePort) {
+      try { savePort.postMessage(update); } catch { /* Disconnect restores the updated inline offer. */ }
+    } else {
+      offer.inline?.updateVaults(update);
+    }
+  }
+
   function handleSaveEvent(offer, event) {
     if (offer !== saveOffer || offer.saving) return;
     const { candidate, vaults } = offer.model;
     if (event.type === "dismiss") return dismissSaveFloatingBanner();
+    if (event.type === "refresh-vaults") return refreshSaveVaults(offer);
+    if (event.type === "create-vault") return refreshSaveVaults(offer, event);
+    if (offer.creating) return;
     if (event.type === "choose") {
-      const vault = vaults.find(v => v.id === event.vaultId);
+      const vault = vaults.find(v => v.id === event.vaultId && (!event.accountId || v.account_id === event.accountId));
       if (!vault) return;
-      destination = { vaultId:vault.id, username:candidate.username, origin:cleanLoginUrl(candidate.url),
+      destination = { vaultId:vault.id, accountId:vault.account_id, username:candidate.username, origin:cleanLoginUrl(candidate.url),
         field:sourceFields.get(candidate) };
       candidate.vaultId = vault.id;
-      sendRuntimeMessage({cmd:"choose-save-vault", vaultId:vault.id, pendingId:candidate.pendingId});
+      candidate.vaultAccountId = vault.account_id;
+      sendRuntimeMessage({cmd:"choose-save-vault", vaultId:vault.id, vaultAccountId:vault.account_id, pendingId:candidate.pendingId});
       return;
     }
     if (event.type !== "save") return;
     if (offer.submitted && hasVisibleLoginError()) return dismissSaveFloatingBanner();
     const payload = event.payload;
-    if (payload.vaultId && vaults.length && !vaults.some(v => v.id === payload.vaultId)) return;
+    if (payload.vaultId && !vaults.some(v => v.id === payload.vaultId &&
+        (!payload.vaultAccountId || v.account_id === payload.vaultAccountId))) return;
+    if (!payload.itemId && !payload.vaultId && offer.model.canCreateVault !== undefined) return;
     const password = payload.password ?? draftPassword(offer);
     if (!password && !candidate.passwordless && !candidate.redirected) return;
     offer.saving = true;
@@ -3971,10 +4015,11 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
-  function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = [], note = "") {
+  function showSaveFloatingBanner(candidate, existingItem, vaults = [], domainMatches = [], note = "", canCreateVault) {
     if (setupInProgress()) return;
     const vaultId = selectedDestination(candidate) || candidate.vaultId;
-    if (vaultId && !vaults.some(v => v.id === vaultId)) {
+    if (vaultId && !vaults.some(v => v.id === vaultId &&
+        (!candidate.vaultAccountId || v.account_id === candidate.vaultAccountId))) {
       // A locked or removed destination must never turn into a save to a different vault.
       dismissSaveFloatingBanner(false);
       return;
@@ -3985,7 +4030,7 @@ function isForeignFrame(rulesText = "") {
       id: ++saveSequence,
       submitted: Boolean(candidate.submitted),
       model: {
-        candidate, existingItem, vaults, note,
+        candidate, existingItem, vaults, note, canCreateVault,
         domainMatches: domainMatches.slice().sort(detect.compareFavoritesFirstAlphabetically),
         title: detect.inferBrandTitleFromUrl(candidate.url) || candidate.title || "Connexion",
         brand: globalThis.LocalVaultBrandIcon.forHost(hostname),

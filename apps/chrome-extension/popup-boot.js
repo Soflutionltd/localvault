@@ -47,6 +47,7 @@
     const port = chrome.tabs.connect(tab.id, {name:"lv-save-view", frameId:0});
     return new Promise(resolve => {
       let showing = false;
+      let currentOffer;
       const timer = setTimeout(() => resolve(false), 180);
       port.onDisconnect.addListener(() => {
         void chrome.runtime.lastError;
@@ -54,7 +55,12 @@
         if (showing) window.close();
         resolve(false);
       });
-      port.onMessage.addListener(({type, id, model, suppressDraft}) => {
+      port.onMessage.addListener(message => {
+        const {type, id, model, suppressDraft} = message;
+        if (type === "destinations") {
+          if (currentOffer?.id === id) currentOffer.card.updateVaults(message);
+          return;
+        }
         clearTimeout(timer);
         if (type === "ready") {
           if (suppressDraft) globalThis.localVaultSetupTab = tab.id;
@@ -66,6 +72,7 @@
         }
         if (type !== "offer") return;
         const card = LocalVaultSavePrompt(model, event => port.postMessage({...event, id}), true);
+        currentOffer = {id, card};
         let host = document.getElementById("save-view");
         if (!host) {
           host = document.createElement("div");
