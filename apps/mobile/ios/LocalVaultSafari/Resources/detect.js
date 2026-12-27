@@ -179,12 +179,20 @@
       .filter((t) => t && !t.startsWith("section-") && t !== "shipping" && t !== "billing" && t !== "webauthn");
   }
 
+  // One box of a split code holds a single character, whatever its type or maxlength
+  // suggests: it is never a whole code, a phone number, an e-mail or a password.
+  function classifyCodeBox(kind, field) {
+    if (kind === "totp" || kind === "totp-digit") return "totp-digit";
+    return kind !== "ignore" && field.totpModalContext === true ? "totp-digit" : "ignore";
+  }
+
   /**
    * A code the site just sent by SMS, call or e-mail is not one the vault can generate:
    * offering stored 2FA codes there only gets in the way.
    */
   function classifyDetailedField(field) {
-    const kind = classifyDetailedFieldIgnoringDelivery(field);
+    const detected = classifyDetailedFieldIgnoringDelivery(field);
+    const kind = field?.codeBox === true ? classifyCodeBox(detected, field) : detected;
     if ((kind === "totp" || kind === "totp-digit") && field.deliveredCodeContext === true) {
       return "ignore";
     }
@@ -1342,6 +1350,8 @@
         /\b(?:check|open|look in) (?:your |the )?(?:e-?mails?|inbox)\b/.test(cleaned) ||
         /\b(?:saisissez|entrez|tapez) (?:un|le|votre) code de (?:recuperation|secours)\b/.test(cleaned) ||
         /\b(?:enter|type) (?:a |the |your )?(?:recovery|backup) code\b/.test(cleaned)) return true;
+    // "Entrez le code reçu sur votre adresse email", "the code you received on your phone".
+    if (/\bcode (?:\S+ ){0,4}(?:recu|received) (?:par|sur|a|dans|by|via|on|in|at) (?:\S+ ){0,3}(?:e-?mail|courriel|mail|boite|inbox|telephone|mobile|phone)\b/.test(cleaned)) return true;
     return /(^|\b)(sms|texto|text message|appel vocal|voice call|m.?appeler|call me|par e-?mail|by e-?mail|via e-?mail|nous venons de vous envoyer|nous vous avons envoye|we (just )?sent|we.?ve sent|has been sent|a ete envoye)(\b|$)/.test(
       cleaned,
     );

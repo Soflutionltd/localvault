@@ -1233,3 +1233,19 @@ test("typed contact addresses survive translated and renamed email labels", () =
     assert.equal(detect.parseIdentityRecord({custom_fields}).email, "contact@example.org");
   }
 });
+
+test("one box of a split code is never a field of its own", () => {
+  const box = { type: "text", autocomplete: "one-time-code", codeBox: true };
+  assert.equal(detect.classifyDetailedField(box), "totp-digit");
+  assert.equal(detect.classifyDetailedField({ ...box, maxLength: 6 }), "totp-digit");
+  assert.equal(detect.classifyDetailedField({ ...box, deliveredCodeContext: true }), "ignore");
+  assert.equal(detect.classifyDetailedField({ type: "tel", codeBox: true }), "ignore");
+  assert.equal(detect.classifyDetailedField({ type: "password", codeBox: true }), "ignore");
+});
+
+test("a code received by e-mail or phone is a delivered code", () => {
+  assert.equal(detect.hasDeliveredCodeContext("Entrez le code reçu sur votre adresse email d***@example.org"), true);
+  assert.equal(detect.hasDeliveredCodeContext("Enter the code you received on your phone"), true);
+  assert.equal(detect.hasDeliveredCodeContext("Entrez le code affiché dans votre application"), false);
+  assert.equal(detect.hasDeliveredCodeContext("Code reçu dans votre application d’authentification"), false);
+});
