@@ -232,6 +232,7 @@
       totpModalContext,
       deliveredCodeContext,
       captchaContext,
+      codeBox: isCodeBox(el),
       siblingPasswordCount,
     };
   }
@@ -274,6 +275,28 @@
     return {};
   }
 
+  // Sites often split a code over 4 to 8 small boxes without maxlength="1", or let the first
+  // box accept the whole pasted code. Boxes that stay disabled until their turn still count.
+  function isCodeBox(el) {
+    const textual = input => input instanceof HTMLInputElement &&
+      ["text", "tel", "number", "password"].includes(input.type);
+    if (!textual(el)) return false;
+    const rect = el.getBoundingClientRect();
+    const boxShaped = r => r.width >= 24 && r.height >= 14 && r.width <= 96 && r.width <= r.height * 1.6;
+    if (!boxShaped(rect)) return false;
+    for (let cur = composedParent(el), depth = 0; cur && depth < 5; cur = composedParent(cur), depth += 1) {
+      const row = queryOpen(cur, "input").filter(textual)
+        .map(input => ({ input, r: input.getBoundingClientRect() }))
+        .filter(({ r }) => r.width > 0 && Math.abs(r.top - rect.top) <= 4)
+        .sort((a, b) => a.r.left - b.r.left);
+      if (row.length < 4) continue;
+      return row.length <= 8 && row.every(({ input, r }, index) =>
+        boxShaped(r) && Math.abs(r.width - rect.width) <= 4 &&
+        (index === 0 || input.maxLength === 1 || input.maxLength < 0));
+    }
+    return false;
+  }
+
   function hasStandaloneTotpContext(el) {
     if (!(el instanceof HTMLInputElement)) return false;
     let container = el.closest('dialog, [role="dialog"], [aria-modal="true"]') || el.form;
@@ -311,7 +334,7 @@
     if (
       visibleInputs.length >= 6 &&
       visibleInputs.length <= 8 &&
-      visibleInputs.every((inp) => inp.maxLength === 1) &&
+      (visibleInputs.every((inp) => inp.maxLength === 1) || visibleInputs.every(isCodeBox)) &&
       visibleInputs.includes(el)
     ) {
       return true;
