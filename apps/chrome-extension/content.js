@@ -924,6 +924,35 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
+  // Room taken at the right end of a card number field by the network logos the site draws there,
+  // 0 when it draws none. These are often decorative overlays that a click goes through.
+  function cardLogoSpace(inputEl, rect) {
+    const middle = rect.left + rect.width / 2;
+    let start = rect.right;
+    const style = getComputedStyle(inputEl);
+    if (style.backgroundImage.includes("url(")) {
+      const x = style.backgroundPositionX.split(",")[0];
+      const share = /(-?[\d.]+)%/.exec(x);
+      const pixels = /^(-?[\d.]+)px$/.exec(x);
+      if (share ? Number(share[1]) > 50 : pixels && Number(pixels[1]) > rect.width / 2) start = rect.right - 62;
+    }
+    for (let box = composedParent(inputEl), depth = 0; box && depth < 4; box = composedParent(box), depth += 1) {
+      // Beyond the field's own wrapper, pictures belong to the rest of the page.
+      if (box === document.body || box.getBoundingClientRect().height > rect.height * 2.5) break;
+      for (const node of queryOpen(box, "img, svg, canvas, i, span, div")) {
+        if (isLocalVaultOverlay(node)) continue;
+        const r = node.getBoundingClientRect();
+        const cy = (r.top + r.bottom) / 2;
+        if (r.width < 8 || r.height < 8 || r.height > rect.height || r.left < middle || r.left >= start ||
+            r.right > rect.right + 2 || cy < rect.top || cy > rect.bottom) continue;
+        if (!node.matches("img, svg, canvas") && !getComputedStyle(node).backgroundImage.includes("url(")) continue;
+        if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        start = r.left;
+      }
+    }
+    return Math.max(0, rect.right - start);
+  }
+
   function positionInlineBadge(inputEl, btn) {
     if (!isFieldVisible(inputEl)) {
       btn.style.display = "none";
@@ -954,8 +983,8 @@ function isForeignFrame(rulesText = "") {
     // here, so the badge keeps leaving room for the eye instead of covering it.
     if (inputEl.type === "password") inputEl.dataset.lvWasPassword = "1";
     const isPasswordField = inputEl.type === "password" || inputEl.dataset.lvWasPassword === "1";
-    const numberField = trackedFields.get(inputEl)?.kind === "cc-number";
-    const baseRightOffset = numberField && rect.width > 200 ? 68 : isPasswordField ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
+    const logoSpace = kind === "cc-number" && rect.width > 200 ? cardLogoSpace(inputEl, rect) : 0;
+    const baseRightOffset = logoSpace ? logoSpace + 6 : isPasswordField ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
     const candidateOffsets = [baseRightOffset];
     if (rect.width >= 160) {
       for (const extra of [32, 44, 68]) {
@@ -6677,6 +6706,8 @@ function isForeignFrame(rulesText = "") {
   }, true);
   document.addEventListener("focusout", scheduleRepositionBadges, true);
   document.addEventListener("keydown", scheduleRepositionBadges, true);
+  // A card network logo can appear with the first digits.
+  document.addEventListener("input", scheduleRepositionBadges, true);
 
   {
     function captureCurrentCredentials(scope) {
@@ -7423,8 +7454,8 @@ function isForeignFrame(rulesText = "") {
   let cleanupPasskeyKey = null;
 
   /**
-   * Opens LocalVault on the computer on its unlock screen: the person confirms there, with
-   * Touch ID inside the app, instead of the system's Touch ID window over the browser.
+   * Asks LocalVault on the computer. A locked account opens the app on its unlock screen; an
+   * open one only needs Touch ID, over the browser.
    * @returns {Promise<boolean>}
    */
   async function unlockViaApp(active) {
@@ -7628,6 +7659,23 @@ function isForeignFrame(rulesText = "") {
     unsupported: ["LocalVault doesn’t support this request.", "LocalVault ne prend pas en charge cette demande.", "LocalVault no admite esta solicitud.", "LocalVault non supporta questa richiesta.", "LocalVault unterstützt diese Anfrage nicht.", "O LocalVault não oferece suporte a esta solicitação."],
   }).map(([key, translations]) => [key, translations[Math.max(0, cardLocale)]]));
 
+  // The address typed at sign-up: many sites give the passkey an opaque user name instead.
+  // Sites freeze the form meanwhile, so read-only fields count. Two addresses are ambiguous.
+  function signupEmail(detail) {
+    const plausible = value => /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(value) && value.length <= 254;
+    if (plausible(detail.userName.trim())) return "";
+    const typed = new Set();
+    for (const input of queryOpen(document, "input")) {
+      const value = input.value.trim();
+      if (!["email", "text"].includes(input.type) || !plausible(value) || !isElementVisible(input) ||
+          detect.classifyDetailedField(describeElement(input)) !== "email") continue;
+      typed.add(value.toLowerCase());
+    }
+    if (typed.size) return typed.size === 1 ? [...typed][0] : "";
+    const display = String(detail.userDisplayName || "").trim();
+    return plausible(display) ? display : "";
+  }
+
   function passkeyButton(label, action, style) {
     const button = document.createElement("button");
     button.type = "button";
@@ -7640,6 +7688,7 @@ function isForeignFrame(rulesText = "") {
   async function handlePasskeyRequest(detail) {
     const {reqId, rpId} = detail;
     const creating = detail.kind === "create";
+    const email = creating ? signupEmail(detail) : "";
     const finish = (action, data) => {
       if (activePasskeyReqId !== reqId) return;
       replyPasskey(reqId, {action, data});
@@ -7791,7 +7840,7 @@ function isForeignFrame(rulesText = "") {
         candidate:{url:location.origin, username:detail.userName},
         existingItem, vaults:writable, domainMatches:eligible,
         title:detail.rpName || rpId, brand:globalThis.LocalVaultBrandIcon.forHost(location.hostname),
-        note:[rpId, detail.userName].filter(Boolean).join(" · "),
+        note:[rpId, email || detail.userName].filter(Boolean).join(" · "),
       }, event => {
         if (!active() || card.inert) return;
         if (event.type === "dismiss") return finish("cancel");
@@ -7802,7 +7851,7 @@ function isForeignFrame(rulesText = "") {
         if (event.itemId && !target) return;
         perform({
           cmd:"passkey_create", rpId, rpName:detail.rpName, userName:detail.userName,
-          userDisplayName:detail.userDisplayName, userHandleB64:detail.userHandleB64,
+          userDisplayName:detail.userDisplayName, email, userHandleB64:detail.userHandleB64,
           challengeB64:detail.challengeB64, excludeCredentialIds:detail.excludeCredentialIds,
           vaultId:vault.nativeId, accountId:vault.account_id, itemId:target?.nativeId, newItem:!target,
         });

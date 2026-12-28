@@ -2157,7 +2157,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       }
       if (message.cmd === "passkey_verify") {
         if (!message.accountId) return sendResponse({ok:false});
-        const approval = await sendNative({cmd:"unlock_via_app", account_id:message.accountId});
+        const approval = await sendNative({cmd:"unlock_via_app", account_id:message.accountId, system_prompt:true});
         sendResponse(approval);
         return;
       }
@@ -2179,6 +2179,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         rp_name: message.rpName || "",
         user_name: message.userName || "",
         user_display_name: message.userDisplayName || "",
+        email: create && message.newItem ? message.email || undefined : undefined,
         user_handle_b64: message.userHandleB64 || "",
         challenge_b64: message.challengeB64 || "",
         exclude_credential_ids: Array.isArray(message.excludeCredentialIds)
@@ -2335,6 +2336,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       cmd: message.cmd,
       include_login_email: message.cmd === "matches" ? message.includeLoginEmail === true : undefined,
       biometric_only: touch && message.biometricOnly ? true : undefined,
+      // A page's own dialog waits for the answer: no need to bring the app in front.
+      system_prompt: message.cmd === "unlock_via_app" && message.fromPage ? true : undefined,
       account_id: message.accountId || message.account_id,
       scope_account_id: message.cmd === "save" && message.kind === "login" && message.vaultId
         ? message.vaultAccountId : undefined,
