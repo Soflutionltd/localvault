@@ -924,6 +924,35 @@ function isForeignFrame(rulesText = "") {
     return false;
   }
 
+  // Room taken at the right end of a card number field by the network logos the site draws there,
+  // 0 when it draws none. These are often decorative overlays that a click goes through.
+  function cardLogoSpace(inputEl, rect) {
+    const middle = rect.left + rect.width / 2;
+    let start = rect.right;
+    const style = getComputedStyle(inputEl);
+    if (style.backgroundImage.includes("url(")) {
+      const x = style.backgroundPositionX.split(",")[0];
+      const share = /(-?[\d.]+)%/.exec(x);
+      const pixels = /^(-?[\d.]+)px$/.exec(x);
+      if (share ? Number(share[1]) > 50 : pixels && Number(pixels[1]) > rect.width / 2) start = rect.right - 62;
+    }
+    for (let box = composedParent(inputEl), depth = 0; box && depth < 4; box = composedParent(box), depth += 1) {
+      // Beyond the field's own wrapper, pictures belong to the rest of the page.
+      if (box === document.body || box.getBoundingClientRect().height > rect.height * 2.5) break;
+      for (const node of queryOpen(box, "img, svg, canvas, i, span, div")) {
+        if (isLocalVaultOverlay(node)) continue;
+        const r = node.getBoundingClientRect();
+        const cy = (r.top + r.bottom) / 2;
+        if (r.width < 8 || r.height < 8 || r.height > rect.height || r.left < middle || r.left >= start ||
+            r.right > rect.right + 2 || cy < rect.top || cy > rect.bottom) continue;
+        if (!node.matches("img, svg, canvas") && !getComputedStyle(node).backgroundImage.includes("url(")) continue;
+        if (!node.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+        start = r.left;
+      }
+    }
+    return Math.max(0, rect.right - start);
+  }
+
   function positionInlineBadge(inputEl, btn) {
     if (!isFieldVisible(inputEl)) {
       btn.style.display = "none";
@@ -954,8 +983,8 @@ function isForeignFrame(rulesText = "") {
     // here, so the badge keeps leaving room for the eye instead of covering it.
     if (inputEl.type === "password") inputEl.dataset.lvWasPassword = "1";
     const isPasswordField = inputEl.type === "password" || inputEl.dataset.lvWasPassword === "1";
-    const numberField = trackedFields.get(inputEl)?.kind === "cc-number";
-    const baseRightOffset = numberField && rect.width > 200 ? 68 : isPasswordField ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
+    const logoSpace = kind === "cc-number" && rect.width > 200 ? cardLogoSpace(inputEl, rect) : 0;
+    const baseRightOffset = logoSpace ? logoSpace + 6 : isPasswordField ? (rect.width < 170 || rect.height < 24 ? 4 : 32) : 6;
     const candidateOffsets = [baseRightOffset];
     if (rect.width >= 160) {
       for (const extra of [32, 44, 68]) {
@@ -6677,6 +6706,8 @@ function isForeignFrame(rulesText = "") {
   }, true);
   document.addEventListener("focusout", scheduleRepositionBadges, true);
   document.addEventListener("keydown", scheduleRepositionBadges, true);
+  // A card network logo can appear with the first digits.
+  document.addEventListener("input", scheduleRepositionBadges, true);
 
   {
     function captureCurrentCredentials(scope) {

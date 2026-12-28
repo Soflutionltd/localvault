@@ -373,6 +373,12 @@ before(async () => {
           for (const image of btn.querySelectorAll('img')) image.src = 'data:image/png;base64,AA==';
         }
       },
+      badgeGap(id) {
+        const field = document.getElementById(id);
+        const {btn} = trackedFields.get(field) || {};
+        if (!btn || btn.style.display === 'none') return null;
+        return Math.round(field.getBoundingClientRect().right - btn.getBoundingClientRect().right);
+      },
       badges() { return [...trackedFields.values()].filter(entry=>entry.btn.isConnected && entry.btn.style.display!=='none').length; },
       menuState() {
         return [popupHost.isConnected, ...[...trackedFields.values()].map(({btn}) =>
@@ -4377,6 +4383,43 @@ test('one localhost login still expands and manual search never grants another p
     await page.close();
     await control.evaluate('return chrome.storage.local.remove("fixture")');
     await control.evaluate('return chrome.storage.local.set({lv_browser_locked:false})');
+  }
+});
+
+test('the card number icon sits at the right edge and only makes room for a visible network logo', async () => {
+  const page = await session.open('13-card-payment.html');
+  const run = code => page.inExtension('LocalVault', code, 8000);
+  const gap = async expected => {
+    let actual;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      actual = await run("return fieldMenu.badgeGap('cardnumber')");
+      if (actual === expected) return;
+      await wait(25);
+    }
+    assert.equal(actual, expected);
+  };
+  const dot = "url(\\'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22/>\\')";
+  try {
+    await gap(6);
+    // Decorative overlay, transparent to clicks: hidden first, then shown with the first digit.
+    await page.evaluate(`const field = document.getElementById('cardnumber');
+      const box = document.createElement('div');
+      box.style.cssText = 'position:relative';
+      field.replaceWith(box);
+      box.append(field);
+      field.style.boxSizing = 'border-box';
+      box.insertAdjacentHTML('beforeend', '<svg id="logo" style="position:absolute;right:10px;top:8px;width:32px;height:20px;pointer-events:none;opacity:0"></svg>');`);
+    await gap(6);
+    await page.evaluate("logo.style.opacity = 1; cardnumber.dispatchEvent(new Event('input', {bubbles:true}))");
+    await gap(48);
+    await page.evaluate(`logo.remove(); cardnumber.style.background = '${dot} no-repeat right 10px center';
+      cardnumber.dispatchEvent(new Event('input', {bubbles:true}))`);
+    await gap(68);
+    // A decoration on the left takes no room on the right.
+    await page.evaluate("cardnumber.style.backgroundPosition = '10px center'; cardnumber.dispatchEvent(new Event('input', {bubbles:true}))");
+    await gap(6);
+  } finally {
+    await page.close();
   }
 });
 
