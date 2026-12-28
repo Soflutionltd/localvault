@@ -316,6 +316,72 @@ fn approve_browser_unlock(state: &AppState, request_id: &str) -> Result<(), Stri
     Ok(())
 }
 
+fn deny_browser_unlock(state: &AppState, request_id: &str) {
+    let mut requests = state.browser_unlocks.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(req) = requests.get_mut(request_id) {
+        req.approved = Some(false);
+    }
+}
+
+/// Asks for the confirmation in the app's own window.
+fn show_browser_request(host: &dyn Host, request_id: &str, account_id: &str, needs_verify: bool) {
+    host.show_main_window();
+    host.emit(
+        "browser-unlock-request",
+        json!({ "request_id": request_id, "account_id": account_id, "needs_verify": needs_verify }),
+    );
+}
+
+/// Confirms a browser request with the system's Touch ID prompt, leaving the app in the background.
+async fn verify_browser_in_place(
+    state: Arc<AppState>,
+    host: Arc<dyn Host>,
+    account_id: String,
+    request_id: String,
+    generation: u64,
+) {
+    let outcome = {
+        let _guard = state.touch_unlock_lock.lock().await;
+        // Cancelled or expired while another prompt was open.
+        if pending_browser_unlock_account(&state, &request_id).is_err() {
+            return;
+        }
+        let policy = device_unlock_policy_for(&state, &account_id);
+        if !policy.allowed || !policy.allow_biometrics {
+            Err(policy.reason.unwrap_or_default())
+        } else {
+            touch::load_password_for(&account_id, true, policy.allow_mac_password).await.map(drop)
+        }
+    };
+    settle_browser_verification(&state, &request_id, generation, outcome, || {
+        show_browser_request(host.as_ref(), &request_id, &account_id, true);
+    });
+}
+
+fn settle_browser_verification(
+    state: &AppState,
+    request_id: &str,
+    generation: u64,
+    outcome: Result<(), String>,
+    ask_in_window: impl FnOnce(),
+) {
+    // Locking the app during the prompt withdraws the confirmation.
+    if state.generation() != generation {
+        return deny_browser_unlock(state, request_id);
+    }
+    match outcome {
+        // An expired request has nothing left to approve: the poll reports it.
+        Ok(()) => { let _ = approve_browser_unlock(state, request_id); }
+        Err(message) if message.contains("annulé") => deny_browser_unlock(state, request_id),
+        // Touch ID could not answer: the app's window also accepts the LocalVault password.
+        Err(_) => {
+            if pending_browser_unlock_account(state, request_id).is_ok() {
+                ask_in_window();
+            }
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum BrowserUnlockPoll {
     Pending,
@@ -1983,14 +2049,7 @@ pub async fn dispatch(
             Ok(json!({ "approved": true }))
         }
         Command::BrowserUnlockDeny { request_id } => {
-            if let Some(req) = state
-                .browser_unlocks
-                .lock()
-                .unwrap_or_else(|err| err.into_inner())
-                .get_mut(&request_id)
-            {
-                req.approved = Some(false);
-            }
+            deny_browser_unlock(state, &request_id);
             Ok(json!({ "denied": true }))
         }
         Command::StartEmbeddedTouchId {
@@ -4903,11 +4962,20 @@ pub async fn handle_ipc_async(
                     },
                 );
             }
-            handle.show_main_window();
-            handle.emit(
-                "browser-unlock-request",
-                json!({ "request_id": request_id, "account_id": account_id, "needs_verify": needs_verify }),
-            );
+            // The account is already open: the system's Touch ID prompt is enough, over the browser.
+            let policy = device_unlock_policy_for(&state, &account_id);
+            if needs_verify
+                && request["system_prompt"] == true
+                && policy.allowed
+                && policy.allow_biometrics
+                && touch_embedded::is_available()
+            {
+                handle.spawn(Box::pin(verify_browser_in_place(
+                    Arc::clone(&state), Arc::clone(handle), account_id, request_id.clone(), generation,
+                )));
+            } else {
+                show_browser_request(handle.as_ref(), &request_id, &account_id, needs_verify);
+            }
             return Ok(json!({ "id": id, "ok": true, "pending": true, "request_id": request_id }));
         }
         "browser_unlock_poll" => {
@@ -6278,6 +6346,8 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 .filter(|s| !s.is_empty())
                 .map(parse_uuid)
                 .transpose()?;
+            let email = request["email"].as_str().map(str::trim)
+                .filter(|address| is_plausible_email(address)).map(str::to_owned);
             let create_new = cmd == "passkey_register" && request["new_item"].as_bool() == Some(true);
             if cmd == "passkey_register"
                 && (requested_vault_id.is_none() || create_new == requested_item_id.is_some())
@@ -6342,7 +6412,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 }
                 let (saved_item, passkey, output) = if create_new {
                     let vault = requested_vault_id.ok_or("coffre requis")?;
-                    ui(store.with_origin(writer, |store| store.create_passkey_in_new_login(vault, req)))?
+                    ui(store.with_origin(writer, |store| store.create_passkey_in_new_login(vault, req, email)))?
                 } else {
                     ui(store.with_origin(writer, |store| {
                         store.create_passkey_and_save(effective_vault_id, requested_item_id, req)
@@ -10623,6 +10693,33 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    #[test]
+    fn touch_id_over_the_browser_settles_only_the_live_request() {
+        let state = test_state(Settings::default());
+        let settle = |outcome: Result<(), String>, generation: u64| {
+            state.browser_unlocks.lock().unwrap().insert("demo".into(), BrowserUnlock {
+                account_id: PRIMARY_ACCOUNT_ID.into(),
+                created: Instant::now(),
+                needs_verify: true,
+                approved: None,
+            });
+            let mut window = false;
+            settle_browser_verification(&state, "demo", generation, outcome, || window = true);
+            (state.browser_unlocks.lock().unwrap()["demo"].approved, window)
+        };
+        let now = state.generation();
+        assert_eq!(settle(Ok(()), now), (Some(true), false));
+        assert_eq!(settle(Err("Touch ID annulé. Saisissez votre mot de passe.".into()), now), (Some(false), false));
+        assert_eq!(settle(Err("Saisissez votre mot de passe.".into()), now), (None, true));
+        // The app was locked while the prompt was open.
+        assert_eq!(settle(Ok(()), now.wrapping_add(1)), (Some(false), false));
+        // The page gave up: nothing to approve, no window.
+        state.browser_unlocks.lock().unwrap().clear();
+        let mut window = false;
+        settle_browser_verification(&state, "demo", now, Err("Saisissez votre mot de passe.".into()), || window = true);
+        assert!(!window && state.browser_unlocks.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn browser_registers_and_signs_in_the_selected_vault() {
         let dir = std::env::temp_dir().join(format!("lv-passkey-{}", Uuid::new_v4()));
@@ -10653,6 +10750,17 @@ mod tests {
         let first = handle_ipc(&state, request.clone()).unwrap();
         assert_eq!(first["ok"], true);
         assert_eq!(first["vault_id"], json!(shared));
+        let mut signup = request.clone();
+        signup["user_name"] = json!("member_0001");
+        for (email, saved) in [("demo@example.org", Some("demo@example.org")), ("not an address", None)] {
+            signup["email"] = json!(email);
+            let reply = handle_ipc(&state, signup.clone()).unwrap();
+            let id = parse_uuid(reply["item_id"].as_str().unwrap()).unwrap();
+            let item = with_account_store(&state, PRIMARY_ACCOUNT_ID, |store| ui(store.get_item(id))).unwrap();
+            assert_eq!(item.username, "member_0001");
+            assert_eq!(login_email(&item), saved);
+            with_account_store_mut(&state, PRIMARY_ACCOUNT_ID, |store| ui(store.delete_item(id))).unwrap();
+        }
         request["item_id"] = first["item_id"].clone();
         assert_eq!(handle_ipc(&state, request.clone()).unwrap()["ok"], false);
         request["new_item"] = json!(false);

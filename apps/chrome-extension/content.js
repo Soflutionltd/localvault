@@ -7423,8 +7423,8 @@ function isForeignFrame(rulesText = "") {
   let cleanupPasskeyKey = null;
 
   /**
-   * Opens LocalVault on the computer on its unlock screen: the person confirms there, with
-   * Touch ID inside the app, instead of the system's Touch ID window over the browser.
+   * Asks LocalVault on the computer. A locked account opens the app on its unlock screen; an
+   * open one only needs Touch ID, over the browser.
    * @returns {Promise<boolean>}
    */
   async function unlockViaApp(active) {
@@ -7628,6 +7628,23 @@ function isForeignFrame(rulesText = "") {
     unsupported: ["LocalVault doesn’t support this request.", "LocalVault ne prend pas en charge cette demande.", "LocalVault no admite esta solicitud.", "LocalVault non supporta questa richiesta.", "LocalVault unterstützt diese Anfrage nicht.", "O LocalVault não oferece suporte a esta solicitação."],
   }).map(([key, translations]) => [key, translations[Math.max(0, cardLocale)]]));
 
+  // The address typed at sign-up: many sites give the passkey an opaque user name instead.
+  // Sites freeze the form meanwhile, so read-only fields count. Two addresses are ambiguous.
+  function signupEmail(detail) {
+    const plausible = value => /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/.test(value) && value.length <= 254;
+    if (plausible(detail.userName.trim())) return "";
+    const typed = new Set();
+    for (const input of queryOpen(document, "input")) {
+      const value = input.value.trim();
+      if (!["email", "text"].includes(input.type) || !plausible(value) || !isElementVisible(input) ||
+          detect.classifyDetailedField(describeElement(input)) !== "email") continue;
+      typed.add(value.toLowerCase());
+    }
+    if (typed.size) return typed.size === 1 ? [...typed][0] : "";
+    const display = String(detail.userDisplayName || "").trim();
+    return plausible(display) ? display : "";
+  }
+
   function passkeyButton(label, action, style) {
     const button = document.createElement("button");
     button.type = "button";
@@ -7640,6 +7657,7 @@ function isForeignFrame(rulesText = "") {
   async function handlePasskeyRequest(detail) {
     const {reqId, rpId} = detail;
     const creating = detail.kind === "create";
+    const email = creating ? signupEmail(detail) : "";
     const finish = (action, data) => {
       if (activePasskeyReqId !== reqId) return;
       replyPasskey(reqId, {action, data});
@@ -7791,7 +7809,7 @@ function isForeignFrame(rulesText = "") {
         candidate:{url:location.origin, username:detail.userName},
         existingItem, vaults:writable, domainMatches:eligible,
         title:detail.rpName || rpId, brand:globalThis.LocalVaultBrandIcon.forHost(location.hostname),
-        note:[rpId, detail.userName].filter(Boolean).join(" · "),
+        note:[rpId, email || detail.userName].filter(Boolean).join(" · "),
       }, event => {
         if (!active() || card.inert) return;
         if (event.type === "dismiss") return finish("cancel");
@@ -7802,7 +7820,7 @@ function isForeignFrame(rulesText = "") {
         if (event.itemId && !target) return;
         perform({
           cmd:"passkey_create", rpId, rpName:detail.rpName, userName:detail.userName,
-          userDisplayName:detail.userDisplayName, userHandleB64:detail.userHandleB64,
+          userDisplayName:detail.userDisplayName, email, userHandleB64:detail.userHandleB64,
           challengeB64:detail.challengeB64, excludeCredentialIds:detail.excludeCredentialIds,
           vaultId:vault.nativeId, accountId:vault.account_id, itemId:target?.nativeId, newItem:!target,
         });

@@ -3526,15 +3526,17 @@ impl Store {
         item_id: Option<uuid::Uuid>,
         req: PasskeyCreateRequest,
     ) -> Result<(Item, Passkey, PasskeyRegistrationOutput)> {
-        self.register_passkey(vault_id, item_id, true, req)
+        self.register_passkey(vault_id, item_id, true, req, None)
     }
 
+    /// `email` is the address typed at sign-up, kept when the site's user name is not that address.
     pub fn create_passkey_in_new_login(
         &mut self,
         vault_id: uuid::Uuid,
         req: PasskeyCreateRequest,
+        email: Option<String>,
     ) -> Result<(Item, Passkey, PasskeyRegistrationOutput)> {
-        self.register_passkey(Some(vault_id), None, false, req)
+        self.register_passkey(Some(vault_id), None, false, req, email)
     }
 
     fn register_passkey(
@@ -3543,6 +3545,7 @@ impl Store {
         item_id: Option<uuid::Uuid>,
         match_existing: bool,
         req: PasskeyCreateRequest,
+        email: Option<String>,
     ) -> Result<(Item, Passkey, PasskeyRegistrationOutput)> {
         if !req.exclude_credential_ids.is_empty() {
             let existing = self.find_passkeys_for_rp(&req.rp_id, &req.exclude_credential_ids)?;
@@ -3646,7 +3649,16 @@ impl Store {
                 password: Zeroizing::new(String::new()),
                 totp_uri: None,
                 notes: Zeroizing::new(String::new()),
-                custom_fields: Vec::new(),
+                custom_fields: email
+                    .filter(|address| !address.eq_ignore_ascii_case(passkey.user_name.trim()))
+                    .map(|address| crate::CustomField {
+                        name: "E-mail".into(),
+                        value: Zeroizing::new(address),
+                        kind: "email".into(),
+                        section: String::new(),
+                    })
+                    .into_iter()
+                    .collect(),
                 tags: Vec::new(),
                 favorite: false,
                 attachments: Vec::new(),

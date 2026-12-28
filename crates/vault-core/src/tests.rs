@@ -2144,7 +2144,7 @@ fn passkey_registration_preserves_every_credential_returned_to_the_site() {
     assert_eq!(registration.credential_id_b64, second.credential_id);
     let stored = store.get_item(login.id).unwrap();
     assert_eq!(stored.passkeys.len(), 2);
-    let (separate, _, _) = store.create_passkey_in_new_login(vault, request.clone()).unwrap();
+    let (separate, _, _) = store.create_passkey_in_new_login(vault, request.clone(), None).unwrap();
     assert_ne!(separate.id, login.id);
     assert_eq!(separate.passkeys.len(), 1);
     let unrelated = store.put_item(vault, self::login("Other", "https://other.example", "")).unwrap();

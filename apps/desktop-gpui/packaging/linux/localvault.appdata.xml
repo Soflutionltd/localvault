@@ -16,6 +16,9 @@
   <developer_name>Soflution Ltd</developer_name>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.32" date="2026-12-28">
+      <description><p>Passkey requests from the browser are confirmed with Touch ID without opening the LocalVault window. New passkey logins keep the email address typed at sign-up.</p></description>
+    </release>
     <release version="0.1.31" date="2026-12-24">
       <description><p>Create a vault while saving a login with browser extension 0.2.151. The picker refreshes when synced vaults arrive.</p></description>
     </release>

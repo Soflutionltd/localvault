@@ -139,6 +139,7 @@ before(async () => {
           return {ok:true};
         }
         if (command.cmd === "unlock_via_app" && fixture.verification) {
+          if (!command.system_prompt) return {ok:false};
           return {ok:true, pending:true, request_id:'verify-' + command.account_id};
         }
         if (command.cmd === "passkey_register" || command.cmd === "passkey_sign") {
@@ -148,7 +149,7 @@ before(async () => {
         }
         if (command.cmd === "passkey_register") {
           if (fixture.registrationFailure) return {ok:false};
-          await chrome.storage.session.set({pkTest:{account:command.account_id, newItem:command.new_item, vault:command.vault_id, item:command.item_id || null}});
+          await chrome.storage.session.set({pkTest:{account:command.account_id, newItem:command.new_item, vault:command.vault_id, item:command.item_id || null, ...(command.email && {email:command.email})}});
           return {ok:true, credential_id_b64:'AQ', client_data_json_b64:'Ag', attestation_object_b64:'Aw',
             authenticator_data_b64:'BA', public_key_spki_b64:'BQ', account_id:command.account_id, vault_id:command.vault_id, item_id:command.item_id || 'created'};
         }
@@ -4389,12 +4390,12 @@ test('passkey manager keeps the chosen destination and never silently falls back
     }));
     const apply = () => control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}})`);
     await apply();
-    const begin = async (method = 'create', rp = 'monapp.example', mediation = 'optional', verification = 'preferred') => {
+    const begin = async (method = 'create', rp = 'monapp.example', mediation = 'optional', verification = 'preferred', name = 'member@example.org') => {
       await page.evaluate(`window.pkOutcome = null;
         window.pkAbort = new AbortController();
         navigator.credentials.${method}({signal:pkAbort.signal, mediation:"${mediation}", publicKey:{
           authenticatorSelection:{userVerification:'${verification}'}, userVerification:'${verification}',
-          rp:{id:'${rp}',name:'Demo'}, rpId:'${rp}', user:{name:'member@example.org',displayName:'Member',id:new Uint8Array([1])},
+          rp:{id:'${rp}',name:'Demo'}, rpId:'${rp}', user:{name:'${name}',displayName:'Member',id:new Uint8Array([1])},
           challenge:new Uint8Array([2]), pubKeyCredParams:[{type:'public-key',alg:-7}]
         }}).then(key => window.pkOutcome = key.id, err => window.pkOutcome = err.name);`);
     };
@@ -4435,6 +4436,19 @@ test('passkey manager keeps the chosen destination and never silently falls back
     await clickButton('Enregistrer');
     await outcome('AQ');
     assert.deepEqual(await recorded(), {account:'two', newItem:true, vault:'b', item:null});
+    // The site names the passkey itself and freezes the address typed at sign-up.
+    for (const [addresses, email] of [[['Typed@example.org'], 'typed@example.org'], [['a@example.org', 'b@example.org'], undefined]]) {
+      await page.evaluate(`document.body.insertAdjacentHTML('beforeend', '<form id="pk-signup">' +
+        ${JSON.stringify(addresses)}.map(v => '<input type="email" name="email" readonly value="' + v + '">').join('') + '</form>')`);
+      await begin('create', 'monapp.example', 'optional', 'preferred', 'member_0001');
+      await dialog('Nouvel élément');
+      await clickButton('Nouvel élément');
+      await dialog(email || 'member_0001');
+      await clickButton('Enregistrer');
+      await outcome('AQ');
+      assert.equal((await recorded()).email, email);
+      await page.evaluate("document.getElementById('pk-signup').remove()");
+    }
     await begin('get');
     await dialog('member@example.org');
     await run("passkeyCard.querySelector('.pk-item').click()");
