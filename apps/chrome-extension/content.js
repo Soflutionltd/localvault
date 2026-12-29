@@ -1246,6 +1246,17 @@ function isForeignFrame(rulesText = "") {
     sendRuntimeMessage({ cmd: "open-popup" }, finish);
   }
 
+  // A city, or a place asked for on its own, is usually a search with the site's own list below:
+  // the icon stays, the menu only opens when asked. In an address form the other fields offer it.
+  function isPlaceSearch(kind, controls) {
+    if (kind === "city") return true;
+    const places = ["postal-code", "state", "country", "street-address", "address-line2"];
+    return places.includes(kind) && !controls.some(control => {
+      const other = detect.classifyDetailedField(control);
+      return other !== kind && (detect.isIdentityFieldKind(other) || ["email", "username", "password", "new-password"].includes(other));
+    });
+  }
+
   function openSuggestionsForField(target, options = {}) {
     if (pageExcluded || !prefs.desktopIntegration) return;
     const { detailedKind, group: detectedGroup, controls } = options.paymentAnchor
@@ -1262,6 +1273,12 @@ function isForeignFrame(rulesText = "") {
     const quickFillIfSingle = Boolean(options.quickFillIfSingle);
     const forceOpen = Boolean(options.forceOpen);
     const userAsked = Boolean(options.userAsked);
+    // Someone typing their own value does not want the list back until they click the icon.
+    const typedOver = ["identity", "card"].includes(group) && target.value && manuallyEdited.has(target);
+    if (!userAsked && (typedOver || (group === "identity" && isPlaceSearch(detailedKind, controls)))) {
+      closePopup();
+      return;
+    }
     // Refocus (including a site's reveal button) must not undo manual entry.
     if (group === "login" && !target.value) autofilledLoginFields.delete(target);
     if (group === "login" && !userAsked && target.value &&
@@ -1570,7 +1587,14 @@ function isForeignFrame(rulesText = "") {
         if (!active()) return;
         const selected = preserveSelection && getFilteredPopupSuggestions()[activeIndex];
         suggestions = combinedSuggestions;
-        const visible = getFilteredPopupSuggestions();
+        let visible = getFilteredPopupSuggestions();
+        if (!visible.length && fieldTypedQuery && !popupSearchQuery) {
+          if (!userAsked && !suggestionsError) return closePopup();
+          // The icon was clicked over a value that matches nothing: show everything, fill nothing yet.
+          fieldTypedQuery = "";
+          visible = getFilteredPopupSuggestions();
+          mayQuickFill = false;
+        }
         activeIndex = selected ? Math.max(0, visible.indexOf(selected)) : initialSuggestionIndex(visible);
         if (mayQuickFill && quickFillIfSingle && visible.length === 1) {
           chooseSuggestion(visible[0]);
@@ -6606,6 +6630,10 @@ function isForeignFrame(rulesText = "") {
   document.addEventListener(
     "input",
     (event) => {
+      const typedInto = event.composedPath()[0];
+      if (foreign && event.isTrusted && !isProgrammaticFill && typedInto instanceof HTMLInputElement) {
+        manuallyEdited.add(typedInto);
+      }
       if (foreign || pageExcluded || !prefs.desktopIntegration) return;
       const target = event.composedPath()[0] || event.target;
       if (!(target instanceof HTMLInputElement) || event.target === popupHost || event.target === quickHost) return;
@@ -6626,7 +6654,8 @@ function isForeignFrame(rulesText = "") {
         }
         if (target === currentField) {
           fieldEdited = true;
-          if (popupViewMode === "locked" || currentGroup === "totp" || (currentGroup === "login" && password)) {
+          if (popupViewMode === "locked" || currentGroup === "totp" ||
+              (["identity", "card"].includes(currentGroup) && target.value) || (currentGroup === "login" && password)) {
             closePopup();
             return;
           }
@@ -6660,7 +6689,10 @@ function isForeignFrame(rulesText = "") {
         fieldTypedQuery = typed;
         if (popupHost.isConnected) {
           activeIndex = 0;
-          paintPopup();
+          // Nothing matches what is typed: leave the field alone, the icon opens the list again.
+          if (typed && !popupSearchQuery && !emailPicker && !suggestionsError &&
+              !getFilteredPopupSuggestions().length) closePopup();
+          else paintPopup();
         }
       }
     },

@@ -4251,6 +4251,68 @@ test('the city badge on registration waits for consent and protects a public han
   });
 });
 
+test('a city search keeps its icon only, and typing an unlisted value closes the menu until the icon is clicked', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.siteItems = [{id:'login',kind:'login',title:'Existing login',account_id:'one',vault_id:'v',
+      username:'existing@example.org',has_password:true}];
+    await set();
+    const text = () => run('return fieldMenu.text()');
+    const shows = async pattern => {
+      for (let i=0;i<80 && !pattern.test(await text());i++) await wait(25);
+      assert.match(await text(), pattern);
+    };
+    const type = (id, value) => page.evaluate(`const field = document.getElementById('${id}');
+      field.value = '${value}'; field.dispatchEvent(new Event('input', {bubbles:true}))`);
+    const focus = id => page.evaluate(`document.activeElement.blur(); document.getElementById('${id}').focus()`);
+    const click = id => page.evaluate(`document.getElementById('${id}').dispatchEvent(new MouseEvent('mousedown', {bubbles:true}))`);
+    const staysClosed = async () => { await wait(400); assert.equal(await text(), ''); };
+    await page.evaluate(`document.body.innerHTML = '<form style="width:400px"><label>Emplacement' +
+      '<input id="city" style="width:300px;height:40px" placeholder="Entrez votre ville"></label></form>'`);
+    await focus('city');
+    await staysClosed();
+    await click('city');
+    await staysClosed();
+    assert.equal(await run('return fieldMenu.badges()'), 1);
+    await run("fieldMenu.badge('city')");
+    await shows(/Camille/);
+    await type('city', 'Ly');
+    assert.equal(await text(), '');
+    assert.equal(await run('return fieldMenu.badges()'), 1);
+    await run("fieldMenu.badge('city')");
+    await shows(/Camille/);
+    // Typing before the profiles arrive cancels the menu as well.
+    await run("fieldMenu.dismissMenu(); fieldMenu.badge('city')");
+    await type('city', 'Lyo');
+    await staysClosed();
+
+    await page.evaluate(`document.body.innerHTML = '<form style="width:400px">' +
+      '<input id="first" style="width:300px;height:40px" autocomplete="given-name">' +
+      '<input id="last" style="width:300px;height:40px" autocomplete="family-name"></form>'`);
+    await focus('first');
+    await shows(/Camille/);
+    await type('first', 'Al');
+    assert.equal(await text(), '');
+    await focus('first');
+    await staysClosed();
+    await focus('last');
+    await shows(/Camille/);
+
+    await page.evaluate(`document.body.innerHTML = '<h1>Connexion</h1><form style="width:400px">' +
+      '<input id="user" style="width:300px;height:40px" type="email" autocomplete="username">' +
+      '<input id="pass" style="width:300px;height:40px" type="password" autocomplete="current-password">' +
+      '<button>Se connecter</button></form>'`);
+    await focus('user');
+    await shows(/existing@example.org/);
+    await type('user', 'exi');
+    await shows(/existing@example.org/);
+    await type('user', 'zzz');
+    assert.equal(await text(), '');
+    await run("fieldMenu.badge('user')");
+    await shows(/existing@example.org/);
+    assert.equal(await page.evaluate("return document.getElementById('user').value"), 'zzz');
+  });
+});
+
 test('a sign-in next to a registration heading keeps its existing login menu', async () => {
   await withPasswordChoices(async ({run,fixture,set,page}) => {
     fixture.items.push({id:'login',kind:'login',title:'Existing login',account_id:'one',vault_id:'v',
