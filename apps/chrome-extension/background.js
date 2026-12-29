@@ -1747,7 +1747,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const current = await chrome.tabs.get(tab.id);
       if (!current.active || current.windowId !== tab.windowId || current.url !== tab.url ||
           (current.pendingUrl && current.pendingUrl !== tab.url)) return false;
-      await chrome.action.openPopup({ windowId: tab.windowId });
+      // The menu can ask for the identity whose usual password is still empty, or for a new one.
+      const identity = message.usualPasswordFor;
+      const intent = typeof identity !== "string" ? null : identity
+        ? { openUsualPassword: { itemId: identity, tabId: tab.id, expiresAt: Date.now() + 10_000 } }
+        : { openCreateKind: "identity" };
+      if (intent) await chrome.storage.session.set(intent);
+      try {
+        await chrome.action.openPopup({ windowId: tab.windowId });
+      } catch (error) {
+        if (intent) await chrome.storage.session.remove(Object.keys(intent));
+        throw error;
+      }
       return true;
     })().then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
     return true;

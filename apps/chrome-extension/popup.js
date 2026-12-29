@@ -1278,6 +1278,15 @@ async function selectItem(itemId, redraw = true, options = {}) {
   if (redraw) renderPanesOnly();
 }
 
+// Asked for from a page's new password menu, for an identity that has none yet.
+async function editUsualPassword(itemId) {
+  await selectItem(itemId, false);
+  if (selectedDetail?.id !== itemId) return draw();
+  editMode = selectedDetail.kind === "identity" && !selectedDetail.autofill_only && !statusState.browserAutofillOnly;
+  draw();
+  document.querySelector("#right-pane [data-usual-password]")?.focus();
+}
+
 function scopeFilterKey() {
   return JSON.stringify([enabledVaultIds, activeAccountScopeId, activeVaultScopeId]);
 }
@@ -2891,10 +2900,12 @@ function renderEditItemPane(right, item) {
     const slot = customFieldSlot(field);
     if (slot === "email") emailAnchor.before(inputs[key].parentElement);
     if (slot === "url") urlAnchor.before(inputs[key].parentElement);
+    if (item.kind === "identity" && detect.isUsualPasswordField(field)) inputs[key].dataset.usualPassword = "";
     return { field, input: inputs[key], shownValue: inputs[key].value };
   });
   if (item.kind === "identity" && !editableCustomFields.some(detect.isUsualPasswordField)) {
     addField("usualPassword", passwordLabels().usual, "", "password");
+    inputs.usualPassword.dataset.usualPassword = "";
   }
   const newFields = addCustomFieldEditor(form, emailAnchor);
   addField("notes", "Notes", item.notes || "", "textarea");
@@ -4213,7 +4224,7 @@ Promise.all([
   resolveActiveTabInfo(),
   ext.storage?.session
     ? ext.storage.session
-        .get([POPUP_SNAPSHOT_KEY, POPUP_CREATE_DRAFT_KEY, "pendingSave", "openCreateKind"])
+        .get([POPUP_SNAPSHOT_KEY, POPUP_CREATE_DRAFT_KEY, "pendingSave", "openCreateKind", "openUsualPassword"])
         .catch(() => ({}))
     : Promise.resolve({}),
 ])
@@ -4230,7 +4241,12 @@ Promise.all([
       rightMode = "create";
       selectedId = null;
     }
-    return loadState(initialSession, openingStatus);
+    const usual = initialSession?.openUsualPassword;
+    if (usual) ext.storage.session.remove("openUsualPassword").catch(() => {});
+    await loadState(initialSession, openingStatus);
+    if (usual?.tabId === activeTabId && usual.expiresAt > Date.now() && statusState.unlocked) {
+      await editUsualPassword(usual.itemId);
+    }
   })
   .then(() => {
     if (statusState.unlocked && isUserEditingRightPane() && document.getElementById("right-pane")) {

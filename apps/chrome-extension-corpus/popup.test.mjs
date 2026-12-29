@@ -3926,17 +3926,63 @@ test('new password distinguishes unavailable and unconfigured identities regardl
   await withPasswordChoices(async ({openNew,fixture,set}) => {
     fixture.profiles = [fixture.profiles[1]];
     for (const [status, message] of [
-      [{has_locked_accounts:true}, /Mot de passe habituel.*identité/],
-      [{profiles_unavailable:true}, /Réessayez/],
-      [{}, /Mot de passe habituel.*identité/],
+      [{has_locked_accounts:true}, /Définir le mot de passe habituel.*No secret/],
+      [{profiles_unavailable:true}, /Rechercher le mot de passe habituel.*Réessayez/],
+      [{}, /Définir le mot de passe habituel.*No secret/],
     ]) {
       fixture.profileStatus = status;
       await set();
       const menu = await openNew();
       assert.match(menu, /Générer un mot de passe fort/);
       assert.match(menu, message);
-      assert.doesNotMatch(menu, /Utiliser le mot de passe habituel|No secret|Déverrouillez|autres comptes/);
+      assert.doesNotMatch(menu, /Utiliser le mot de passe habituel|Déverrouillez|autres comptes/);
     }
+  }, true);
+});
+
+test('an identity without a usual password opens its editor on that field, and checking again keeps the menu', async () => {
+  await withPasswordChoices(async ({run,values,openNew,fixture,set}) => {
+    const configured = fixture.profiles[0];
+    fixture.items[0].custom_fields.pop();
+    fixture.profiles = [{...configured, has_usual_password:false}];
+    await set();
+    assert.match(await openNew(), /Définir le mot de passe habituel.*Camille/);
+    await run('fieldMenu.pickPassword(1)');
+    await until("view.document.activeElement?.matches('[data-usual-password]')");
+    assert.match(await popup("view.document.querySelector('.detail-title').textContent"), /Camille/);
+    assert.deepEqual(await control.evaluate("return chrome.storage.session.get('openUsualPassword')"), {});
+    assert.equal(await run('return fieldMenu.text()'), '');
+    assert.deepEqual(await values(), ['']);
+    await popup('view.close()');
+
+    // The next visit offers it, once saved.
+    fixture.items[0].custom_fields.push({name:'Usual password',kind:'password',value:'Test secret 6'});
+    fixture.profiles = [configured];
+    await set();
+    assert.match(await openNew(), /Utiliser le mot de passe habituel.*Camille/);
+    await run('fieldMenu.pickPassword(1)');
+    for (let i=0; i<60 && !(await values())[0]; i++) await wait(30);
+    assert.deepEqual(await values(), ['Test secret 6']);
+
+    fixture.profileStatus = {profiles_unavailable:true};
+    fixture.profiles = [{...configured, has_usual_password:false}];
+    await set();
+    assert.match(await openNew(), /Réessayez/);
+    await run('fieldMenu.pickPassword(1)');
+    for (let i=0; i<12; i++) {
+      assert.match(await run('return fieldMenu.text()'), /Rechercher le mot de passe habituel/);
+      await wait(20);
+    }
+
+    // No identity at all: start one.
+    fixture.profileStatus = {};
+    fixture.profiles = [];
+    await set();
+    await openNew();
+    for (let i=0; i<200 && !/Définir/.test(await run('return fieldMenu.text()')); i++) await wait(25);
+    assert.match(await run('return fieldMenu.text()'), /Définir le mot de passe habituel/);
+    await run('fieldMenu.pickPassword(1)');
+    await until("view.createKind === 'identity' || [...view.document.querySelectorAll('input')].some(e => /habituel|usual/i.test(e.getAttribute('aria-label') || ''))");
   }, true);
 });
 

@@ -1103,6 +1103,14 @@ function isForeignFrame(rulesText = "") {
       "Nach gewohntem Passwort suchen",
       "Procurar a palavra-passe habitual",
     ][Math.max(0, cardLocale)],
+    define: [
+      "Set the usual password",
+      "Définir le mot de passe habituel",
+      "Definir la contraseña habitual",
+      "Imposta la password abituale",
+      "Gewohntes Passwort festlegen",
+      "Definir a palavra-passe habitual",
+    ][Math.max(0, cardLocale)],
     setup: [
       "Set a usual password in a LocalVault identity to use it here.",
       "Renseignez « Mot de passe habituel » dans une identité LocalVault pour l’utiliser ici.",
@@ -1384,8 +1392,11 @@ function isForeignFrame(rulesText = "") {
     };
 
     if (newPasswordMenu) {
-      suggestions = [];
-      closePopup();
+      // Checking again keeps the open menu in place instead of making it flash.
+      if (!options.recheck || !popupHost.isConnected) {
+        suggestions = [];
+        closePopup();
+      }
       // Only request profile metadata. Do not fetch a secret, or fall back to existing logins.
       if (hostStatus.browser_autofill_only) return closePopup();
       const request = loginRequest;
@@ -1415,23 +1426,34 @@ function isForeignFrame(rulesText = "") {
           const unavailable = failed || response.profiles_unavailable || response.accounts_opening ||
             profiles.some(profile => typeof profile.has_usual_password !== "boolean");
           const selected = suggestions[activeIndex];
+          // An account can become available after an initially empty metadata response.
+          const waiting = !profiles.length && attempt < 3;
           const reason = opening ? accountText.opening : unavailable ? usualPasswordText.unavailable
-            : usualPasswordText.setup;
+            : waiting && !response.has_locked_accounts ? accountText.loading : usualPasswordText.setup;
+          const shown = JSON.stringify([suggestions, suggestionsError]);
           suggestions = [
             { _type: "generate", title: "Générer un mot de passe fort", subtitle: "20 caractères" },
             ...usual,
           ];
-          if (!usual.length) {
+          if (!usual.length && (unavailable || waiting || (!profiles.length && response.has_locked_accounts))) {
             suggestions.push({ _type: "check-usual", title: usualPasswordText.check, subtitle: reason });
+          } else if (!usual.length && !profiles.length) {
+            suggestions.push({ _type: "define-usual", title: usualPasswordText.define, subtitle: reason });
+          } else if (!usual.length) {
+            // Nothing to fill yet: each identity leads to the place where the password is entered.
+            suggestions.push(...profiles.sort(detect.compareFavoritesFirstAlphabetically).map(profile => ({
+              _type: "define-usual", id: profile.id, vault_id: profile.vault_id,
+              title: usualPasswordText.define, subtitle: profile.title || profile.subtitle || "Identité",
+            })));
           }
           activeIndex = Math.max(0, suggestions.findIndex(entry => entry._type === selected?._type &&
             entry.id === selected.id && entry.vault_id === selected.vault_id));
           suggestionsError = opening && usual.length ? accountText.opening : "";
-          if (popupViewMode === "list") {
+          if (popupViewMode === "list" &&
+              (!popupHost.isConnected || shown !== JSON.stringify([suggestions, suggestionsError]))) {
             placePopup(target);
             paintPopup();
           }
-          // An account can become available after an initially empty metadata response.
           if (opening || (!usual.length && attempt < 3)) {
             setTimeout(() => loadPasswords(attempt + 1), opening ? 500 : 600 * (attempt + 1));
           }
@@ -2480,7 +2502,7 @@ function isForeignFrame(rulesText = "") {
         "position:relative;width:32px;height:32px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;";
 
       let inner;
-      if (entry._type === "generate" || entry._type === "usual-password" || entry._type === "check-usual") {
+      if (entry._type === "generate" || ["usual-password", "check-usual", "define-usual"].includes(entry._type)) {
         const generate = entry._type === "generate";
         inner = document.createElement("div");
         inner.style.cssText = "width:32px;height:32px;border-radius:9px;display:grid;place-items:center;color:#fff";
@@ -2755,8 +2777,21 @@ function isForeignFrame(rulesText = "") {
     if (entry._type === "generate") return fillGeneratedPassword();
     if (entry._type === "check-usual") {
       if (!foreign && newPasswordMenu && !hostStatus.browser_autofill_only) {
-        openSuggestionsForField(currentField, {forceOpen:true, userAsked:true});
+        entry.subtitle = accountText.loading;
+        paintPopup();
+        openSuggestionsForField(currentField, {forceOpen:true, userAsked:true, recheck:true});
       }
+      return;
+    }
+    if (entry._type === "define-usual") {
+      if (foreign || !newPasswordMenu || hostStatus.browser_autofill_only) return;
+      const request = loginRequest;
+      sendRuntimeMessage({ cmd: "open-popup", usualPasswordFor: entry.id || "" }, reply => {
+        if (request !== loginRequest) return;
+        if (reply?.ok) return closePopup();
+        suggestionsError = accountText.openManually;
+        paintPopup();
+      });
       return;
     }
     if (entry._type === "usual-password") {
