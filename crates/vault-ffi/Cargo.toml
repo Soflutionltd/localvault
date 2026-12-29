@@ -12,6 +12,8 @@ name = "vault_ffi"
 crate-type = ["lib", "staticlib", "cdylib"]
 
 [dependencies]
+# libc 0.2.190 hides the net/route.h constants outside macOS. getifs 0.6, pulled in by iroh, needs them on iOS.
+libc = "=0.2.189"
 aes-gcm = "0.10"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }

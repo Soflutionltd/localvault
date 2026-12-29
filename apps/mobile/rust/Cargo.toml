@@ -8,6 +8,8 @@ license-file = "../../../LICENSE"
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
+# libc 0.2.190 hides the net/route.h constants outside macOS. getifs 0.6, pulled in by iroh, needs them on iOS.
+libc = "=0.2.189"
 flutter_rust_bridge = "=2.13.0"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2"] }
 serde = { version = "1", features = ["derive"] }
