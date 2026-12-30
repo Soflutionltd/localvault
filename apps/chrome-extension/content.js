@@ -3231,6 +3231,7 @@ function isForeignFrame(rulesText = "") {
             Boolean(options.forceSubmit || isAutofillOnly),
             loginCtx.container,
             structured.login.username?.element,
+            item.username,
           );
         }
       } else if (filledTotp && !rejectedCode && !hasCodeError(field) && (options.autoAdvanceTotp || options.respectAutosubmitOnTotp)) {
@@ -5717,6 +5718,22 @@ function isForeignFrame(rulesText = "") {
     return null;
   }
 
+  // Google places the password action in a sibling of the password form.
+  function googlePasswordNext(field, form, username) {
+    if (location.origin !== "https://accounts.google.com" || !form || field.type !== "password" ||
+        field.name !== "Passwd" || !username || detectDisplayedAccountEmail(field) !== username.trim().toLowerCase()) return null;
+    const panel = composedClosest(field, 'main, [role="main"]');
+    if (!panel || panel.querySelectorAll('#passwordNext').length !== 1 ||
+        queryOpen(panel, 'input[type="password"]').filter(isFieldVisible).length !== 1 || advanceBlocked(panel)) return null;
+    const action = panel.querySelector('#passwordNext');
+    const buttons = action.matches('button') ? [action] : action.querySelectorAll('button');
+    const button = buttons.length === 1 && buttons[0];
+    if (!button || credentialForm(button) || button.hasAttribute('form') || button.hasAttribute('formaction') ||
+        button.closest('a, [hidden], [inert], [aria-hidden=true], [aria-disabled=true]') ||
+        !isElementVisible(button) || !/^(?:suivant|next)$/i.test(button.innerText.trim())) return null;
+    return button;
+  }
+
   function advanceBlocked(root, turnstileCompleted = false) {
     const scope = root instanceof HTMLElement ? root : document.body;
     const required = queryOpen(scope, "input[required], select[required], textarea[required]");
@@ -5744,7 +5761,7 @@ function isForeignFrame(rulesText = "") {
 
   // Wait only for readiness. undefined means not ready, null stops the
   // attempt. Consume the attempt before dispatching any page events.
-  function waitForAdvance(field, root, advance, findButton, { login = false } = {}) {
+  function waitForAdvance(field, root, advance, findButton, { login = false, account = "" } = {}) {
     const value = field.value;
     const url = location.href;
     const form = field.form;
@@ -5775,7 +5792,8 @@ function isForeignFrame(rulesText = "") {
         setTimeout(check, hasTurnstile ? 200 : 75);
         return;
       }
-      if (!button?.isConnected || credentialForm(button) !== credentialForm(field) ||
+      if (!button?.isConnected || (credentialForm(button) !== credentialForm(field) &&
+          (!login || button !== googlePasswordNext(field, form, account))) ||
           findModalContainer(button) !== findModalContainer(field) || advanceBlocked(root, turnstileCompleted) ||
           (button.hasAttribute("form") && button.form !== form) ||
           !sameLoginDestination(form, button) || button.matches(":disabled, [aria-disabled=true]") ||
@@ -5786,7 +5804,7 @@ function isForeignFrame(rulesText = "") {
     setTimeout(check, 90);
   }
 
-  function maybeSubmit(field, forceSubmit, submitRoot, username) {
+  function maybeSubmit(field, forceSubmit, submitRoot, username, account) {
     if (foreign) return;
     const advance = advanceRevision;
     const root = advanceRoot(field, submitRoot);
@@ -5800,7 +5818,8 @@ function isForeignFrame(rulesText = "") {
       waitForAdvance(field, root, advance, () => {
         if (username && (!username.isConnected || username.value !== originalUsername)) return null;
         if (hasVisibleLoginError() || field.getAttribute("aria-invalid") === "true") return null;
-        const button = findLoginAdvanceButton(root, true, { allowDisabled: true });
+        const button = findLoginAdvanceButton(root, true, { allowDisabled: true }) ||
+          googlePasswordNext(field, field.form, account);
         if (!button || button.matches(":disabled, [aria-disabled=true]") ||
             getComputedStyle(button).pointerEvents === "none") return undefined;
         const container = root instanceof HTMLElement ? root : document.body;
@@ -5813,7 +5832,7 @@ function isForeignFrame(rulesText = "") {
         });
         if (signup || passwords.some(pw => !pw.value)) return null;
         return button;
-      }, { login: true });
+      }, { login: true, account });
     };
     if (forceSubmit) {
       executeSubmit(true);

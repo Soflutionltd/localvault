@@ -1278,6 +1278,9 @@ body {
 }
 
 .touch-pending {
+  display: grid;
+  place-items: center;
+  height: 64px;
   color: var(--accent);
   margin: 4px auto;
   line-height: 0;
