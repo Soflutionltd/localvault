@@ -1,5 +1,8 @@
 use std::ffi::c_void;
 
+#[cfg(target_os = "macos")]
+pub mod toolbar;
+
 #[derive(Debug, Clone, Copy)]
 pub struct ViewRect {
     pub x: f64,

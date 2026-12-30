@@ -16,6 +16,9 @@
   <developer_name>Soflution Ltd</developer_name>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.34" date="2026-12-30">
+      <description><p>Updated browser integration and Linux D-Bus dependencies.</p></description>
+    </release>
     <release version="0.1.33" date="2026-12-29">
       <description><p>Security and maintenance updates, including a fix for desktop notifications and system messages on Linux.</p></description>
     </release>

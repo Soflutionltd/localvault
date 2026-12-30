@@ -231,6 +231,7 @@ before(async () => {
       }
       const { mode, calls } = await chrome.storage.local.get(['mode', 'calls']);
       if (command.cmd === 'unlock_touch_id') {
+        if (mode === 'delayed') await chrome.storage.local.set({toolbarSlot:command.toolbar || null});
         await chrome.storage.local.set({ calls: [...(calls || []), command.biometric_only] });
         if (mode === 'disconnect') return null;
         if (mode === 'delayed') {
@@ -270,7 +271,7 @@ before(async () => {
         return {ok: false, offline: true, connection_error: mode};
       }
       return { ok: true, exists: mode !== 'empty', unlocked: mode === 'open',
-        touch_id_available: mode !== 'password' };
+        touch_id_available: mode !== 'password', toolbar_touch: mode === 'delayed' };
     };
   `);
   // Only expose the closed field popup in the disposable test copy.
@@ -657,6 +658,12 @@ test('a late Touch ID reply keeps the prompt alive and survives reopening', asyn
   // Exercise both old 35-second deadlines with real timers on demand.
   await wait(process.env.LV_LONG_TOUCH_TEST ? 37000 : 450);
   assert.equal(await popup("!!view.document.querySelector('.touch-pending')"), true);
+  const slot = await control.evaluate("return chrome.storage.local.get('toolbarSlot').then(d => d.toolbarSlot)");
+  assert.deepEqual(slot, await popup(`(() => {
+    const rect = view.document.querySelector('.touch-pending').getBoundingClientRect();
+    return [view.innerWidth, view.innerHeight, view.innerHeight - rect.top - rect.height / 2];
+  })()`));
+  assert.equal(await popup("!!view.document.querySelector('.touch-pending svg')"), false);
   assert.deepEqual(await calls(), [true]);
   const status = await control.evaluate("return chrome.runtime.sendMessage({cmd:'status'})");
   assert.equal(status.unlocked, false);

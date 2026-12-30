@@ -6,6 +6,49 @@ use serde::Deserialize;
 use crate::AppState;
 use crate::host::Host;
 
+#[cfg(target_os = "macos")]
+pub async fn toolbar(host: Arc<dyn Host>, [width, height, bottom]: [f64; 3]) -> Result<(), String> {
+    use macos_embedded_touch::toolbar;
+    use tokio::sync::mpsc;
+    use tokio::time::{Duration, timeout};
+
+    struct Dismiss(Arc<dyn Host>);
+    impl Drop for Dismiss {
+        fn drop(&mut self) {
+            let _ = self.0.run_on_main_thread(Box::new(toolbar::finish));
+        }
+    }
+
+    let (send, mut receive) = mpsc::unbounded_channel();
+    host.run_on_main_thread(Box::new(move || {
+        let callback = send.clone();
+        if !toolbar::start(width, height, bottom, move |success| {
+            let _ = callback.send(success);
+        }) {
+            let _ = send.send(false);
+        }
+    }))?;
+    let _dismiss = Dismiss(host.clone());
+    let accepted = timeout(Duration::from_secs(60), async {
+        loop {
+            let pending = tokio::select! {
+                reply = receive.recv() => match reply {
+                    Some(true) => false,
+                    _ => return false,
+                },
+                () = tokio::time::sleep(Duration::from_millis(250)) => true,
+            };
+            let (send, check) = tokio::sync::oneshot::channel();
+            host.run_on_main_thread(Box::new(move || {
+                let _ = send.send(toolbar::visible(width, height));
+            })).ok();
+            if check.await != Ok(true) { return false; }
+            if !pending { return true; }
+        }
+    }).await;
+    if matches!(accepted, Ok(true)) { Ok(()) } else { Err("Annulé".into()) }
+}
+
 #[derive(Debug, Clone, Copy, Deserialize)]
 pub struct EmbeddedTouchRect {
     pub x: f64,

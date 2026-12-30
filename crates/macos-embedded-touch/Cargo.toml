@@ -12,6 +12,7 @@ block2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSCell", "NSGraphics", "NSLayoutAnchor", "NSLayoutConstraint", "NSResponder", "NSView", "NSWindow"] }
 objc2-core-foundation = "0.3"
+objc2-core-graphics = { version = "0.3", features = ["CGWindow", "CGGeometry"] }
 objc2-foundation = { version = "0.3", features = ["NSError", "NSGeometry", "NSString"] }
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAError", "block2"] }
 objc2-local-authentication-embedded-ui = { version = "0.3", features = ["LAAuthenticationView", "objc2-app-kit"] }

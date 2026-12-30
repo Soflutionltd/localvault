@@ -5857,7 +5857,7 @@ checksum = "23ab4b951e96ffb2da6e25cec3d038d0e2930f4c406d1ec194b5120ae41ec6d3"
 
 [[package]]
 name = "localvault-gpui"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-channel",
  "auto-launch",
@@ -6065,6 +6065,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-local-authentication",
  "objc2-local-authentication-embedded-ui",

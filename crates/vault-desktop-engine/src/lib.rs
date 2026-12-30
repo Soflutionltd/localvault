@@ -5071,13 +5071,20 @@ pub async fn handle_ipc_async(
             if biometric_only && (!policy.allow_biometrics || !touch_embedded::is_available()) {
                 return Ok(json!({ "id": id, "ok": false, "unlocked": false, "unavailable": true }));
             }
-            let password = match touch::load_password_for(
-                &primary_id,
-                policy.allow_biometrics,
-                policy.allow_mac_password && !biometric_only,
-            )
-            .await
-            {
+            let password = match async {
+                #[cfg(target_os = "macos")]
+                if biometric_only && let (Some(host), Some(toolbar)) = (host.clone(), request.get("toolbar")) {
+                    let slot = serde_json::from_value::<[f64; 3]>(toolbar.clone())
+                        .map_err(|_| "Annulé".to_string())?;
+                    touch_embedded::toolbar(host, slot).await?;
+                    return touch::read_keychain_password_for(&primary_id);
+                }
+                touch::load_password_for(
+                    &primary_id,
+                    policy.allow_biometrics,
+                    policy.allow_mac_password && !biometric_only,
+                ).await
+            }.await {
                 Ok(pw) => pw,
                 Err(err) => {
                     return Ok(json!({ "id": id, "ok": false, "unlocked": false, "error": err }));
@@ -5359,6 +5366,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
                 "exists": resolved_path.exists(),
                 "accounts": accounts_preview,
                 "touch_id_available": policy.allowed,
+                "toolbar_touch": cfg!(target_os = "macos"),
                 "touch_id_reason": policy.reason,
                 "browser_restricted": restricted_browser,
                 "browser_autofill_only": force_autofill_only,
@@ -5479,6 +5487,7 @@ fn handle_ipc_inner(state: &AppState, request: &Value, access: &mut mcp_policy::
             Ok(json!({
                 "unlocked": true,
                 "touch_id_available": touch_policy.allowed,
+                "toolbar_touch": cfg!(target_os = "macos"),
                 "revision": total_sync_revision(state),
                 "active_account_id": current_settings.active_account_id,
                 "browser_restricted": restricted_browser,

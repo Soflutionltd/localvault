@@ -2347,6 +2347,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       cmd: message.cmd,
       include_login_email: message.cmd === "matches" ? message.includeLoginEmail === true : undefined,
       biometric_only: touch && message.biometricOnly ? true : undefined,
+      toolbar: touch && popup && message.biometricOnly && Array.isArray(message.toolbar) &&
+        message.toolbar.length === 3 && message.toolbar.every(Number.isFinite) ? message.toolbar : undefined,
       // A page's own dialog waits for the answer: no need to bring the app in front.
       system_prompt: message.cmd === "unlock_via_app" && message.fromPage ? true : undefined,
       account_id: message.accountId || message.account_id,
@@ -2392,7 +2394,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const reply = await touchAttempt;
       touchAttempt = null;
       sendResponse(reply);
-      if (generation === lockGeneration) {
+      // Only a system dialog can dismiss the popup as a side effect. A
+      // non-activating panel must respect a deliberate close by the user.
+      if (generation === lockGeneration && !command.toolbar) {
         reopenPopupIfClosed(!reply?.unlocked || reply.ok !== true).catch(() => {});
       }
       return;
@@ -2418,6 +2422,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           unlocked: false,
           exists: response.exists !== false,
           touch_id_available: Boolean(response.touch_id_available),
+          toolbar_touch: response.toolbar_touch === true,
           touch_id_reason: response.touch_id_reason || "",
           browser_locked: true,
           browser_pending_auth: !auth.enrolled,

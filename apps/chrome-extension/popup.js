@@ -1071,6 +1071,7 @@ async function loadState(preloadedSession = null, openingStatus = null, polledSt
     connectionError: status?.connection_error || "",
     exists: status && typeof status.exists === "boolean" ? status.exists : true,
     touchIdAvailable: Boolean(status && status.touch_id_available),
+    toolbarTouch: status?.toolbar_touch === true && !navigator.userAgent.includes('Firefox/'),
     touchIdReason: status && status.touch_id_reason ? status.touch_id_reason : "",
     error: status && status.error ? status.error : "",
     browserRestricted: Boolean(status && status.browser_restricted),
@@ -3442,7 +3443,13 @@ async function startTouchUnlock(biometricOnly = false, resumeTouch = false) {
   unlockBusyLabel = biometricOnly ? "biometric" : "touch";
   unlockError = "";
   draw();
-  const res = await send({ cmd: "unlock_touch_id", biometricOnly, resumeTouch });
+  const indicator = document.querySelector('.touch-pending');
+  let toolbar;
+  if (biometricOnly && !resumeTouch && indicator && statusState.toolbarTouch && navigator.platform.startsWith('Mac')) {
+    const rect = indicator.getBoundingClientRect();
+    toolbar = [innerWidth, innerHeight, innerHeight - rect.top - rect.height / 2];
+  }
+  const res = await send({ cmd: "unlock_touch_id", biometricOnly, resumeTouch, toolbar });
   // A result may have arrived between opening a new popup and joining the
   // request. Recheck the live lock state without triggering another prompt.
   if (res?.finished || (res?.ok === true && res.unlocked === true)) {
@@ -3632,7 +3639,7 @@ function renderOffline(container) {
       const indicator = el("div", "", "touch-pending");
       indicator.setAttribute("role", "status");
       indicator.setAttribute("aria-label", "Touch ID");
-      indicator.append(svgIcon("fingerprint", 36));
+      if (!biometricOnly || !statusState.toolbarTouch) indicator.append(svgIcon("fingerprint", 36));
       card.append(indicator);
     } else if (statusState.exists && !showMasterForm) {
       if (unlockError) {
