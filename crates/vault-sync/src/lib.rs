@@ -299,10 +299,8 @@ impl Node {
                 node.inner.poke.notify_one();
             }
             node.start_auto_sync();
-        } else if node.inner.local_backup_dir.is_some() {
-            if needs_initial_backup {
-                node.inner.poke.notify_one();
-            }
+        } else if node.inner.local_backup_dir.is_some() && needs_initial_backup {
+            node.inner.poke.notify_one();
         }
         Ok(node)
     }
