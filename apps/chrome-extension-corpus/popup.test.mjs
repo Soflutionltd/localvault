@@ -279,6 +279,7 @@ before(async () => {
   ));
   const hook = 'globalThis.__localVaultAnalyzePageFields = analyzePageFields;';
   writeFileSync(file('content.js'), readFileSync(file('content.js'), 'utf8')
+    .replace('location.origin !== "https://accounts.google.com" || !form', 'location.search !== "?google-password" || !form')
     .replace('ext.i18n?.getUILanguage?.()', '(location.search === "?quick-fr" ? "fr-FR" : ext.i18n?.getUILanguage?.())')
     .replace('activePasskeyOverlay = host;', 'activePasskeyOverlay = host; globalThis.passkeyCard = card;')
     .replace(hook, hook + `
@@ -2380,6 +2381,32 @@ for (const captcha of [false,true]) {
     await wait(800);
     assert.deepEqual(await page.evaluate('[document.getElementById("otp").value,window.submissions]'),['123456',captcha ? 0 : 1]);
   }));
+}
+
+for (const scenario of ['match', 'other-account', 'other-form', 'other-site', 'disabled']) {
+  test(`Google password step with external Next: ${scenario}`, async () => {
+    const item = {id:'login',kind:'login',username:'demo2@example.org',password:'example',has_password:true};
+    const fixture = {accounts:[], vaults:[], items:[item]};
+    await control.evaluate(`return chrome.storage.local.set({fixture:${JSON.stringify(fixture)}, mode:'open', lv_browser_enrolled:true, lv_browser_locked:false})`);
+    const page = await session.open('23-google-password.html' + (scenario === 'other-site' ? '' : '?google-password'));
+    try {
+      await page.evaluate(`window.submissions = 0;
+        document.querySelector('form button').remove();
+        document.querySelector('main').insertAdjacentHTML('beforeend','<div id="passwordNext"><button type="button">Suivant</button></div>');
+        const action = document.querySelector('#passwordNext button');
+        action.onclick = () => window.submissions++;
+        if ('${scenario}' === 'other-form') document.querySelector('main').appendChild(document.createElement('form')).appendChild(action);
+        if ('${scenario}' === 'disabled') action.disabled = true;
+        if ('${scenario}' === 'other-account') document.querySelector('[role=link]').textContent = 'other@example.org';`);
+      await page.inExtension('LocalVault', `fieldMenu.fillLogin('password',{startFlow:true})`,8000);
+      await wait(750);
+      if (scenario === 'match') assert.equal(await page.evaluate('document.getElementById("password").value'),item.password);
+      assert.equal(await page.evaluate('window.submissions'), scenario === 'match' ? 1 : 0);
+    } finally {
+      await page.close();
+      await control.evaluate("return chrome.storage.local.remove('fixture')");
+    }
+  });
 }
 
 test('one-shot respects the site opt-out', () => withDelayedLogin(async (page,run) => {
