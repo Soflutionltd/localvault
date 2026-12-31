@@ -23,12 +23,12 @@ try {
   const items = {
     card: { ...card, custom_fields: [{ name: "Address", kind: "password", value: "NEVER_FILL" }, ...fields({ Cardholder: person.title, Number: "4242".repeat(4), Expiry: "07/32", CVC: "123" })] },
     second: { ...card, id: "second", custom_fields: fields({ Cardholder: person.title, Number: "7777".repeat(4),
-      Expiry: "07 / 2032", CVC: "123", Adresse: "42 Example St", "Complément d’adresse": "Suite 2",
+      Type: "mc", Expiry: "07 / 2032", CVC: "123", Adresse: "42 Example St", "Complément d’adresse": "Suite 2",
       "Code postal": "01234", Ville: "Demo", "Région ou province": "Example", Pays: "France" }) },
     profile: { ...person, custom_fields: fields({ "Full name": person.title, Address: "1 Test Street", City: "Testville",
       "Postal code": "12345", Country: "France", Password: "NEVER_FILL" }) },
   };
-  const answers = { cards: [card, { ...card, id: "second", subtitle: "Visa •••• 7777", last4: "7777" }], identities: [person] };
+  const answers = { cards: [card, { ...card, id: "second", title:"Test Two", brand:"mc", subtitle: "Mastercard •••• 7777", last4: "7777" }], identities: [person] };
   await writeFile(worker, source.replace("function queueNative(command, backgroundMatch = false) {", `
     async function queueNative(command) {
       if (command.cmd === "reveal" && globalThis.dropReveal) {
@@ -74,6 +74,13 @@ try {
     const url = new URL(route.request().url());
     if (url.protocol === "chrome-extension:") return route.continue();
     if (url.pathname === "/hosted") return route.fulfill({ contentType:"text/html", body:hosted });
+    if (url.pathname === "/fr") return route.fulfill({ contentType:"text/html; charset=utf-8", body:`<style>input,select{display:block;width:300px;height:36px}</style>
+      <form><select autocomplete="cc-type"><option>Visa</option><option value="MC">Mastercard</option></select>
+      <input autocomplete="cc-number"><label>Cryptogramme visuel<input type=password maxlength=3></label>
+      <fieldset><legend>Format de l’adresse</legend><input autocomplete="given-name"><input autocomplete="family-name">
+      <input autocomplete="address-line1"><input autocomplete="address-line2"><input autocomplete="postal-code">
+      <label>Ville<input name="address.city"></label><select autocomplete="country"><option>Germany</option><option value="FR">France</option></select></fieldset>
+      <fieldset><legend>Livraison</legend><input autocomplete="address-line1"></fieldset></form>` });
     if (url.pathname === "/compact") return route.fulfill({ contentType:"text/html", body:compact });
     if (url.pathname === "/distinct") return route.fulfill({ contentType: "text/html",
       body: '<form>'+frame("cc-number")+'</form><form>'+frame("cc-csc")+'</form>' });
@@ -143,6 +150,15 @@ try {
   assert.deepEqual(await page.locator("section input").evaluateAll(inputs => inputs.map(input => input.value)), Array(6).fill(""));
   assert.equal(await expiration.inputValue(), "07 / 32");
   assert.equal((await compactNumber.inputValue()).replaceAll(" ", ""), "7777".repeat(4));
+  await go("fr");
+  assert.equal(await page.locator('legend').first().textContent(), 'Format de l’adresse');
+  await page.locator('[autocomplete="cc-number"]').click();
+  await ownCard.waitFor();
+  assert.equal(await ownCard.locator('[aria-label="Mastercard"]').count(), 1);
+  await ownCard.click();
+  await page.waitForFunction(() => document.querySelector('[autocomplete="cc-number"]').value);
+  assert.deepEqual(await page.locator('select,input:not([autocomplete="cc-number"])').evaluateAll(nodes => nodes.map(node => node.value)),
+    ['MC','123','Demo','Example','42 Example St','Suite 2','01234','Demo','FR','']);
   await go("compact");
   await sw.evaluate(() => { globalThis.failOnce = true; });
   await compactNumber.click();

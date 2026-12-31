@@ -43,5 +43,27 @@ globalThis.LocalVaultBrandIcon = (() => {
     return forUrl(title) || forUrl(item.sitePage);
   }
 
-  return { forHost, forLogin };
+  function forCard(item) {
+    const network = [item.brand, item.subtitle, item.title].map(value =>
+      globalThis.LocalVaultDetect.cardNetwork(String(value || "").split(/[•·*]/)[0])).find(Boolean);
+    if (!network) return null;
+    const badge = document.createElement("span");
+    badge.setAttribute("role", "img");
+    badge.setAttribute("aria-label", network);
+    badge.style.cssText = "display:grid;place-items:center;width:32px;height:24px;border-radius:5px;background:white;color:#16378e;font:italic 900 10px Arial;box-shadow:0 0 0 1px #8883";
+    if (network === "Mastercard" || network === "Maestro") {
+      for (const [offset, color] of [[-5, "#eb001b"], [5, network === "Maestro" ? "#0099df" : "#f79e1b"]]) {
+        const disc = document.createElement("span");
+        disc.style.cssText = `grid-area:1/1;width:17px;height:17px;border-radius:50%;background:${color};transform:translateX(${offset}px);opacity:.92`;
+        badge.append(disc);
+      }
+    } else {
+      badge.textContent = ({Discover:"DISC", UnionPay:"UP", "Diners Club":"DC"})[network] || network.toUpperCase();
+      badge.title = network;
+      if (network === "Amex") badge.style.cssText += ";background:#1674bc;color:white";
+    }
+    return badge;
+  }
+
+  return { forHost, forLogin, forCard };
 })();

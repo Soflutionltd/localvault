@@ -37,6 +37,7 @@
 
   const PAYMENT_KINDS = new Set([
     "cc-name",
+    "cc-type",
     "cc-number",
     "cc-exp",
     "cc-exp-month",
@@ -253,6 +254,8 @@
         return "cc-name";
       case "cc-number":
         return "cc-number";
+      case "cc-type":
+        return "cc-type";
       case "cc-exp":
         return "cc-exp";
       case "cc-exp-month":
@@ -302,6 +305,9 @@
 
     // A site address is not a login, even when the hint mentions a password or 2FA.
     if (isWebsiteField(field, type, blob)) return "ignore";
+
+    if (tag === "select" && /card.?type|card.?brand|type de (?:la )?carte|reseau de (?:la )?carte/.test(blob)) return "cc-type";
+    if (type === "password" && /(?:^|[^a-z])(?:cvv2?|cvc2?|csc|cryptogramme|card.?security.?code)(?:[^a-z]|$)/.test(blob)) return "cc-csc";
 
     // 2. Password fields (must come before generic heuristics)
     if (
@@ -435,6 +441,9 @@
     ) {
       return "organization";
     }
+    if (/(^|\b)(city|ville|town|commune|localite|locality|municipality)(\b|$)/.test(blob)) {
+      return "city";
+    }
     if (
       /(address.?2|address.?line.?2|addr2|complement d.?adresse|batiment|appartement|apt|suite|etage|floor)/.test(
         blob,
@@ -453,9 +462,6 @@
       )
     ) {
       return "street-address";
-    }
-    if (/(^|\b)(city|ville|town|commune|localite|locality|municipality)(\b|$)/.test(blob)) {
-      return "city";
     }
     if (/(^|\b)(state|province|region|departement|county|canton)(\b|$)/.test(blob)) {
       return "state";
@@ -735,6 +741,11 @@
       }
       if (/^\d{4,6}$/.test(part) && !postalCode) {
         postalCode = part;
+        const previous = parts[i - 1];
+        if (i === 2 && /^[\p{L} '-]+$/u.test(previous) &&
+            !/\b(hotel|residence|batiment|building|immeuble|villa|apt|suite|etage|rue|avenue|route)\b/.test(norm(previous))) {
+          city = previous;
+        }
         continue;
       }
       if (i === parts.length - 1 && !country) {
@@ -745,7 +756,9 @@
           continue;
         }
       }
-      if (!city) city = part;
+      // Only infer a locality from a recognized postal layout.
+      const beforePostal = /^(?:[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}|[A-Z]\d[A-Z]\s?\d[A-Z]\d|[A-Z]{2}\s+\d{5}(?:-\d{4})?)$/i;
+      if (!city && (beforePostal.test(parts[i + 1]) || /^\d{4}\s?[A-Z]{2}$/i.test(parts[i - 1]))) city = part;
     }
     return { street, postalCode, city, country };
   }
@@ -987,6 +1000,13 @@
     return { month: "", year4: "", year2: "" };
   }
 
+  function cardNetwork(raw) {
+    const key = norm(raw || "").replace(/[\s_-]/g, "");
+    return new Map([["mc", "Mastercard"], ["mastercard", "Mastercard"], ["visa", "Visa"],
+      ["amex", "Amex"], ["americanexpress", "Amex"], ["maestro", "Maestro"], ["discover", "Discover"],
+      ["jcb", "JCB"], ["unionpay", "UnionPay"], ["dinersclub", "Diners Club"]]).get(key) || "";
+  }
+
   function detectCardBrand(digits) {
     if (digits.startsWith("4")) return "Visa";
     if (/^3[47]/.test(digits)) return "Amex";
@@ -1047,6 +1067,8 @@
           return card.digits;
         }
         return card.formattedNumber || card.digits;
+      case "cc-type":
+        return cardNetwork(card.brand);
       case "cc-csc":
         return card.cvv || "";
       case "cc-exp-month":
@@ -1081,6 +1103,11 @@
     const target = norm(rawValue);
     if (!target) return null;
 
+    if (fieldKind === "cc-type") {
+      const network = cardNetwork(rawValue);
+      if (!network) return null;
+      return options.find(opt => cardNetwork(opt.value) === network || cardNetwork(opt.text) === network)?.value ?? null;
+    }
     // 1. Exact value or text match
     for (const opt of options) {
       if (norm(opt.value) === target || norm(opt.text) === target) return opt.value;
@@ -2400,6 +2427,7 @@
     parseCardRecord,
     formatCardValueForField,
     matchSelectOption,
+    cardNetwork,
     generateSmartPassword,
     parseOtpAuthUri,
     normalizeTotpInput,

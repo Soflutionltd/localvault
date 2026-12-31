@@ -1086,6 +1086,28 @@ test("a street field labeled 'Numéro et nom de voie' is an address, not a famil
   assert.equal(detect.classifyDetailedField({ type: "text", label: "Lieu-dit", name: "lieu" }), "street-address");
 });
 
+test("city takes precedence over an address prefix and never guesses a building", () => {
+  assert.equal(detect.classifyDetailedField({name:"address.city",label:"Ville"}), "city");
+  const fields = [{ name:"Adresse", value:"12 rue Exemple, Résidence Bleue, France" }];
+  assert.equal(detect.parseIdentityRecord({custom_fields:fields}).city, "");
+  fields[0].value = "12 rue Exemple, Résidence Bleue, 75001, France";
+  assert.equal(detect.parseIdentityRecord({custom_fields:fields}).city, "");
+  fields[0].value = "12 rue Exemple, Paris, 75001, France";
+  assert.equal(detect.parseIdentityRecord({custom_fields:fields}).city, "Paris");
+  fields[0].value = "12 rue Exemple, Résidence Bleue, 69001 Lyon, France";
+  assert.equal(detect.parseIdentityRecord({custom_fields:fields}).city, "Lyon");
+  fields.push({name:"Ville",value:"Paris"});
+  assert.equal(detect.parseIdentityRecord({custom_fields:fields}).city, "Paris");
+});
+
+test("masked card codes and network selectors respect explicit login hints", () => {
+  const masked = {type:"password",label:"Cryptogramme visuel"};
+  assert.equal(detect.classifyDetailedField(masked), "cc-csc");
+  assert.equal(detect.classifyDetailedField({...masked,autocomplete:"current-password"}), "password");
+  assert.equal(detect.classifyDetailedField({tagName:"select",label:"Type de carte"}), "cc-type");
+  assert.equal(detect.matchSelectOption([{text:"Mastercard",value:"02"}],"mc","cc-type"),"02");
+});
+
 test("parseIdentityRecord reads UK, Canadian and Dutch postcodes from a combined address", () => {
   const uk = detect.parseIdentityRecord({
     custom_fields: [{ name: "Adresse", value: "27 Old Gloucester St, London, London, WC1N 3AX, gb" }],

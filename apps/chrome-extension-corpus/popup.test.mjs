@@ -290,6 +290,10 @@ before(async () => {
         return !!candidate?.redirected && !candidate.password && candidate.url === 'https://accounts.google.com';
       },
       moreEmails() { showEmailPicker(); },
+      passwordAccounts(expand = false) {
+        if (expand) [...popupShadow.querySelectorAll('button')].find(button => button.textContent === quickLabel('showAll'))?.click();
+        return getFilteredPopupSuggestions().map(entry => entry.username);
+      },
       hasMoreEmails() { return !!popupShadow.querySelector("[data-lv-emails]"); },
       filterEmails(query) {
         const input = popupShadow.querySelector("input[data-lv-popup-search]");
@@ -2765,6 +2769,22 @@ test('a saved login suggests and fills its separate email only for email prompts
   } finally {
     await control.evaluate("return chrome.storage.local.remove('fixture')");
   }
+});
+
+test('password menu collapses a displayed handle until Show all and resets on account change', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page}) => {
+    fixture.items = ['sample-one','sample-two'].map(username => ({username,id:username,kind:'login',has_password:true,title:username}));
+    await set();
+    await page.evaluate(`document.body.innerHTML='<form><p>sample-two<button type=button>Modifier</button></p><input type=password id=new autocomplete=current-password></form>'`);
+    await run('fieldMenu.newPassword()');
+    for (let attempt=0; attempt<60 && !(await run('return fieldMenu.passwordAccounts()')).length; attempt++) await wait(35);
+    assert.deepEqual(await run('return fieldMenu.passwordAccounts()'), ['sample-two']);
+    assert.equal((await run('return fieldMenu.passwordAccounts(true)')).length, 2);
+    await page.evaluate(`document.querySelector('p').firstChild.nodeValue='sample-one'`);
+    await wait(60);
+    assert.deepEqual(await run('return fieldMenu.passwordAccounts()'), ['sample-one']);
+    assert.equal(await page.evaluate(`return document.querySelector('input').value`), '');
+  });
 });
 
 test('a handle alone cannot fill an email field and an email login can continue on a password step', async () => {

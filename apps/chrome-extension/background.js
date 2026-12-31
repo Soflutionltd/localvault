@@ -1574,6 +1574,7 @@ function cardParts(card, kinds) {
   const result = {};
   if (kinds.includes("cc-number")) Object.assign(result, { digits: card.digits, formattedNumber: card.formattedNumber });
   if (kinds.includes("cc-name")) result.holder = card.holder;
+  if (kinds.includes("cc-type")) result.brand = LocalVaultDetect.cardNetwork(card.brand);
   if (kinds.includes("cc-csc")) result.cvv = card.cvv;
   if (kinds.includes("cc-exp") || kinds.includes("cc-exp-month")) result.expMonth = card.expMonth;
   if (kinds.includes("cc-exp") || kinds.includes("cc-exp-year")) {
@@ -1606,7 +1607,7 @@ async function fillPayment(tab, itemId) {
   }
   if (!probe.origins) return fail;
   const targets = [...frames.entries()].filter(([, frame]) => !frame.embedded || probe.origins.has(frame.origin));
-  const cardFrames = targets.filter(([, frame]) => frame.kinds.some(kind => kind !== "cc-name"));
+  const cardFrames = targets.filter(([, frame]) => frame.kinds.some(kind => kind !== "cc-name" && kind !== "cc-type"));
   const kinds = targets.flatMap(([, frame]) => frame.kinds);
   // Two matching inputs in separate hosted frames can mean two unrelated checkout forms.
   if (!cardFrames.length || new Set(cardFrames.map(([, frame]) => frame.origin)).size > 1 ||
