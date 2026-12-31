@@ -4,15 +4,15 @@
 
 ### Download LocalVault
 
-macOS, Windows and Linux 0.1.34
+macOS, Windows and Linux 0.1.35
 
 Upgrading from the earlier Tauri desktop app? Back up your vault first and install the new desktop app manually. The update feed below is for the GPUI desktop app.
 
-<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.34/LocalVault-GPUI-0.1.34-darwin-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
-<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.34/LocalVault-GPUI-0.1.34-windows-x86_64.exe"><img src="docs/assets/download-windows.svg" width="212" alt="Download for Windows, 64-bit x64, EXE installer"></a>
-<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.34/LocalVault-GPUI-0.1.34-linux-x86_64.AppImage"><img src="docs/assets/download-linux.svg" width="212" alt="Download for Linux, 64-bit x64, AppImage"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.35/LocalVault-GPUI-0.1.35-darwin-universal.dmg"><img src="docs/assets/download-mac.svg" width="212" alt="Download for Mac, Apple Silicon and Intel, universal DMG"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.35/LocalVault-GPUI-0.1.35-windows-x86_64.exe"><img src="docs/assets/download-windows.svg" width="212" alt="Download for Windows, 64-bit x64, EXE installer"></a>
+<a href="https://github.com/Soflutionltd/localvault/releases/download/v0.1.35/LocalVault-GPUI-0.1.35-linux-x86_64.AppImage"><img src="docs/assets/download-linux.svg" width="212" alt="Download for Linux, 64-bit x64, AppImage"></a>
 
-[Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.34/LocalVault-GPUI-0.1.34-windows-x86_64.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.34/LocalVault-GPUI-0.1.34-linux-x86_64.deb) &nbsp; · &nbsp; [SHA-256 checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.34/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
+[Windows MSI](https://github.com/Soflutionltd/localvault/releases/download/v0.1.35/LocalVault-GPUI-0.1.35-windows-x86_64.msi) &nbsp; · &nbsp; [Debian / Ubuntu](https://github.com/Soflutionltd/localvault/releases/download/v0.1.35/LocalVault-GPUI-0.1.35-linux-x86_64.deb) &nbsp; · &nbsp; [SHA-256 checksums](https://github.com/Soflutionltd/localvault/releases/download/v0.1.35/SHA256SUMS.txt) &nbsp; · &nbsp; [Latest release](https://github.com/Soflutionltd/localvault/releases/latest)
 
 **A free, local-first password manager. No cloud account. No subscription.**
 
@@ -91,7 +91,7 @@ Use a personal account and a work account on the same website? Choose the one yo
 - **Fill forms** with saved identities and payment cards. Choose which vaults the browser can access.
 - **Use the keyboard.** Press <kbd>⌘</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Mac or <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>L</kbd> on Windows and Linux to request autofill.
 
-**Browser setup:** Install [LocalVault Desktop](#download-localvault) first. Use the [Chrome Web Store](https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb) for automatic browser updates. For a manual installation, download [LocalVault Browser Extension 0.2.159](https://github.com/Soflutionltd/localvault/releases/download/v0.1.34/LocalVault-Browser-Extension.zip), extract the ZIP and [load the folder](apps/desktop/README.md#chrome) containing `manifest.json`. Use one installation method per browser profile.
+**Browser setup:** Install [LocalVault Desktop](#download-localvault) first. Use the [Chrome Web Store](https://chromewebstore.google.com/detail/localvault/dklehdpjfphipppijcanlfhklnammneb) for automatic browser updates. For a manual installation, download [LocalVault Browser Extension 0.2.161](https://github.com/Soflutionltd/localvault/releases/download/v0.1.35/LocalVault-Browser-Extension.zip), extract the ZIP and [load the folder](apps/desktop/README.md#chrome) containing `manifest.json`. Use one installation method per browser profile.
 
 **Choose a vault in your browser.** The extension remembers your selection across restarts. If that vault becomes unavailable, suggestions stop until you reconnect or choose another vault. Choose **All vaults** to see suggestions from every enabled vault you can access.
 
