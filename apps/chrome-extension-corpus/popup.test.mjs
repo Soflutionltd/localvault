@@ -3200,6 +3200,23 @@ test('other email addresses are scoped, deduplicated and only fill the selected 
   }
 });
 
+test('a mixed phone or email prompt uses the identity email even in telephone mode', async () => {
+  await withPasswordChoices(async ({run,fixture,set,page,values}) => {
+    fixture.items[0].custom_fields = [
+      {name:'E-mail',kind:'email',value:'guest@example.org'},
+      {name:'Prénom',kind:'text',value:'Camille'},
+      {name:'Téléphone',kind:'phone',value:'0612345678'}];
+    await set();
+    for (const [label, expected] of [['Numéro de téléphone ou adresse e-mail','guest@example.org'],
+      ['Email or phone number','guest@example.org'], ['Numéro de téléphone','0612345678']]) {
+      await page.evaluate(`document.body.innerHTML='<form><label>${label}<input type=tel autocomplete=tel id=contact></label><input autocomplete=given-name></form>'`);
+      await run("fieldMenu.fillProfile('contact')");
+      for (let attempt=0; attempt<60 && !(await values())[0]; attempt++) await wait(35);
+      assert.deepEqual(await values(), [expected,'Camille']);
+    }
+  });
+});
+
 test('identity and login fill the email confirmation, never a separate contact', async () => {
   const identity = {account_id:'demo', vault_id:'v', id:'profile', title:'Example', kind:'identity',
     username:'demo@example.org', custom_fields:[{name:'Prénom', value:'Camille'}]};
