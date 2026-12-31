@@ -241,6 +241,7 @@ function isForeignFrame(rulesText = "") {
    */
   let passwordlessSignup = null;
   let popupSearchQuery = "";
+  let expandedHandle = "";
   let fieldTypedQuery = "";
   let popupViewMode = "list";
   let emailPicker = null;
@@ -1311,6 +1312,7 @@ function isForeignFrame(rulesText = "") {
     const lookup = ++loginRequest;
     paymentAnchor = options.paymentAnchor || null;
     currentField = target;
+    expandedHandle = "";
     fieldEdited = manuallyEdited.has(target) || (group === "totp" && Boolean(target.value));
     currentDetailedKind = detailedKind;
     currentGroup = group;
@@ -1618,7 +1620,7 @@ function isForeignFrame(rulesText = "") {
           mayQuickFill = false;
         }
         activeIndex = selected ? Math.max(0, visible.indexOf(selected)) : initialSuggestionIndex(visible);
-        if (mayQuickFill && quickFillIfSingle && visible.length === 1) {
+        if (mayQuickFill && quickFillIfSingle && visible.length === 1 && !displayedHandle()) {
           chooseSuggestion(visible[0]);
           return;
         }
@@ -1739,12 +1741,36 @@ function isForeignFrame(rulesText = "") {
 
   // Some providers replace just the label, leaving the same code field focused.
   let popupAccountEmail = "";
+  let popupHandle = "";
+  function displayedHandle() {
+    if (currentDetailedKind !== "password" || !currentField?.isConnected || newPasswordMenu) return "";
+    const accounts = suggestions.filter(entry => entry._type === "login");
+    if (accounts.length < 2) return "";
+    const texts = new Set();
+    const panel = currentField.form || accountPanel(currentField);
+    const top = currentField.getBoundingClientRect().top;
+    for (const node of panel.querySelectorAll('input[readonly],p,div,span,strong,b,label,h1,h2,h3')) {
+      if (node.closest('button,a,nav,footer,[role=button]') || node.closest('form') !== currentField.closest('form')) continue;
+      const bottom = node.getBoundingClientRect().bottom;
+      if (bottom > top + 8 || bottom < top - 320 || !isElementVisible(node)) continue;
+      if (node.matches('input[readonly]:is([type=text],[type=email],[autocomplete=username],:not([type]))')) {
+        texts.add(node.value.trim().toLowerCase());
+      } else if (!node.children.length || node.querySelector(':scope > :is(button,a)')) {
+        for (const child of node.childNodes) {
+          if (child.nodeType === Node.TEXT_NODE) texts.add(child.textContent.trim().toLowerCase());
+        }
+      }
+    }
+    const exact = accounts.filter(entry => entry.username && !entry.username.includes("@") && texts.has(entry.username.trim().toLowerCase()));
+    return exact.length === 1 ? exact[0].username : "";
+  }
   const accountObserver = new MutationObserver(() => {
     if (!currentField?.isConnected || !popupHost.isConnected) {
       accountObserver.disconnect();
       return;
     }
-    if (popupAccountEmail !== detectDisplayedAccountEmail(currentField)) {
+    if (popupAccountEmail !== detectDisplayedAccountEmail(currentField) || popupHandle !== displayedHandle()) {
+      expandedHandle = "";
       activeIndex = initialSuggestionIndex(getFilteredPopupSuggestions());
       paintPopup();
     }
@@ -2030,6 +2056,10 @@ function isForeignFrame(rulesText = "") {
     }
     const accountStep = currentDetailedKind === "password" || currentGroup === "totp";
     const email = accountStep ? detectDisplayedAccountEmail(currentField) : "";
+    const handle = !email && !activeQuery ? displayedHandle() : "";
+    if (handle && expandedHandle !== handle) {
+      return suggestions.filter(entry => entry._type === "login" && entry.username === handle);
+    }
     const loginEntries = suggestions.filter(
       (item) => item._type === "login" && accountMatches(email, item.username),
     );
@@ -2345,6 +2375,7 @@ function isForeignFrame(rulesText = "") {
     accountObserver.disconnect();
     if (currentField?.isConnected && (currentDetailedKind === "password" || currentGroup === "totp")) {
       popupAccountEmail = detectDisplayedAccountEmail(currentField);
+      popupHandle = displayedHandle();
       accountObserver.observe(accountPanel(currentField), accountChanges);
     }
     const visibleSuggestions = getFilteredPopupSuggestions();
@@ -2516,6 +2547,9 @@ function isForeignFrame(rulesText = "") {
           inner.style.background = "rgba(255,255,255,0.22)";
           inner.style.borderColor = "rgba(255,255,255,0.25)";
         }
+      } else if (entry._type === "card" && (inner = globalThis.LocalVaultBrandIcon.forCard(entry))) {
+        holder.append(inner);
+        return holder;
       } else if (entry._type === "identity") {
         inner = document.createElement("div");
         inner.style.cssText = [
@@ -2680,6 +2714,21 @@ function isForeignFrame(rulesText = "") {
       });
       listBody.append(row);
     });
+
+    if (currentDetailedKind === "password" && !popupAccountEmail && popupHandle &&
+        expandedHandle !== popupHandle && !popupSearchQuery.trim() && !emailPicker) {
+      const more = document.createElement("button");
+      more.type = "button";
+      more.textContent = quickLabel("showAll");
+      more.style.cssText = `background:none;border:0;color:${fg};padding:8px;cursor:pointer;font:inherit`;
+      more.addEventListener("mousedown", event => event.preventDefault());
+      more.addEventListener("click", () => {
+        expandedHandle = popupHandle;
+        activeIndex = 0;
+        paintPopup();
+      });
+      listBody.append(more);
+    }
 
     // A locked account hides its logins, not the suggestions of the open ones: say so under them.
     if (!emailPicker && visibleSuggestions.length && suggestionsError) {
@@ -3588,9 +3637,14 @@ function isForeignFrame(rulesText = "") {
     // Some checkouts use a labelled section instead of a form. Never infer
     // billing details across the entire page or from another payment section.
     const section = scope === document ? anchor?.closest('section,fieldset,[role="group"]') : scope;
-    const compactBilling = section && window === window.top &&
-      (hosted || (numberIndex >= 0 && kinds.some(kind => ["cc-exp", "cc-exp-month", "cc-csc"].includes(kind)))) &&
+    const checkout = section && window === window.top &&
+      (hosted || (numberIndex >= 0 && kinds.some(kind => ["cc-exp", "cc-exp-month", "cc-csc"].includes(kind))));
+    const compactBilling = checkout &&
       !kinds.some(kind => ["street-address", "address-line2", "city", "state"].includes(kind));
+    const format = checkout ? [...section.querySelectorAll('legend,h2,h3,h4,[role=heading],label')].find(node =>
+      /^format de l['’]adresse\s*[:*]?$/i.test(node.textContent.trim()) && isElementVisible(node) &&
+      (anchor.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)) : null;
+    const formatGroup = format?.closest('fieldset,section,[role=group]');
     const billingKinds = new Set(["given-name", "family-name", "full-name", "street-address", "address-line2", "postal-code", "city", "state", "country"]);
     const result = [];
     for (const [index, desc] of descriptors.entries()) {
@@ -3607,7 +3661,8 @@ function isForeignFrame(rulesText = "") {
       if (window !== window.top || desc.type === "password" || desc.type === "email" ||
           /email|e-mail|courriel|username/i.test(hint)) continue;
       let shipping = false;
-      let billing = billingLabel.test(hint);
+      let billing = billingLabel.test(hint) || Boolean(formatGroup && el.closest('fieldset,section,[role=group]') === formatGroup &&
+        (format.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING));
       for (let parent = el.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
         const label = parent.querySelector(":scope > :is(legend,h2,h3,h4,[role=heading])")?.textContent || "";
         const section = [parent.id, parent.className, parent.getAttribute("aria-label"), parent.getAttribute("data-testid"), label].join(" ");
@@ -3658,7 +3713,8 @@ function isForeignFrame(rulesText = "") {
       if (!active()) return;
       const controls = initial ? original : paymentControls(scope, hostedField).filter(control => !control.payment);
       // Country selection can replace all of the address controls.
-      controls.sort((a, b) => Number(b.kind === "country") - Number(a.kind === "country"));
+      const priority = kind => kind === "cc-type" ? 2 : Number(kind === "country");
+      controls.sort((a, b) => priority(b.kind) - priority(a.kind));
       for (const { desc, kind, payment } of controls) {
         const el = desc.element;
         if (!el.isConnected || written.has(el) || !(desc.isCombobox ? canChooseOption(el) : isFieldVisible(el)) || !belongsToPaymentScope(el, scope) ||

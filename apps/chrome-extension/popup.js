@@ -564,7 +564,11 @@ function buildPopupAvatar(item, isDetail = false) {
   const cat = popupCategoryMeta(kind);
   const logoPath = kind === "login" && brandIcon.forLogin(item);
   const av = el("div", "", `row-avatar${isDetail ? " detail-avatar" : ""} ${kind}`);
-  if (kind !== "login" && cat) {
+  const network = kind === "card" && brandIcon.forCard(item.brand ? item :
+    cards.find(card => card.id === item.id && (!item.vault_id || card.vault_id === item.vault_id)) || item);
+  if (network) {
+    av.append(network);
+  } else if (kind !== "login" && cat) {
     av.classList.add(cat.tone);
     av.append(svgIcon(cat.icon, isDetail ? 22 : 17));
   } else if (logoPath) {
@@ -692,7 +696,8 @@ function deriveProfilesFromAllItems(items) {
         id: item.id,
         kind: "card",
         title: item.title,
-        subtitle: item.username || "Carte",
+        brand: item.brand,
+        subtitle: item.subtitle || item.username || "Carte",
         favorite: Boolean(item.favorite),
         vault_id: item.vault_id,
       });
@@ -925,10 +930,19 @@ async function refreshVaultCatalog(currentLoadSeq, targetRevision, vaultFilterKe
       ext.storage?.session?.remove("pendingUnlockAccountId").catch(() => {});
     }
   }
-  allItems =
-    itemsRes && Array.isArray(itemsRes.items)
-      ? itemsRes.items.slice().sort(compareExtensionItemsAlpha)
-      : [];
+  const catalog = Array.isArray(itemsRes?.items) ? itemsRes.items.slice().sort(compareExtensionItemsAlpha) : [];
+  if (!statusState.browserAutofillOnly && catalog.some(item => item.kind === "card" && !item.autofill_only)) {
+    const profiles = await send({cmd: "autofill_profiles"});
+    if (currentLoadSeq !== loadSeq || !statusState.unlocked || statusState.browserAutofillOnly) return;
+    const networks = new Map((profiles?.cards || []).map(card => [card.id, card]));
+    for (const item of catalog) {
+      const card = networks.get(item.id);
+      if (item.kind === "card" && !item.autofill_only && card && card.vault_id === item.vault_id) {
+        item.brand = detect.cardNetwork(card.brand);
+      }
+    }
+  }
+  allItems = catalog;
   deriveProfilesFromAllItems(allItems);
   if (searchQuery.trim() && !statusState.browserAutofillOnly) {
     updateGlobalSearch(searchQuery);
