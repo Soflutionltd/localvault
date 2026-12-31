@@ -3505,6 +3505,15 @@ function isForeignFrame(rulesText = "") {
     }
   }
 
+  function acceptsEmailOrPhone(control) {
+    if (!control || !["tel", "text", "email"].includes(control.type)) return false;
+    return [control.label, control.ariaLabel, control.placeholder].some(prompt => {
+      const text = String(prompt || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+      return /\b(?:telephone|phone|mobile|portable)\b/.test(text) &&
+        /\b(?:e[\s\u2010\u2011-]?mail|courriel)\b/.test(text) && /\b(?:ou|or)\b|\//.test(text);
+    });
+  }
+
   function revealAndFillIdentity(itemId, field, entry = null) {
     if (foreign) return;
     const signup = entry?.signup;
@@ -3547,8 +3556,20 @@ function isForeignFrame(rulesText = "") {
         record.username = handle.includes("@") || privateNames.some(name => name?.toLowerCase() === handle.toLowerCase())
           ? "" : handle;
       }
-      const selectedEmail = controls.find(control => control.element === field && detect.classifyDetailedField(control) === "email");
-      if (selectedEmail) structured.identity.email = selectedEmail;
+      const selected = controls.find(control => control.element === field);
+      // Some login fields advertise both identifiers but start in telephone mode.
+      // Remove competing assignments without dropping the rest of the profile.
+      if (record.email && acceptsEmailOrPhone(selected)) {
+        for (const [kind, control] of Object.entries(structured.identity)) {
+          if (control === selected || kind === "tel" || (kind === "country" &&
+              /indicatif|dial(?:ing)? code|calling code|phone country/i.test(fieldHints(control)))) {
+            delete structured.identity[kind];
+          }
+        }
+        structured.identity.email = selected;
+      } else if (selected && detect.classifyDetailedField(selected) === "email") {
+        structured.identity.email = selected;
+      }
 
       for (const [kind, desc] of Object.entries(structured.identity)) {
         if (!desc || !desc.element) continue;
